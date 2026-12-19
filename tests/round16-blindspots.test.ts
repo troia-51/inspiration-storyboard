@@ -159,7 +159,7 @@ describe('Two panes saving the same .storyboard.md', () => {
     const v = vault();
     const a = await v.mount();
     const b = await v.mount();
-    await click(a, '[data-source-del="shot"]');
+    await act(async () => { one(a, '[data-source-peel="shot"]').click(); });
     expect(v.saved().items).toEqual([]);
     await openNote(b, id);
     await click(b, '[data-note-remove]');
@@ -178,7 +178,7 @@ describe('Two panes saving the same .storyboard.md', () => {
     const b = await v.mount();
     await click(b, '[data-node-id="pink"] .sb-judgment-del');
     expect(v.texts()).toEqual(['old2']);
-    await click(a, '[data-source-del="shot"]');
+    await act(async () => { one(a, '[data-source-peel="shot"]').click(); });
     expect(v.saved().items).toEqual([]);
     one(b, '.sb-app-shell').focus();
     await key('z', { metaKey: true });
@@ -191,7 +191,7 @@ describe('Two panes saving the same .storyboard.md', () => {
     const v = vault();
     const a = await v.mount();
     const b = await v.mount();
-    await click(a, '[data-source-del="shot"]');
+    await act(async () => { one(a, '[data-source-peel="shot"]').click(); });
     const release = v.holdNextWrite();
     await openNote(b, 'pink');
     await click(b, '[data-note-remove]');

@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { EvidenceDrawer } from '../src/components/EvidenceDrawer';
-import { createBoard, deleteNode } from '../src/core/store';
+import { createBoard, deleteNode, demoteBoardItemToInbox } from '../src/core/store';
 import { parseBoardFromMarkdown, serializeBoardToMarkdown } from '../src/core/storyboardMarkdown';
 import type { BoardDocument, InboxItem, WorkspaceState } from '../src/core/types';
 import { createObsidianVaultAdapter, DEFAULT_OBSIDIAN_SETTINGS } from '../src/obsidian/vaultAdapter';
@@ -70,11 +70,12 @@ function vault(initial = board()) {
 // Exercise client.ts through the same JSON boundary as the local web server.
 function web(initial = board(), mode: WorkspaceState['mode'] = 'local', firstSave?: Promise<void>) {
   let stored = structuredClone(initial);
+  let storedInbox: InboxItem[] = mode === 'local' ? [clip] : [];
   const writes: BoardDocument[] = [];
   const fetch = vi.fn(async (path: string, options?: RequestInit) => {
     if (path === '/__local/workspace' && mode === 'public') return new Response(null, { status: 404 });
     if (path === '/__local/workspace' || path === '/public-data.json') {
-      return Response.json({ mode, site, boards: [stored, board('beta')], inbox: mode === 'local' ? [clip] : [] });
+      return Response.json({ mode, site, boards: [stored, board('beta')], inbox: storedInbox });
     }
     if (path === '/__local/boards/' + initial.id && options?.method === 'PUT') {
       stored = JSON.parse(String(options.body));
@@ -82,10 +83,19 @@ function web(initial = board(), mode: WorkspaceState['mode'] = 'local', firstSav
       if (writes.length === 1) await firstSave;
       return Response.json(stored);
     }
+    if (path === '/__local/boards/' + initial.id + '/demote' && options?.method === 'POST') {
+      const { itemId } = JSON.parse(String(options.body));
+      const res = demoteBoardItemToInbox(storedInbox, stored, itemId);
+      stored = { ...res.board, updatedAt: new Date().toISOString() };
+      storedInbox = res.inbox;
+      writes.push(stored);
+      if (writes.length === 1) await firstSave;
+      return Response.json({ board: stored, inbox: storedInbox });
+    }
     throw new Error('Unexpected request ' + path);
   });
   vi.stubGlobal('fetch', fetch);
-  return { saved: () => stored, writes, fetch };
+  return { saved: () => stored, savedInbox: () => storedInbox, writes, fetch };
 }
 
 let root: Root;
@@ -127,9 +137,9 @@ async function key(key: string, modifiers: KeyboardEventInit = {}, type = 'keydo
 }
 const undo = () => key('z', { metaKey: true });
 const source = '[data-node-id="a"]';
-const quick = '[data-source-del="a"]';
-const page1 = '[data-deck-card="source"] header [data-source-remove]';
-const page3 = '[data-deck-card="cuts"] .sb-paper-action.is-danger';
+const quick = '[data-source-peel="a"]';
+const page3 = '[data-deck-card="cuts"] [data-source-remove]';
+const triggerPeelKey = (el: HTMLElement) => act(async () => { el.click(); });
 function obsidianTooltipFor(el: Element) {
   return el.closest('[aria-label]')?.getAttribute('aria-label') ?? null;
 }
@@ -141,7 +151,9 @@ describe('Round 15 · removal and undo', () => {
     const { writes, saved } = web(initial, 'local', new Promise<void>(resolve => { release = resolve; }));
     await render(createElement(App));
     await click(one(source));
-    await click(one(page1));
+    expect(all('[data-deck-card="source"] header [data-source-remove]')).toHaveLength(0);
+    await click(one('[data-deck-tab="cuts"]'));
+    await click(one(page3));
     expect(writes).toHaveLength(1);
     await undo();
     expect(all('.sb-source-card').map(el => el.dataset.nodeId)).toEqual(['b', 'a', 'c']);
@@ -155,10 +167,11 @@ describe('Round 15 · removal and undo', () => {
   it('undoes successive removals separately, restoring shared connections only with both endpoints', async () => {
     const { saved } = web();
     await render(createElement(App));
-    await click(one(quick));
+    await triggerPeelKey(one(quick));
     const first = saved();
     await click(one('[data-node-id="b"]'));
-    await click(one(page1));
+    await click(one('[data-deck-tab="cuts"]'));
+    await click(one(page3));
     expect(saved().connections).toHaveLength(0);
     await undo();
     expect(saved()).toEqual({ ...first, updatedAt: expect.any(String) });
@@ -181,7 +194,7 @@ describe('Round 15 · removal and undo', () => {
   });
 
   for (const mode of ['web', 'Obsidian']) {
-    it.each([['Source', page1], ['Cuts', page3], ['canvas', quick]])(mode + ' · %s removes only the selected card and one ⌘Z restores it in place', async (_, selector) => {
+    it.each([['Cuts', page3], ['canvas', quick]])(mode + ' · %s peels card to Inbox and one ⌘Z restores it in place', async (_, selector) => {
       const initial = board();
       const obsidian = mode === 'Obsidian' ? vault(initial) : null;
       const store = obsidian ?? web(initial);
@@ -189,15 +202,15 @@ describe('Round 15 · removal and undo', () => {
       if (selector !== quick) {
         await click(one(source));
         expect(one('[data-evidence-drawer] .sb-tear-title').textContent).toBe('The original');
-        expect(one(page1).classList.contains('sb-source-remove-btn')).toBe(true);
-        expect(one(page1).textContent).toContain('Remove from Board');
-        if (selector === page3) await click(one('[data-deck-tab="cuts"]'));
+        expect(all('[data-deck-card="source"] header [data-source-remove]')).toHaveLength(0);
+        await click(one('[data-deck-tab="cuts"]'));
         expect(one(selector).closest('[data-pos="0"]')).toBeTruthy();
-        expect(obsidianTooltipFor(one(selector))).toBe('Remove from board (⌘Z to undo)');
+        expect(obsidianTooltipFor(one(selector))).toBe('Return card to Inbox (⌘Z to undo)');
       }
       const button = one(selector);
       button.focus();
-      await click(selector === page1 ? one('.sb-source-remove-glyph', button) : button);
+      if (selector === quick) await triggerPeelKey(button);
+      else await click(button);
       expect(all('[data-evidence-drawer], [data-overlay-backdrop], .sb-toast-error, ' + source)).toHaveLength(0);
       expect(one('.sb-app-shell').dataset.overlay).toBe('none');
       expect(one('.sb-canvas-stage').hasAttribute('inert')).toBe(false);
@@ -218,15 +231,15 @@ describe('Round 15 · removal and undo', () => {
 });
 
 describe('Round 15 · pointer, keyboard and tool boundaries', () => {
-  it('stops pointerdown and click at ×, with no drag, capture, selection or transient drawer', async () => {
-    const { writes } = web();
+  it('blocks accidental single click or rightward drag on peel corner, and peels to Inbox on right-to-left drag', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { writes, savedInbox } = web();
     await render(createElement(App));
     const button = one(quick);
     const unit = one('[data-node-wrapper="a"] .sb-source-unit');
     const capture = vi.fn();
     unit.setPointerCapture = capture;
     const bubbled = vi.fn();
-    // React delegates events at the root. Observe the next native ancestor above it.
     document.addEventListener('pointerdown', bubbled);
     document.addEventListener('click', bubbled);
     const opened = vi.fn();
@@ -235,25 +248,35 @@ describe('Round 15 · pointer, keyboard and tool boundaries', () => {
     });
     observer.observe(host, { childList: true, subtree: true });
     try {
-      expect(obsidianTooltipFor(button)).toBe('Remove The original from board');
-      const pointer = (type: string, x: number) => act(async () => {
-        button.dispatchEvent(new PointerEvent(type, {
+      expect(obsidianTooltipFor(button)).toBe('Peel The original left to return to Inbox');
+      const pointer = (target: EventTarget, type: string, x: number) => act(async () => {
+        target.dispatchEvent(new PointerEvent(type, {
           bubbles: true, cancelable: true, pointerId: 3, pointerType: 'mouse',
           isPrimary: true, clientX: x, clientY: 120, button: 0, buttons: type === 'pointerup' ? 0 : 1,
         }));
       });
-      await pointer('pointerdown', 100);
-      await pointer('pointermove', 111);
+      // Dragging rightward (wrong direction) or clicking must NOT delete!
+      await pointer(button, 'pointerdown', 300);
+      await pointer(window, 'pointermove', 340);
       expect(all('.is-dragging, .is-drop-target, [data-evidence-drawer]')).toHaveLength(0);
-      await pointer('pointerup', 111);
+      await pointer(window, 'pointerup', 340);
+      await click(button);
       expect(capture).not.toHaveBeenCalled();
       expect(writes).toHaveLength(0);
-      await click(button);
+      expect(all(source)).toHaveLength(1);
+      // Now peel right-to-left past threshold -> returns card cleanly to Inbox!
+      await pointer(button, 'pointerdown', 320);
+      await pointer(window, 'pointermove', 80);
+      expect(all('.sb-peel-flap-svg')).toHaveLength(1);
+      await pointer(window, 'pointerup', 80);
+      await act(async () => { vi.advanceTimersByTime(220); });
       expect(bubbled).not.toHaveBeenCalled();
       expect(opened).not.toHaveBeenCalled();
       expect(writes).toHaveLength(1);
       expect(all(source)).toHaveLength(0);
+      expect(savedInbox().map(i => i.id)).toContain('a');
     } finally {
+      vi.useRealTimers();
       observer.disconnect();
       document.removeEventListener('pointerdown', bubbled);
       document.removeEventListener('click', bubbled);
@@ -264,44 +287,45 @@ describe('Round 15 · pointer, keyboard and tool boundaries', () => {
     ['pen', 'Redline pen'], ['ellipse', 'Sketch circle'], ['rect', 'Sketch box'],
     ['arrow', 'Sketch arrow'], ['erase', 'Eraser'], ['pan', 'Pan canvas'],
     ['connect', 'Draw curved arrow'], ['stamp', 'Keep or reject stamp'],
-  ])('unmounts all quick deletes while using %s', async (tool, name) => {
+  ])('unmounts all quick peels and plungers while using %s', async (tool, name) => {
     const { writes } = web();
     await render(createElement(App));
-    expect(all('[data-source-del]')).toHaveLength(3);
+    expect(all('[data-source-peel]')).toHaveLength(3);
     await click(one('button[aria-label="' + name + '"]'));
     expect(one('.sb-canvas-stage').classList.contains('tool-' + tool)).toBe(true);
-    expect(all('[data-source-del], .sb-source-del, .sb-ai-del, .sb-judgment-del, .sb-edge-del')).toHaveLength(0);
+    expect(all('[data-source-peel], [data-source-plunger], .sb-ai-del, .sb-judgment-del, .sb-edge-del')).toHaveLength(0);
     await click(one('[aria-label="Select and drag"]'));
-    expect(all('[data-source-del]')).toHaveLength(3);
+    expect(all('[data-source-peel]')).toHaveLength(3);
     expect(writes).toHaveLength(0);
   });
 
-  it('uses effective pan while Space is held, and keeps the focused × available for keyboard activation', async () => {
+  it('uses effective pan while Space is held, and keeps focused peel corner available for keyboard activation', async () => {
     web();
     await render(createElement(App));
     await key(' ', { code: 'Space' });
-    expect(all('[data-source-del]')).toHaveLength(0);
+    expect(all('[data-source-peel]')).toHaveLength(0);
     await key(' ', { code: 'Space' }, 'keyup');
     const button = one(quick);
     button.focus();
     expect((await key(' ', { code: 'Space' })).defaultPrevented).toBe(false);
     expect(document.activeElement === one(quick)).toBe(true);
-    await act(async () => button.click());
+    await triggerPeelKey(button);
     expect(all(source + ', [data-evidence-drawer]')).toHaveLength(0);
   });
 
-  it.each([page1, page3, quick])('keeps ⌘Z in the deleting pane when %s disappears', async selector => {
+  it.each([page3, quick])('keeps ⌘Z in the deleting pane when %s disappears', async selector => {
     const first = vault();
     const second = vault(board('second'));
     await render(createElement('main', null, ...[first, second].map(({ adapter }) =>
       createElement(App, { adapter, disableHashSync: true }))));
     const [a, b] = all('.sb-app-shell');
-    await click(one(quick, a));
+    await triggerPeelKey(one(quick, a));
     if (selector !== quick) await click(one(source, b));
     if (selector === page3) await click(one('[data-deck-tab="cuts"]', b));
     const button = one(selector, b);
     button.focus();
-    await click(button);
+    if (selector === quick) await triggerPeelKey(button);
+    else await click(button);
     expect(second.saved().items).toHaveLength(2);
     await undo();
     expect(second.saved().items).toEqual(board('second').items);
@@ -315,7 +339,7 @@ describe('Round 15 · pointer, keyboard and tool boundaries', () => {
     const otherEdit = deleteNode(original, neighbour);
     await v.processFile({ path: 'Storyboard/alpha.storyboard.md' }, () =>
       serializeBoardToMarkdown(otherEdit, { userNotes: 'Keep this Markdown.' }));
-    await click(one(quick));
+    await triggerPeelKey(one(quick));
     expect(v.saved().items.map(i => i.id)).toEqual([neighbour === 'b' ? 'c' : 'b']);
     const input = one('.sb-judgment-input');
     await act(async () => {
@@ -375,7 +399,7 @@ function expectSilentGroups(selectors: string[]) {
 }
 function expectReadOnly() {
   expect(all([
-    '[data-source-remove]', '[data-source-del]', '.sb-paper-action.is-danger', '.sb-edge-del',
+    '[data-source-remove]', '[data-source-peel]', '[data-source-plunger]', '.sb-paper-action.is-danger', '.sb-edge-del',
     '.sb-judgment-del', '.sb-ai-del', '.sb-fan-verdict-group', '.sb-judgment-input',
     '.sb-cutout-input', '.sb-tool-inbox', '.sb-pub-toggle', '.sb-board-del-btn',
   ].join(','))).toHaveLength(0);
@@ -405,13 +429,14 @@ describe('Round 15 · Obsidian hover targets', () => {
     expect(hover(one('.x-verified-icon path'))).toBe('Verified');
     expect(hover(one('.x-mention-text'))).toBeNull();
     expect(hover(one('.x-link-text'))).toBeNull();
-    expect(hover(one(quick))).toBe('Remove The original from board');
+    expect(hover(one(quick))).toBe('Peel The original left to return to Inbox');
     await click(one('.x-card-text'));
     expect(all('.sb-tear-plate img').map(hover)).toEqual([
       'Open image 1 for The original', 'Open image 2 for The original',
     ]);
     auditControls();
-    await click(one(page1));
+    await click(one('[data-deck-tab="cuts"]'));
+    await click(one(page3));
     await undo();
     expect(v.saved().items).toEqual(initial.items);
   });
@@ -423,7 +448,7 @@ describe('Round 15 · Obsidian hover targets', () => {
     expectSilentGroups(['.sb-drawer', '.sb-fan-dock', '.sb-fan-deck-tabs', '.sb-cat-picker', '.sb-fan-verdict-group']);
     expect(hover(one('.sb-fan-hose-slot'))).toBeNull();
     expect(hover(one('.sb-fan-close-pin path'))).toBe('Close detail deck');
-    expect(hover(one('.sb-source-remove-glyph'))).toBe('Remove from board (⌘Z to undo)');
+    expect(all('[data-deck-card="source"] header [data-source-remove]')).toHaveLength(0);
     expect(hover(one('.sb-tear-orig-link'))).toBe('Open original post in browser');
     expect(hover(one('.sb-tear-plate img'))).toBe('Open image 1 for The original');
     expect(hover(one('.sb-tear-title'))).toBeNull();
@@ -503,7 +528,7 @@ describe('Round 15 · Obsidian hover targets', () => {
     await click(one('[data-edge-label="in"] span'));
     expect(hover(one('.sb-edge-input'))).toBe('Edit connection label');
     await key('Escape');
-    await click(one(quick));
+    await triggerPeelKey(one(quick));
     expect(hover(one('[aria-label="Undo card removal"] svg'))).toBe('Undo card removal');
     await click(one('[aria-label="Undo card removal"]'));
     expect(v.saved().items).toEqual(board().items);
@@ -547,12 +572,12 @@ describe('Round 15 · Obsidian hover targets', () => {
     expect(hover(one('.sb-pocket-caption-input'))).toBe('Optional image caption');
     auditControls();
     await click(one('.sb-pocket-pin'));
-    expect(show).toHaveBeenCalledWith('Pinned onto canvas · Hover card × to remove', 'Hover card × to remove');
+    expect(show).toHaveBeenCalledWith('Pinned onto canvas · Peel corner left to return', 'Peel corner left to return');
     expect(all('[data-inbox-panel]')).toHaveLength(0);
-    const pinned = one('.tool-select [data-source-del="pin"]');
-    expect(hover(pinned)).toBe('Remove Fresh link from board');
+    const pinned = one('.tool-select [data-source-peel="pin"]');
+    expect(hover(pinned)).toBe('Peel Fresh link left to return to Inbox');
     const before = v.saved();
-    await click(pinned);
+    await triggerPeelKey(pinned);
     expect(v.saved().items).toEqual(board().items);
     await undo();
     expect(v.saved().items).toEqual(before.items);
@@ -609,9 +634,9 @@ describe('Round 15 · read-only and inactive surfaces', () => {
       onSetRating: rate, onSetVerdict: vi.fn(), onUpdateNote: vi.fn(), onDeleteNote: vi.fn(),
     }));
     await drawer(true);
-    expect(all(page1 + ', ' + page3)).toHaveLength(0);
+    expect(all(page3)).toHaveLength(0);
     await drawer(true, remove);
-    expect(all(page1 + ', ' + page3)).toHaveLength(2);
+    expect(all(page3)).toHaveLength(1);
     const oldRating = one('hose-rating');
     await drawer(false, remove);
     expectReadOnly();
@@ -627,12 +652,10 @@ describe('Round 15 · read-only and inactive surfaces', () => {
     const { writes } = web();
     await render(createElement(App));
     await click(one(source));
-    for (const [selector, page] of [[page3, 'cuts'], [page1, 'source']]) {
-      expect(one(selector).closest('[inert]') !== null).toBe(true);
-      await click(one(selector));
-      expect(one('[data-pos="0"]').dataset.deckCard).toBe(page);
-      expect(writes).toHaveLength(0);
-    }
+    expect(one(page3).closest('[inert]') !== null).toBe(true);
+    await click(one(page3));
+    expect(one('[data-pos="0"]').dataset.deckCard).toBe('cuts');
+    expect(writes).toHaveLength(0);
   });
 
   it.each(['local', 'public'] as const)('keeps mobile %s read-only with independently named filters', async mode => {

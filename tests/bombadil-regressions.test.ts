@@ -442,7 +442,10 @@ describe('Bombadil · mounted App', () => {
     for (const title of titles) {
       await openNewBoard();
       await submit(title, web?.pending);
-      const boards = web ? await web.boards() : vault!.savedBoards();
+      let boards!: BoardDocument[];
+      await act(async () => {
+        boards = web ? await web.boards() : vault!.savedBoards();
+      });
       if (web) expect(web.statuses).toEqual([200, ...Array(created.size).fill(201)]);
       const slug = activeSlug();
       expect(created.has(slug), title).toBe(false);
@@ -467,8 +470,10 @@ describe('Bombadil · mounted App', () => {
 
   async function cancelDrag() {
     const init = { pointerId: 7, bubbles: true, button: 0, buttons: 1, isPrimary: true };
+    const firstInbox = host.querySelector<HTMLElement>('[data-inbox-item]');
+    expect(firstInbox).not.toBeNull();
     await act(async () => {
-      one('[data-inbox-item]').dispatchEvent(new PointerEvent('pointerdown', { ...init, clientX: 10 }));
+      firstInbox!.dispatchEvent(new PointerEvent('pointerdown', { ...init, clientX: 10 }));
       window.dispatchEvent(new PointerEvent('pointermove', { ...init, clientX: 300 }));
     });
     one('[data-inbox-drag-ghost]');
@@ -537,7 +542,7 @@ describe('Bombadil · mounted App', () => {
         }
         case 'delete':
           deleted = slug + pick(random, ['-a', '-b']);
-          await click(`[data-source-del="${deleted}"]`);
+          await act(async () => { one(`[data-source-peel="${deleted}"]`).click(); });
           expect(host.querySelector(`[data-node-wrapper="${deleted}"]`)).toBeNull();
           break;
         case 'undo':

@@ -4,6 +4,7 @@ import {
   createBoardRemote,
   deleteBoardRemote,
   deleteInboxItemRemote,
+  demoteToInboxRemote,
   loadWorkspace,
   pasteImageRemote,
   promoteInboxRemote,
@@ -49,6 +50,7 @@ import {
   deleteConnection,
   deleteNode,
   deleteStrokes,
+  demoteBoardItemToInbox,
   moveNode,
   restoreStrokesAt,
   setBoardPublished,
@@ -1589,7 +1591,7 @@ export const App: React.FC<AppProps> = ({
       }
       dispatchInteraction({ type: 'PROMOTE_INBOX_ITEM', focusOnCanvas: true });
       // The painted toast has only two short lines. Keep the full hint for its live region.
-      popToast('Pinned onto canvas · Hover card × to remove', 'Hover card × to remove');
+      popToast('Pinned onto canvas · Peel corner left to return', 'Peel corner left to return');
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Could not pin onto canvas');
     } finally {
@@ -1944,6 +1946,70 @@ export const App: React.FC<AppProps> = ({
     dispatchInteraction({ type: 'DELETE_NODE', boardId: board.id, nodeId: id });
     mutateBoardById(board.id, b => deleteNode(b, id), true, { kind, id });
     popToast(`Removed ${kind} · ⌘Z to undo`);
+  };
+
+  const returnCardToInbox = (board: BoardDocument, itemId: string) => {
+    if (!editable) return;
+    const current = workspaceRef.current;
+    if (!current || current.mode !== 'local') return;
+    const liveBoard = current.boards.find(b => b.id === board.id) ?? board;
+    if (!liveBoard.items.some(i => i.id === itemId)) return;
+
+    const demoteFn = adapterRef.current
+      ? adapterRef.current.demoteToInbox?.bind(adapterRef.current)
+      : demoteToInboxRemote;
+    if (!demoteFn) {
+      removeNode(liveBoard, itemId);
+      return;
+    }
+
+    appShellRef.current?.focus?.({ preventScroll: true });
+    dispatchInteraction({ type: 'DELETE_NODE', boardId: liveBoard.id, nodeId: itemId });
+    const demoted = demoteBoardItemToInbox(current.inbox, liveBoard, itemId);
+    if (!demoted.returnedItem) return;
+
+    undoStackRef.current = pushUndoEntry(undoStackRef.current, {
+      kind: 'board-snapshot',
+      boardId: liveBoard.id,
+      label: 'Returned card to Inbox',
+      deleted: { kind: 'card', id: itemId },
+      before: structuredClone(liveBoard),
+    });
+    setUndoVersion(v => v + 1);
+
+    const rev = (boardRevisionRef.current.get(liveBoard.id) ?? 0) + 1;
+    boardRevisionRef.current.set(liveBoard.id, rev);
+    setWorkspace(prev => {
+      if (!prev) return prev;
+      const next: WorkspaceState = {
+        ...prev,
+        inbox: demoted.inbox,
+        boards: prev.boards.map(b => (b.id === liveBoard.id ? demoted.board : b)),
+      };
+      workspaceRef.current = next;
+      return next;
+    });
+    popToast('Peeled back to Inbox · ⌘Z to undo');
+
+    void enqueueBoardOp(liveBoard.id, async () => {
+      try {
+        const res = await demoteFn(itemId, liveBoard.id);
+        if ((boardRevisionRef.current.get(liveBoard.id) ?? 0) === rev) {
+          setWorkspace(prev => {
+            if (!prev) return prev;
+            const next: WorkspaceState = {
+              ...prev,
+              inbox: res.inbox,
+              boards: prev.boards.map(b => (b.id === res.board.id ? res.board : b)),
+            };
+            workspaceRef.current = next;
+            return next;
+          });
+        }
+      } catch (err) {
+        setStatusMsg(err instanceof Error ? err.message : 'Could not return card to Inbox');
+      }
+    });
   };
 
   const openNote = (boardId: string, noteKind: NoteTarget['noteKind'], noteId: string) => {
@@ -2385,6 +2451,7 @@ export const App: React.FC<AppProps> = ({
             mutateActiveBoard(b => updateJudgmentNote(b, noteId, text), false)
           }
           onDeleteNode={nodeId => removeNode(displayedActiveBoard, nodeId)}
+          onDemoteItem={itemId => returnCardToInbox(displayedActiveBoard, itemId)}
           onAddStroke={(points, opts) => {
             const targetBoardId = displayedActiveBoard.id;
             let addedStroke: RedlineStroke | null = null;
@@ -2570,7 +2637,7 @@ export const App: React.FC<AppProps> = ({
           popToast('Removed note · ⌘Z to undo');
         }}
         onDeleteItem={() => {
-          if (selectedContext.board && selectedContext.item) removeNode(selectedContext.board, selectedContext.item.id);
+          if (selectedContext.board && selectedContext.item) returnCardToInbox(selectedContext.board, selectedContext.item.id);
         }}
       />
 

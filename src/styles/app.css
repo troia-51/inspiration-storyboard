@@ -970,56 +970,229 @@ html, body, #root {
     inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 
-.sb-source-del {
+/* 1930s Rubber Hose Brass Plunger (Tap = Highlight ↔ Board, Hold = Bright Big Red ✕) */
+.sb-source-unit {
+  position: relative;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+
+.sb-source-unit.is-peeling-out {
+  transform: translate(-42px, -18px) rotate(-6deg) scale(0.9);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sb-source-card {
+  overflow: visible;
+}
+
+.sb-source-peel-body {
+  position: relative;
+  z-index: 1;
+  border-radius: inherit;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.sb-source-card.is-keep > .sb-source-peel-body {
+  background: #fffdf6;
+  overflow: visible;
+}
+
+.sb-source-card.is-peeling,
+.sb-source-card.is-peeling:hover,
+.sb-source-card.is-keep.is-peeling {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.sb-source-card.is-peeling > .sb-source-peel-body {
+  border: 1.4px solid rgba(37, 29, 22, 0.22);
+  box-shadow:
+    3px 4px 0 rgba(37, 29, 22, 0.09),
+    0 10px 22px -8px rgba(37, 29, 22, 0.10);
+}
+
+.sb-source-card.is-peeling .sb-card-plunger,
+.sb-source-card.is-peeling .sb-highlight-ring,
+.sb-source-card.is-peeling .sb-highlight-sticker {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sb-source-card.is-keep > .sb-source-peel-body > div {
+  border-radius: inherit;
+  overflow: hidden;
+}
+
+.sb-card-plunger {
   position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 8;
-  width: 24px;
+  top: -15px;
+  left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  z-index: 9;
+  appearance: none;
+  min-width: 38px;
   height: 24px;
+  padding: 0 8px;
   border-radius: 999px;
-  border: 1px solid rgba(37, 29, 22, 0.22);
-  background: rgba(255, 253, 249, 0.94);
-  color: rgba(37, 29, 22, 0.72);
-  font-family: var(--font-mono);
-  font-size: 15px;
+  border: 2px solid #251d16;
+  background: linear-gradient(180deg, #fffdf9 0%, #ede6d6 100%);
+  color: #251d16;
+  font-size: 11px;
+  font-weight: 900;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0;
+  box-shadow: 0 2.5px 0 #251d16;
+  overflow: hidden;
   opacity: 0;
-  /* Opacity alone leaves an invisible delete target on the first touch. */
   pointer-events: none;
   cursor: pointer;
-  box-shadow: 0 2px 6px rgba(37, 29, 22, 0.12);
-  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+  transition: opacity 140ms ease, transform 160ms cubic-bezier(0.22, 1.25, 0.36, 1), box-shadow 110ms ease, background 150ms ease;
 }
 
-.sb-canvas-stage.tool-select[data-editable='true'] .sb-source-del {
-  cursor: pointer;
+.sb-source-card:hover .sb-card-plunger,
+.sb-source-card:focus-within .sb-card-plunger,
+.sb-card-plunger.is-holding {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
 }
 
-.sb-source-card:hover .sb-source-del,
-.sb-source-card:focus-within .sb-source-del {
+.sb-card-plunger.is-lit {
+  background: linear-gradient(180deg, #ffdf85 0%, #f0b02c 100%);
+}
+
+.sb-card-plunger.is-rejected {
+  background: linear-gradient(180deg, #ef4758 0%, #d62839 100%);
+  color: #ffffff;
+}
+
+.sb-card-plunger.is-holding {
+  transform: translateX(-50%) translateY(2px);
+  box-shadow: 0 0.5px 0 #251d16;
+}
+
+.sb-plunger-charge {
+  position: absolute;
+  inset: 0;
+  background: rgba(214, 40, 57, 0.78);
+  transform-origin: top center;
+  pointer-events: none;
+}
+
+.sb-plunger-icon {
+  position: relative;
+  z-index: 2;
+}
+
+/* Curved Right-to-Left Sticker Peel Corner (Zero accidental single-click delete!) */
+.sb-peel-corner {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  z-index: 10;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: grab;
+  opacity: 0;
+  pointer-events: none;
+  transform-origin: top right;
+  transition: opacity 150ms ease, transform 180ms cubic-bezier(0.22, 1.25, 0.36, 1);
+}
+
+.sb-peel-corner:active {
+  cursor: grabbing;
+}
+
+.sb-source-card:hover .sb-peel-corner,
+.sb-source-card:focus-within .sb-peel-corner {
   opacity: 1;
   pointer-events: auto;
 }
 
-.sb-source-card:has(.sb-source-del):hover .x-logo-mark,
-.sb-source-card:has(.sb-source-del):focus-within .x-logo-mark {
+.sb-source-card:hover .sb-peel-corner:hover {
+  transform: scale(1.16);
+}
+
+.sb-source-card.is-peeling .sb-peel-corner,
+.sb-source-card.is-peeling .sb-card-plunger,
+.sb-source-card.is-peeling:hover .sb-card-plunger,
+.sb-source-card.is-peeling .sb-highlight-ring,
+.sb-source-card.is-peeling .sb-highlight-sticker {
   opacity: 0;
+  pointer-events: none;
 }
 
-.sb-source-del:hover {
-  background: #fff1f4;
-  border-color: rgba(184, 37, 95, 0.55);
-  color: var(--crimson);
-  transform: scale(1.06);
+.sb-peel-corner-bg {
+  fill: var(--bg-canvas, #efece6);
 }
 
-.sb-source-del:active {
-  transform: scale(0.95);
+.sb-peel-corner-fold {
+  fill: #f3ecdc;
+  stroke: #251d16;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  filter: drop-shadow(-2px 3px 3px rgba(37, 29, 22, 0.22));
+}
+
+.sb-peel-underlay {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: 9px;
+  border: 2px dashed rgba(37, 29, 22, 0.28);
+  background: rgba(239, 236, 230, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 16px 18px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: rgba(37, 29, 22, 0.56);
+  pointer-events: none;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.sb-peel-underlay.is-ready {
+  border-color: #d62839;
+  background: rgba(253, 229, 231, 0.72);
+  color: #b42336;
+}
+
+.sb-peel-flap-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 12;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.sb-peel-shadow {
+  fill: rgba(37, 29, 22, 0.16);
+  filter: blur(4px);
+}
+
+.sb-peel-flap {
+  stroke: #251d16;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.sb-source-card:has(.sb-peel-corner):hover .x-logo-mark,
+.sb-source-card:has(.sb-peel-corner):focus-within .x-logo-mark {
+  opacity: 0;
 }
 
 /* Hand-drawn Excalidraw golden wax-pencil Highlight loop + 1930s Rubber Hose KEY sticker */
@@ -1068,7 +1241,8 @@ html, body, #root {
 .sb-highlight-sticker {
   position: absolute;
   top: -14px;
-  right: 16px;
+  left: 16px;
+  right: auto;
   z-index: 8;
   pointer-events: none;
   font-family: var(--font-mono);
@@ -1080,7 +1254,7 @@ html, body, #root {
   border: 2px solid #251d16;
   border-radius: 999px;
   padding: 2px 10px;
-  transform: rotate(2.8deg);
+  transform: rotate(-2.4deg);
   box-shadow: 2.5px 2.5px 0 #251d16;
 }
 

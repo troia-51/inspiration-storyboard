@@ -110,6 +110,18 @@ export async function promoteInboxRemote(
   return parseJson<{ board: BoardDocument; inbox: InboxItem[] }>(res);
 }
 
+export async function demoteToInboxRemote(
+  itemId: string,
+  boardId: string,
+): Promise<{ board: BoardDocument; inbox: InboxItem[] }> {
+  const res = await fetch(`/__local/boards/${encodeURIComponent(boardId)}/demote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ itemId }),
+  });
+  return parseJson<{ board: BoardDocument; inbox: InboxItem[] }>(res);
+}
+
 export async function saveSiteRemote(patch: SitePatch): Promise<SiteConfig> {
   const res = await fetch('/__local/site', {
     method: 'PUT',

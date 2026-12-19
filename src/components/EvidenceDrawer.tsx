@@ -638,22 +638,6 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                 </a>
               )}
             </div>
-            {editable && onDeleteItem && (
-              <button
-                type="button"
-                className="sb-source-remove-btn"
-                data-source-remove
-                aria-label="Remove from board (⌘Z to undo)"
-                title="Remove from board (⌘Z to undo)"
-                onClick={e => {
-                  e.stopPropagation();
-                  onDeleteItem();
-                }}
-              >
-                <span className="sb-source-remove-glyph" aria-hidden="true">×</span>
-                <span>Remove from Board</span>
-              </button>
-            )}
           </header>
 
           <div
@@ -1025,11 +1009,12 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                       <button
                         type="button"
                         className="sb-paper-action is-danger"
-                        aria-label="Remove from board (⌘Z to undo)"
-                        title="Remove from board (⌘Z to undo)"
+                        data-source-remove
+                        aria-label="Return card to Inbox (⌘Z to undo)"
+                        title="Return card to Inbox (⌘Z to undo)"
                         onClick={onDeleteItem}
                       >
-                        Remove from Board
+                        Return to Inbox
                       </button>
                     )}
                   </div>

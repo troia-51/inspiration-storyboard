@@ -1,6 +1,6 @@
 import React from 'react';
 import { useAssetResolver } from '../api/AssetResolverContext';
-import type { CanvasItem } from '../core/types';
+import type { CanvasItem, Verdict } from '../core/types';
 
 const shortDateFormatter = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
 
@@ -66,6 +66,8 @@ interface SourceCardProps {
   onClick?: (e: React.MouseEvent) => void;
   onPointerDown?: (e: React.PointerEvent) => void;
   onDelete?: () => void;
+  onPeelToInbox?: () => void;
+  onSetVerdict?: (verdict: Verdict) => void;
 }
 
 export const SourceCard: React.FC<SourceCardProps> = ({
@@ -77,10 +79,124 @@ export const SourceCard: React.FC<SourceCardProps> = ({
   onClick,
   onPointerDown,
   onDelete,
+  onPeelToInbox,
+  onSetVerdict,
 }) => {
   const assetSrc = useAssetResolver();
   const createdAt = item.xData?.createdAt;
   const shortDate = React.useMemo(() => formatShortDate(createdAt ?? ''), [createdAt]);
+  const cardRef = React.useRef<HTMLElement | null>(null);
+  const peelAction = onPeelToInbox ?? onDelete;
+  const [peelState, setPeelState] = React.useState<{ progress: number; arcY: number; releasing?: boolean } | null>(null);
+  const [plungerHold, setPlungerHold] = React.useState<number | null>(null);
+  const plungerRafRef = React.useRef<number | null>(null);
+  const peelTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (plungerRafRef.current !== null && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(plungerRafRef.current);
+      }
+      if (peelTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(peelTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handlePlungerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!onSetVerdict || e.button !== 0 || e.isPrimary === false) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const t0 = performance.now();
+    let heldRejected = false;
+    setPlungerHold(0);
+
+    const tick = (now: number) => {
+      const elapsed = now - t0;
+      const frac = Math.min(1, elapsed / 440);
+      setPlungerHold(frac);
+      if (elapsed >= 440) {
+        heldRejected = true;
+        plungerRafRef.current = null;
+        setPlungerHold(null);
+        onSetVerdict('reject');
+        return;
+      }
+      plungerRafRef.current = requestAnimationFrame(tick);
+    };
+    if (typeof requestAnimationFrame !== 'undefined') {
+      plungerRafRef.current = requestAnimationFrame(tick);
+    }
+
+    const finish = (cancelled: boolean) => {
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (plungerRafRef.current !== null && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(plungerRafRef.current);
+        plungerRafRef.current = null;
+      }
+      setPlungerHold(null);
+      if (cancelled || heldRejected) return;
+      const elapsed = performance.now() - t0;
+      if (elapsed >= 440) {
+        onSetVerdict('reject');
+      } else {
+        // Tap: Normal -> Highlight, Highlight -> Normal, Reject -> Normal
+        onSetVerdict(item.verdict === 'none' ? 'keep' : 'none');
+      }
+    };
+    const onUp = () => finish(false);
+    const onCancel = () => finish(true);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+
+  const handlePeelPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!peelAction || e.button !== 0 || e.isPrimary === false) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const width = Math.max(200, cardRef.current?.getBoundingClientRect().width ?? item.width ?? 340);
+    let latestP = 0;
+    let latestArcY = 0;
+
+    const onMove = (me: PointerEvent) => {
+      const dx = me.clientX - startX;
+      const dy = me.clientY - startY;
+      // Only peels right-to-left (dx < 0)
+      const p = Math.max(0, Math.min(1, -dx / (width * 0.65)));
+      const arcY = Math.max(-0.28, Math.min(0.28, dy / 180));
+      latestP = p;
+      latestArcY = arcY;
+      if (p > 0.02) {
+        setPeelState({ progress: p, arcY });
+      } else {
+        setPeelState(null);
+      }
+    };
+
+    const onEnd = (cancelled: boolean) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (!cancelled && latestP >= 0.52) {
+        setPeelState({ progress: 1, arcY: latestArcY, releasing: true });
+        peelTimerRef.current = window.setTimeout(() => {
+          peelTimerRef.current = null;
+          setPeelState(null);
+          peelAction();
+        }, 170);
+      } else {
+        setPeelState(null);
+      }
+    };
+    const onUp = () => onEnd(false);
+    const onCancel = () => onEnd(true);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
 
   // A move replaces only the dragged item. Keep interaction props on the live wrapper.
   const content = React.useMemo(
@@ -271,31 +387,120 @@ export const SourceCard: React.FC<SourceCardProps> = ({
     .filter(Boolean)
     .join(' ');
 
+  const peelP = peelState?.progress ?? 0;
+  const peelArcY = peelState?.arcY ?? 0;
+  const isPeeling = peelP > 0.01;
+  const peelReady = peelP >= 0.52;
+  const peelTx = Math.max(0, 100 - peelP * 96);
+  const peelBx = Math.max(0, Math.min(100, 100 - Math.max(0, peelP * 96 - 14 + peelArcY * 26)));
+  const peelMx = Math.max(0, (peelTx + peelBx) / 2 - peelP * 4.5);
+  const peelFlapW = Math.min(48, peelP * 54);
+  const peelClip = isPeeling
+    ? `polygon(0% 0%, ${peelTx.toFixed(1)}% 0%, ${peelMx.toFixed(1)}% 50%, ${peelBx.toFixed(1)}% 100%, 0% 100%)`
+    : undefined;
+  const peelGradId = React.useId();
+
+  const unitClass = [
+    'sb-source-unit',
+    isPeeling ? 'is-peeling' : '',
+    peelState?.releasing ? 'is-peeling-out' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const cardClass = [rootClass, isPeeling ? 'is-peeling' : ''].filter(Boolean).join(' ');
+
   return (
-    <div className="sb-source-unit" onPointerDown={onPointerDown} onClick={onClick}>
+    <div className={unitClass} onPointerDown={onPointerDown} onClick={onClick}>
       <article
-        className={rootClass}
+        ref={cardRef}
+        className={cardClass}
         data-node-id={item.id}
         data-card-kind="source"
         data-verdict={item.verdict}
       >
-        {onDelete && (
+        {isPeeling && (
+          <div className={`sb-peel-underlay ${peelReady ? 'is-ready' : ''}`} aria-hidden="true">
+            <span>{peelReady ? 'RELEASE -> INBOX' : 'PEEL LEFT -> INBOX'}</span>
+          </div>
+        )}
+        {onSetVerdict && (
           <button
             type="button"
-            className="sb-source-del"
-            data-source-del={item.id}
-            aria-label={`Remove ${item.title} from board`}
-            title="Remove from board (⌘Z to undo)"
-            onPointerDown={e => e.stopPropagation()}
+            className={`sb-card-plunger ${item.verdict === 'keep' ? 'is-lit' : ''} ${item.verdict === 'reject' ? 'is-rejected' : ''} ${plungerHold !== null ? 'is-holding' : ''}`}
+            data-source-plunger={item.id}
+            aria-label="Tap to highlight, hold to cross out"
+            title="Tap: Highlight / Board · Hold: Red Cross"
+            onPointerDown={handlePlungerDown}
             onClick={e => {
               e.stopPropagation();
-              onDelete();
+              // Keyboard activation (detail === 0) cycles cleanly
+              if (e.detail === 0) onSetVerdict(item.verdict === 'none' ? 'keep' : 'none');
             }}
           >
-            ×
+            {plungerHold !== null && (
+              <span
+                className="sb-plunger-charge"
+                style={{ transform: `scaleY(${plungerHold.toFixed(3)})` }}
+                aria-hidden="true"
+              />
+            )}
+            <span className="sb-plunger-icon" aria-hidden="true">
+              {item.verdict === 'keep' ? '☀' : item.verdict === 'reject' ? '✕' : '●'}
+            </span>
           </button>
         )}
-        {content}
+        {peelAction && (
+          <button
+            type="button"
+            className="sb-peel-corner"
+            data-source-peel={item.id}
+            aria-label={`Peel ${item.title} left to return to Inbox`}
+            title="Drag left to peel back to Inbox (⌘Z to undo)"
+            onPointerDown={handlePeelPointerDown}
+            onClick={e => {
+              e.stopPropagation();
+              // Single mouse click NEVER deletes — only keyboard activation triggers directly
+              if (e.detail === 0) peelAction();
+            }}
+          >
+            <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
+              <path className="sb-peel-corner-bg" d="M2 0 L32 0 L32 30 Q20 12 2 0 Z" />
+              <path className="sb-peel-corner-fold" d="M2 0 Q10 14 2 22 Q16 14 32 30 Q20 12 2 0 Z" />
+            </svg>
+          </button>
+        )}
+        <div className="sb-source-peel-body" style={peelClip ? { clipPath: peelClip } : undefined}>
+          {content}
+        </div>
+        {isPeeling && (
+          <svg
+            className="sb-peel-flap-svg"
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id={peelGradId} x1="0%" y1="50%" x2="100%" y2="50%">
+                <stop offset="0%" stopColor="#dfd6c3" />
+                <stop offset="48%" stopColor="#fffdf9" />
+                <stop offset="86%" stopColor="#efe7d6" />
+                <stop offset="100%" stopColor="#d4cab5" />
+              </linearGradient>
+            </defs>
+            {/* Soft curved cast shadow falling leftward onto the stuck portion */}
+            <path
+              className="sb-peel-shadow"
+              d={`M ${peelTx.toFixed(1)} 0 Q ${(peelMx - 6).toFixed(1)} 50 ${peelBx.toFixed(1)} 100 L ${Math.max(0, peelBx - peelFlapW * 0.92).toFixed(1)} 100 Q ${Math.max(0, peelMx - peelFlapW * 1.15).toFixed(1)} 50 ${Math.max(0, peelTx - peelFlapW * 1.08).toFixed(1)} 0 Z`}
+            />
+            {/* Curved paper underside folding back from right to left */}
+            <path
+              className="sb-peel-flap"
+              fill={`url(#${peelGradId})`}
+              d={`M ${peelTx.toFixed(1)} 0 Q ${peelMx.toFixed(1)} 50 ${peelBx.toFixed(1)} 100 Q ${Math.max(0, peelBx - peelFlapW * 0.42).toFixed(1)} ${(100 - peelP * 3).toFixed(1)} ${Math.max(0, peelBx - peelFlapW * 0.72).toFixed(1)} ${(98 - peelP * 6).toFixed(1)} C ${Math.max(0, peelMx - peelFlapW * 1.06).toFixed(1)} 66 ${Math.max(0, peelTx - peelFlapW * 1.14).toFixed(1)} 32 ${Math.max(0, peelTx - peelFlapW).toFixed(1)} ${(peelP * 5).toFixed(1)} Q ${Math.max(0, peelTx - peelFlapW * 0.48).toFixed(1)} ${(-peelP * 6).toFixed(1)} ${peelTx.toFixed(1)} 0 Z`}
+            />
+          </svg>
+        )}
       </article>
       {caption}
     </div>

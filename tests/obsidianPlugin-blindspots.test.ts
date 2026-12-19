@@ -1601,9 +1601,10 @@ describe('Obsidian • Inbox durability across undo and settings writes', () => 
     const { pane } = await mount(v);
     await removeCard(pane, 'repo');
     await key(activeTab(pane), 'i');
-    await click(pane.one('.sb-pocket-pin'));
+    expect(v.host.getSettings().inbox.map(i => i.id)).toEqual(['repo', clip.id]);
+    await click(pane.one(`[data-inbox-item="${clip.id}"]`).one('.sb-pocket-pin'));
     expect(v.saved('alpha').items.some(i => i.id === clip.id)).toBe(true);
-    expect(v.host.getSettings().inbox).toHaveLength(0);
+    expect(v.host.getSettings().inbox.map(i => i.id)).toEqual(['repo']);
     await undo(pane);
     const copies = [...v.saved('alpha').items, ...v.host.getSettings().inbox];
     expect(copies.filter(item => item.id === clip.id)).toHaveLength(1);

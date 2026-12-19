@@ -77,6 +77,7 @@ interface StoryboardCanvasProps {
   onAddJudgmentNote: (x: number, y: number) => void;
   onUpdateJudgmentNote: (noteId: string, text: string) => void;
   onDeleteNode: (nodeId: string) => void;
+  onDemoteItem?: (itemId: string) => void;
   onAddStroke?: (
     points: Array<[number, number]>,
     options?: { kind?: SketchKind; color?: string; width?: number; seed?: number },
@@ -195,6 +196,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   onAddJudgmentNote,
   onUpdateJudgmentNote,
   onDeleteNode,
+  onDemoteItem,
   onAddStroke,
   onDeleteStrokes,
   onUndoStroke,
@@ -1798,7 +1800,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               showCaption
               selected={selectedItemId === item.id}
               connectingFrom={connectFrom === item.id}
-              onDelete={canQuickEdit ? () => onDeleteNode(item.id) : undefined}
+              onSetVerdict={canQuickEdit && onCycleVerdict ? next => onCycleVerdict(item.id, next) : undefined}
+              onPeelToInbox={
+                canQuickEdit
+                  ? () => (onDemoteItem ? onDemoteItem(item.id) : onDeleteNode(item.id))
+                  : undefined
+              }
               onPointerDown={e => startNodeDrag(item, e)}
               onClick={e => {
                 e.stopPropagation();

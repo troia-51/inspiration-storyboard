@@ -419,7 +419,7 @@ describe('memoized reader and canvas behavior', () => {
     await act(async () => {
       one('.x-card-text').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
       one('.x-card-text').click();
-      one('[data-source-del]').click();
+      one('[data-source-peel]').click();
     });
     expect(old).not.toHaveBeenCalled();
     for (const handler of [onClick, onPointerDown, onDelete]) expect(handler).toHaveBeenCalledOnce();
@@ -428,7 +428,7 @@ describe('memoized reader and canvas behavior', () => {
     await card({ item, compact: true });
     expect(one('.x-media-img').getAttribute('src')).toBe('/first/one.png');
     expect(one('.sb-source-card.is-compact')).toBeTruthy();
-    expect(host.querySelector('.is-selected, .is-connect-source, [data-source-del], .sb-outer-caption')).toBeNull();
+    expect(host.querySelector('.is-selected, .is-connect-source, [data-source-peel], [data-source-plunger], .sb-outer-caption')).toBeNull();
   });
 
   it('keeps wrappers observed while moving and reroutes a resized card without measuring its neighbors', async () => {

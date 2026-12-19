@@ -1,6 +1,6 @@
 import type { WorkspaceAdapter } from '../api/storageAdapter';
 import { orderBoards } from '../core/boardOrder';
-import { createBoard, detachNotesFromSources, nodeIds, promoteInboxItemToBoard } from '../core/store';
+import { createBoard, demoteBoardItemToInbox, detachNotesFromSources, nodeIds, promoteInboxItemToBoard } from '../core/store';
 import {
   isStoryboardMarkdownPath, parseBoardFromMarkdown, serializeAndValidateBoardToMarkdown, STORYBOARD_MD_SUFFIX,
 } from '../core/storyboardMarkdown';
@@ -506,6 +506,20 @@ export function createObsidianVaultAdapter(
         const board = await saveBoard(boardId, entry, current => {
           const result = promoteInboxItemToBoard(originalInbox, current, id, { x, y });
           if (result.board === current) throw new Error('Cannot promote this item');
+          draft.inbox = result.inbox;
+          return result.board;
+        }, commit);
+        return { board, inbox: draft.inbox };
+      }));
+    },
+    demoteToInbox(itemId, boardId) {
+      return withBoard(boardId, entry => withSettings(async (draft, commit) => {
+        if (!entry) throw new Error('Board not found');
+        const originalInbox = draft.inbox;
+        const board = await saveBoard(boardId, entry, current => {
+          if (!current.items.some(item => item.id === itemId)) throw new Error('Board item not found');
+          const result = demoteBoardItemToInbox(originalInbox, current, itemId);
+          if (!result.returnedItem) throw new Error('Cannot return this item');
           draft.inbox = result.inbox;
           return result.board;
         }, commit);

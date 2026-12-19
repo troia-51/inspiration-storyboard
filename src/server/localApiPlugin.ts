@@ -11,7 +11,7 @@ import {
   normalizeAssetPath, normalizeSiteTitle, validateBoardDocument,
 } from '../core/types.ts';
 import { orderBoards } from '../core/boardOrder.ts';
-import { promoteInboxItemToBoard } from '../core/store.ts';
+import { demoteBoardItemToInbox, promoteInboxItemToBoard } from '../core/store.ts';
 import { buildPublicSnapshot } from '../core/publishFilter.ts';
 import {
   atomicWriteFile, ensureDirectory, fetchUrlToInboxItem, MAX_IMAGE_BYTES, saveBase64ImageAsset,
@@ -259,6 +259,26 @@ export class ContentRepository {
     });
   }
 
+  demote(boardId: string, itemId: string) {
+    return this.run(async () => {
+      const current = findBoard(await this.readBoards(), boardId);
+      const inbox = await this.readInbox();
+      if (!current.items.some(item => item.id === itemId)) throw new ApiError(404, 'Board item not found');
+      const result = demoteBoardItemToInbox(inbox, current, itemId);
+      if (!result.returnedItem) throw new ApiError(409, 'Cannot return this item');
+      const board = { ...result.board, updatedAt: new Date().toISOString() };
+      const path = this.boardPath(board.slug);
+      await writeJson(path, board);
+      try {
+        await writeJson(this.inboxPath, { items: result.inbox });
+      } catch (error) {
+        await writeJson(path, current).catch(() => undefined);
+        throw error;
+      }
+      return { board, inbox: result.inbox };
+    });
+  }
+
   async readAsset(filename: string) {
     checkFilename(filename);
     await this.initialize();
@@ -409,6 +429,12 @@ export function createLocalApiHandler(repo: ContentRepository, options: FetchOpt
         if (!isValidId(boardId) || typeof x !== 'number' || typeof y !== 'number' ||
           !Number.isFinite(x) || !Number.isFinite(y)) throw new ApiError(400, 'Invalid board or position');
         return send(res, 200, await repo.promote(inbox[1], boardId, x, y));
+      }
+      const demote = /^\/__local\/boards\/([^/]+)\/demote$/.exec(path);
+      if (demote && method === 'POST') {
+        const { itemId } = await jsonBody(req);
+        if (typeof itemId !== 'string' || !isValidId(itemId)) throw new ApiError(400, 'Invalid item');
+        return send(res, 200, await repo.demote(demote[1], itemId));
       }
       return send(res, 404, { error: 'Not found' });
     } catch (error) {

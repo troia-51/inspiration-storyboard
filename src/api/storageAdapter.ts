@@ -27,6 +27,7 @@ export interface WorkspaceAdapter {
   pasteImage(input: PasteImageInput): Promise<InboxItem>;
   deleteInboxItem(id: string): Promise<void>;
   promoteInbox(id: string, boardId: string, x: number, y: number): Promise<{ board: BoardDocument; inbox: InboxItem[] }>;
+  demoteToInbox?(itemId: string, boardId: string): Promise<{ board: BoardDocument; inbox: InboxItem[] }>;
   resolveAssetUrl?(assetPath: string): string;
   openAsMarkdown?(boardId: string): void;
   /** Whether to show public/draft publishing controls (web static export only; false in local Obsidian vaults). */
@@ -48,6 +49,7 @@ export const defaultWebAdapter: WorkspaceAdapter = {
   pasteImage: client.pasteImageRemote,
   deleteInboxItem: client.deleteInboxItemRemote,
   promoteInbox: client.promoteInboxRemote,
+  demoteToInbox: client.demoteToInboxRemote,
   resolveAssetUrl: webAssetUrl,
 };
 

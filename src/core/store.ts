@@ -237,6 +237,37 @@ export function promoteInboxItemToBoard(inbox: InboxItem[], board: BoardDocument
   };
 }
 
+export function canvasItemToInboxItem(item: CanvasItem): InboxItem {
+  const {
+    id, sourceKind, title, url, description, notes, tags, createdAt,
+    thumbnailAsset, xData, pinterestData, githubData, screenshotData,
+  } = item;
+  return {
+    id,
+    sourceKind,
+    title,
+    ...(url !== undefined ? { url } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(notes !== undefined ? { notes } : {}),
+    tags: [...tags],
+    createdAt,
+    ...(thumbnailAsset !== undefined ? { thumbnailAsset } : {}),
+    ...(xData !== undefined ? { xData } : {}),
+    ...(pinterestData !== undefined ? { pinterestData } : {}),
+    ...(githubData !== undefined ? { githubData } : {}),
+    ...(screenshotData !== undefined ? { screenshotData } : {}),
+  };
+}
+
+export function demoteBoardItemToInbox(inbox: InboxItem[], board: BoardDocument, itemId: string) {
+  const source = board.items.find(entry => entry.id === itemId);
+  if (!source) return { inbox, board, returnedItem: null as InboxItem | null };
+  const returnedItem = canvasItemToInboxItem(source);
+  const nextBoard = deleteNode(board, itemId);
+  const nextInbox = [returnedItem, ...inbox.filter(entry => entry.id !== returnedItem.id)];
+  return { inbox: nextInbox, board: nextBoard, returnedItem };
+}
+
 export interface StreamFilters {
   boardId?: string;
   sourceKind?: SourceKind | 'all';
