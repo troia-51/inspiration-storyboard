@@ -2,7 +2,7 @@ import type { WorkspaceAdapter } from '../api/storageAdapter';
 import { orderBoards } from '../core/boardOrder';
 import { createBoard, detachNotesFromSources, nodeIds, promoteInboxItemToBoard } from '../core/store';
 import {
-  isStoryboardMarkdownPath, parseBoardFromMarkdown, serializeBoardToMarkdown, STORYBOARD_MD_SUFFIX,
+  isStoryboardMarkdownPath, parseBoardFromMarkdown, serializeAndValidateBoardToMarkdown, STORYBOARD_MD_SUFFIX,
 } from '../core/storyboardMarkdown';
 import { isBoardOrder, isRecord, isValidBoardSlug, normalizeSiteTitle } from '../core/types';
 import type { BoardDocument, InboxItem, SiteConfig } from '../core/types';
@@ -57,6 +57,7 @@ interface BoardEntry {
   userNotes: string;
   customFrontmatterLines?: string[];
   lastKnownBoard: BoardDocument;
+  lastWrittenRaw?: string;
   deletedPositions?: DeletedPositions[];
 }
 
@@ -86,16 +87,25 @@ function filenameStem({ title, slug }: BoardDocument) {
   return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem) ? '_' + stem : stem;
 }
 
-function serialize(board: BoardDocument, userNotes: string, customFrontmatterLines?: string[]) {
-  const raw = serializeBoardToMarkdown(board, { userNotes, customFrontmatterLines });
-  // Vault paths are validated through the embedded links in the Markdown representation.
-  const parsed = parseBoardFromMarkdown(raw);
-  if (!parsed.ok) throw new Error('Cannot save storyboard: ' + parsed.error);
-  return raw;
+function isJsonNull(value: unknown) {
+  return value === null || (typeof value === 'number' && !Number.isFinite(value));
 }
 
-function same(a: unknown, b: unknown) {
-  return a === b || JSON.stringify(a) === JSON.stringify(b);
+// Preserve JSON key order. Undefined fields disappear in objects but occupy a null slot in arrays.
+export function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i] ?? null, b[i] ?? null)) return false;
+    }
+    return true;
+  }
+  if (!isRecord(a) || !isRecord(b)) return isJsonNull(a) && isJsonNull(b);
+  const left = Object.keys(a).filter(key => a[key] !== undefined);
+  const right = Object.keys(b).filter(key => b[key] !== undefined);
+  return left.length === right.length &&
+    left.every((key, i) => key === right[i] && deepEqual(a[key], b[key]));
 }
 
 function isCollection(value: unknown): value is { id: string }[] | undefined {
@@ -111,7 +121,7 @@ function mergeCollection(
   const before = new Map(base.map(item => [item.id, item]));
   const edits = new Map(local.map(item => [item.id, item]));
   const current = new Map(disk.map(item => [item.id, item]));
-  const reordered = !same(
+  const reordered = !deepEqual(
     [...before.keys()].filter(id => edits.has(id)),
     [...edits.keys()].filter(id => before.has(id)),
   );
@@ -134,8 +144,8 @@ function mergeCollection(
 }
 
 function mergeValue(base: unknown, local: unknown, disk: unknown, field: string): unknown {
-  if (same(local, base)) return disk;
-  if (same(disk, base) || same(local, disk)) return local;
+  if (deepEqual(local, base)) return disk;
+  if (deepEqual(disk, base) || deepEqual(local, disk)) return local;
   if (isRecord(base) && isRecord(local) && isRecord(disk)) {
     const keys = new Set([...Object.keys(disk), ...Object.keys(local), ...Object.keys(base)]);
     const merged: [string, unknown][] = [];
@@ -153,7 +163,7 @@ function mergeValue(base: unknown, local: unknown, disk: unknown, field: string)
 }
 
 function mergeBoard(base: BoardDocument, local: BoardDocument, disk: BoardDocument): BoardDocument {
-  if (same(base, disk)) return local;
+  if (deepEqual(base, disk)) return local;
   // A source deletion detaches its notes automatically. Apply that consequence
   // to all three inputs so deleting a note is compatible with losing its source,
   // and undo in a stale pane cannot reintroduce links to a missing node.
@@ -216,7 +226,8 @@ export function createObsidianVaultAdapter(
     for (const file of files) {
       const filePath = file.path;
       try {
-        const parsed = parseBoardFromMarkdown(await host.readFile(file));
+        const raw = await host.readFile(file);
+        const parsed = parseBoardFromMarkdown(raw);
         if (!parsed.ok) {
           notices.set(filePath, { filePath, error: parsed.error, conflictDetected: parsed.conflictDetected });
           continue;
@@ -224,7 +235,8 @@ export function createObsidianVaultAdapter(
         const { board, userNotes, customFrontmatter } = parsed;
         if (index.has(board.id)) throw new Error('Duplicate storyboard ID: ' + board.id);
         index.set(board.id, {
-          filePath, userNotes, customFrontmatterLines: customFrontmatter, lastKnownBoard: structuredClone(board),
+          filePath, userNotes, customFrontmatterLines: customFrontmatter,
+          lastKnownBoard: structuredClone(board), lastWrittenRaw: raw,
         });
         boards.push(board);
       } catch (error) {
@@ -250,6 +262,9 @@ export function createObsidianVaultAdapter(
   }
 
   function currentBoard(id: string, filePath: string, raw: string) {
+    // A failed parse must also invalidate the cache so a repair clears the notice.
+    const entry = entries.get(id);
+    if (entry) entry.lastWrittenRaw = undefined;
     const parsed = parseBoardFromMarkdown(raw);
     if (!parsed.ok) {
       protectedPaths.set(filePath, { filePath, error: parsed.error, conflictDetected: parsed.conflictDetected });
@@ -281,7 +296,8 @@ export function createObsidianVaultAdapter(
     return enqueue('index', async () => {
       await checkBoardIdentity(board);
       const { userNotes = '', customFrontmatterLines } = deleted ?? {};
-      const raw = serialize(board, userNotes, customFrontmatterLines);
+      const raw = serializeAndValidateBoardToMarkdown(board, { userNotes, customFrontmatterLines });
+      const lastKnownBoard = structuredClone(board);
       let path = originalPath;
       if (!path || protectedPaths.has(path) || await host.exists(path)) {
         const base = inFolder(folderPath(host.getSettings().boardsFolder), filenameStem(board));
@@ -293,7 +309,7 @@ export function createObsidianVaultAdapter(
       const folder = path.substring(0, path.lastIndexOf('/'));
       if (folder) await host.ensureFolder(folder);
       const file = await host.createFile(path, raw);
-      entries.set(board.id, { filePath: file.path, userNotes, customFrontmatterLines, lastKnownBoard: structuredClone(board) });
+      entries.set(board.id, { filePath: file.path, userNotes, customFrontmatterLines, lastKnownBoard, lastWrittenRaw: raw });
       deletedEntries.delete(board.id);
       return board;
     });
@@ -312,22 +328,31 @@ export function createObsidianVaultAdapter(
   ) {
     const file = lookup(entry);
     let saved: BoardDocument | undefined;
-    let userNotes = entry.userNotes;
-    let customFrontmatterLines = entry.customFrontmatterLines;
+    let next: BoardEntry | undefined;
     let original = '';
     const written = await host.processFile(file, raw => {
-      const parsed = currentBoard(id, file.path, raw);
       original = raw;
-      userNotes = parsed.userNotes;
-      customFrontmatterLines = parsed.customFrontmatter;
-      saved = { ...update(parsed.board), updatedAt: new Date().toISOString() };
-      return serialize(saved, userNotes, customFrontmatterLines);
+      let { lastKnownBoard: current, userNotes, customFrontmatterLines } = entry;
+      if (entry.lastWrittenRaw === undefined || raw !== entry.lastWrittenRaw) {
+        const parsed = currentBoard(id, file.path, raw);
+        current = parsed.board;
+        userNotes = parsed.userNotes;
+        customFrontmatterLines = parsed.customFrontmatter;
+      }
+      saved = { ...update(current), updatedAt: new Date().toISOString() };
+      const lastWrittenRaw = serializeAndValidateBoardToMarkdown(saved, { userNotes, customFrontmatterLines });
+      next = {
+        ...entry, filePath: file.path, userNotes, customFrontmatterLines,
+        lastKnownBoard: structuredClone(saved), lastWrittenRaw,
+      };
+      return lastWrittenRaw;
     });
-    if (!saved) throw new Error('Storyboard file was not updated');
+    if (!saved || !next) throw new Error('Storyboard file was not updated');
     if (commitInbox) {
       try {
         await commitInbox();
       } catch (error) {
+        entry.lastWrittenRaw = undefined;
         // Undo only our promotion. A sync or manual edit may already have changed the note.
         await host.processFile(file, raw => {
           if (raw !== written) {
@@ -338,9 +363,7 @@ export function createObsidianVaultAdapter(
         throw error;
       }
     }
-    entries.set(id, {
-      ...entry, filePath: file.path, userNotes, customFrontmatterLines, lastKnownBoard: structuredClone(saved),
-    });
+    entries.set(id, next);
     return saved;
   }
 
@@ -400,7 +423,10 @@ export function createObsidianVaultAdapter(
       // Disk has the merge, but newer edits in this pane descend from the
       // submitted snapshot. Diff them against that snapshot on the next save.
       const entry = entries.get(submitted.id);
-      if (entry) entry.lastKnownBoard = structuredClone(submitted);
+      if (entry) {
+        entry.lastKnownBoard = structuredClone(submitted);
+        entry.lastWrittenRaw = undefined;
+      }
     },
     saveBoard(board) {
       return withBoard(board.id, entry => {

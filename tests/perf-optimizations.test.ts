@@ -10,7 +10,9 @@ import { computeRoutedEdges, updateRoutedEdgesForMovedNodes, type EdgeNodeBox } 
 import { buildCardPaperGeometry } from '../src/core/risoPaper';
 import { segmentToSegmentDistance, strokeIntersectsEraserSegment } from '../src/core/sketchGeometry';
 import { createBoard, moveNode } from '../src/core/store';
+import * as markdown from '../src/core/storyboardMarkdown';
 import type { BoardDocument, CanvasItem, Connection, RedlineStroke } from '../src/core/types';
+import { createObsidianVaultAdapter, deepEqual, DEFAULT_OBSIDIAN_SETTINGS } from '../src/obsidian/vaultAdapter';
 
 function randomInt(seed: number) {
   return (limit: number) => {
@@ -196,6 +198,132 @@ function fixture(): BoardDocument {
     items: [item, { ...item, id: 'b', y: 420, title: 'Second' }],
   };
 }
+
+describe('direct Markdown validation', () => {
+  it('preserves vault links, pasted conflict text and variable-length fences byte for byte', () => {
+    const board = fixture();
+    board.items[0].thumbnailAsset = 'Vault images/Source 1.png';
+    board.items[1].notes = 'Example\n<<<<<<< HEAD\n````\n=======\n>>>>>>> sync';
+    const options = { userNotes: 'Keep <<<<<<< inline', customFrontmatterLines: ['review: pending'] };
+    const raw = markdown.serializeAndValidateBoardToMarkdown(board, options);
+    expect(raw).toBe(markdown.serializeBoardToMarkdown(board, options));
+    expect(markdown.parseBoardFromMarkdown(raw)).toMatchObject({ ok: true, board, userNotes: options.userNotes });
+  });
+
+  it('rejects the same invalid board, unsafe links and unresolved markers as the reader', () => {
+    const board = fixture();
+    function rejected(input: BoardDocument, options = {}) {
+      const parsed = markdown.parseBoardFromMarkdown(markdown.serializeBoardToMarkdown(input, options));
+      if (parsed.ok) throw new Error('Reader accepted invalid Markdown');
+      expect(() => markdown.serializeAndValidateBoardToMarkdown(input, options)).toThrow(parsed.error);
+    }
+    rejected({ ...board, items: [board.items[0], board.items[0]] });
+    rejected({ ...board, slug: '../invalid' });
+    rejected({ ...board, items: [{ ...board.items[0], tags: new Array<string>(1) }] });
+    for (const path of ['../escape.png', '/absolute.png', 'files/a[b.png', 'a].png', 'a|b.png']) {
+      rejected({ ...board, items: [{ ...board.items[0], thumbnailAsset: path }] });
+    }
+    for (const marker of ['<<<<<<< HEAD', '=======', '>>>>>>> sync']) {
+      rejected(board, { userNotes: 'Review\r\n' + marker });
+      rejected(board, { userNotes: '  ' + marker });
+      rejected(board, { customFrontmatterLines: ['review: pending', marker] });
+    }
+  });
+});
+
+it('compares board data like JSON.stringify, including omitted fields and array positions', () => {
+  const values = [
+    undefined, null, false, true, 0, -0, 1, '1', '', NaN, Infinity, -Infinity,
+    {}, { a: undefined }, [], [undefined], [null], Array(1), [0], [0, 1], [1, 0],
+    { a: 1, b: 2 }, { b: 2, a: 1 }, { a: 1, optional: undefined, b: 2 },
+    { a: [{ b: null }] }, { a: [{ b: NaN, c: undefined }] }, { a: [{ b: 0 }] },
+    fixture(), structuredClone(fixture()),
+  ];
+  for (const a of values) for (const b of values) {
+    expect(deepEqual(a, b)).toBe(JSON.stringify(a) === JSON.stringify(b));
+  }
+});
+
+describe('Vault Markdown reuse', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  function vault() {
+    const file = { path: 'Storyboard/Demo.storyboard.md' };
+    let raw = markdown.serializeBoardToMarkdown(fixture());
+    const host = {
+      getMarkdownFiles: () => raw ? [file] : [], getFileByPath: () => raw ? file : null,
+      readFile: async () => raw, exists: async () => !!raw, ensureFolder: vi.fn(),
+      createFile: async (_: string, data: string) => { raw = data; return file; },
+      trashFile: async () => { raw = ''; },
+      processFile: async (_: typeof file, update: (text: string) => string) => (raw = update(raw)),
+      getSettings: () => DEFAULT_OBSIDIAN_SETTINGS, saveSettings: vi.fn(),
+      createBinary: vi.fn(), getResourcePath: vi.fn(), requestUrl: vi.fn(),
+    };
+    return { pane: () => createObsidianVaultAdapter(host), read: () => raw, write: (text: string) => { raw = text; } };
+  }
+
+  it('parses only changed disk text, merges another pane and keeps manual notes', async () => {
+    const { pane, read, write } = vault();
+    const first = pane(), second = pane();
+    const [board] = (await first.loadWorkspace()).boards;
+    await second.loadWorkspace();
+    const parse = vi.spyOn(markdown, 'parseBoardFromMarkdown');
+    const local = await first.saveBoard({ ...board, title: 'Local' });
+    await first.saveBoard(local);
+    expect(parse).not.toHaveBeenCalled();
+
+    const changed = read();
+    const merged = await second.saveBoard({ ...board, description: 'Remote' });
+    expect(parse.mock.calls).toEqual([[changed]]);
+    expect(merged).toMatchObject({ title: 'Local', description: 'Remote' });
+    const manual = markdown.serializeBoardToMarkdown(merged, { userNotes: 'Handwritten', customFrontmatterLines: ['flag: yes'] });
+    write(manual);
+    parse.mockClear();
+    const updated = await first.saveBoard({ ...local, title: 'Next' });
+    await first.saveBoard(updated);
+    expect(parse.mock.calls).toEqual([[manual]]);
+    expect(markdown.parseBoardFromMarkdown(read())).toMatchObject({
+      ok: true, board: { title: 'Next', description: 'Remote' }, userNotes: 'Handwritten', customFrontmatter: ['flag: yes'],
+    });
+  });
+
+  it('refuses overlapping edits and conflict markers, then accepts a byte-identical repair', async () => {
+    const { pane, read, write } = vault();
+    const adapter = pane();
+    const [board] = (await adapter.loadWorkspace()).boards;
+    const original = read();
+    const other = markdown.serializeBoardToMarkdown({ ...board, title: 'Other' });
+    write(other);
+    await expect(adapter.saveBoard({ ...board, title: 'Mine' })).rejects.toThrow(/Conflicting.*title/);
+    expect(read()).toBe(other);
+    write('<<<<<<< sync\n' + original);
+    await expect(adapter.saveBoard(board)).rejects.toThrow(/conflicted/);
+    expect(read()).toBe('<<<<<<< sync\n' + original);
+    expect(adapter.getCorruptBoards()).toMatchObject([{ conflictDetected: true }]);
+    write(original);
+    await adapter.saveBoard(board);
+    expect(adapter.getCorruptBoards()).toEqual([]);
+  });
+
+  it('re-reads a superseded merge and starts a fresh cache after undoing a deletion', async () => {
+    const { pane, read, write } = vault();
+    const adapter = pane();
+    const [board] = (await adapter.loadWorkspace()).boards;
+    write(markdown.serializeBoardToMarkdown({ ...board, description: 'From sync' }));
+    const submitted = { ...board, title: 'Submitted' };
+    await adapter.saveBoard(submitted);
+    adapter.onSaveSuperseded(submitted);
+    const next = await adapter.saveBoard({ ...submitted, title: 'Still typing' });
+    expect(next.description).toBe('From sync');
+    write(markdown.serializeBoardToMarkdown(next, { userNotes: 'Before delete' }));
+    await adapter.deleteBoard(board.id);
+    const restored = await adapter.restoreBoard(next);
+    const parse = vi.spyOn(markdown, 'parseBoardFromMarkdown');
+    await adapter.saveBoard(restored);
+    expect(parse).not.toHaveBeenCalled();
+    expect(markdown.parseBoardFromMarkdown(read())).toMatchObject({ ok: true, userNotes: 'Before delete' });
+  });
+});
 
 describe('memoized reader and canvas behavior', () => {
   let root: Root;

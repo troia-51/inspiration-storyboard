@@ -8,6 +8,8 @@ const notice = '==Switch to Storyboard View using the top-right toggle or ribbon
 const indexHeading = '# Storyboard Data';
 const filesHeading = '## Embedded Files';
 const boardHeading = '## Board Data';
+const conflictError = 'Unresolved merge conflict in Storyboard Markdown.';
+const validationError = 'Board Data failed BoardDocument validation.';
 
 export type ParseStoryboardResult =
   | { ok: true; board: BoardDocument; userNotes: string; customFrontmatter?: string[];
@@ -190,20 +192,46 @@ function boardForStorage(board: BoardDocument, keys: Map<string, string>): Board
   return references.size ? rewriteBoardAssetPaths(board, path => references.get(path) ?? path) : board;
 }
 
-export function serializeBoardToMarkdown(
-  board: BoardDocument,
-  options: { userNotes?: string; extraFrontmatter?: Record<string, string>; customFrontmatterLines?: readonly string[] } = {},
-): string {
+interface SerializeOptions {
+  userNotes?: string;
+  extraFrontmatter?: Record<string, string>;
+  customFrontmatterLines?: readonly string[];
+}
+
+export function serializeBoardToMarkdown(board: BoardDocument, options: SerializeOptions = {}): string {
+  return writeMarkdown(board, options, false);
+}
+
+export function serializeAndValidateBoardToMarkdown(board: BoardDocument, options: SerializeOptions = {}): string {
+  return writeMarkdown(board, options, true);
+}
+
+function writeMarkdown(board: BoardDocument, options: SerializeOptions, validate: boolean): string {
   const keys = assetKeys(board);
-  const links = [...keys.keys()].sort().map(path => `${keys.get(path)}: ![[${path}]]`);
-  const json = JSON.stringify(boardForStorage(board, keys), null, 2);
+  const paths = [...keys.keys()];
+  const storageBoard = boardForStorage(board, keys);
+  const json = JSON.stringify(storageBoard, null, 2);
+  const userNotes = options.userNotes?.trim();
+  if (validate) {
+    const marker = /(?:^|\r?\n)(?:<<<<<<<|=======|>>>>>>>)/;
+    if (marker.test(userNotes ?? '') || options.customFrontmatterLines?.some(line => marker.test(line)) ||
+        marker.test(json)) {
+      throw new Error('Cannot save storyboard: ' + conflictError);
+    }
+    if (!validateBoardDocument(storageBoard) || paths.some(path => !isVaultAssetPath(path))) {
+      throw new Error('Cannot save storyboard: ' + validationError);
+    }
+  }
+  const links = paths.sort().map(path => `${keys.get(path)}: ![[${path}]]`);
   let length = 3;
-  for (const [run] of json.matchAll(/`{3,}/g)) length = Math.max(length, run.length + 1);
+  if (json.includes('```')) {
+    for (const [run] of json.matchAll(/`{3,}/g)) length = Math.max(length, run.length + 1);
+  }
   const fence = '`'.repeat(length);
   return [
     frontmatter(board, options.extraFrontmatter, options.customFrontmatterLines),
     notice,
-    options.userNotes?.trim(),
+    userNotes,
     indexHeading,
     section('## Clipped Cards', board.items.map(cardBullet)),
     section('## AI Reads', board.aiNotes.map(note => bullet(
@@ -248,7 +276,7 @@ export function parseBoardFromMarkdown(markdown: string): ParseStoryboardResult 
 
   const lines = markdown.replace(/^\uFEFF/, '').trimEnd().split(/\r?\n/);
   if (lines.some(line => /^(?:<<<<<<<|=======|>>>>>>>)/.test(line))) {
-    return failure('Unresolved merge conflict in Storyboard Markdown.', true);
+    return failure(conflictError, true);
   }
 
   // Anchor both ends of the final comment. An earlier example in the prose must
@@ -269,7 +297,7 @@ export function parseBoardFromMarkdown(markdown: string): ParseStoryboardResult 
   } catch {
     return failure('Malformed Board Data JSON.');
   }
-  if (!validateBoardDocument(data)) return failure('Board Data failed BoardDocument validation.');
+  if (!validateBoardDocument(data)) return failure(validationError);
 
   const warnings: string[] = [];
   const headerEnd = frontmatterEnd(lines);

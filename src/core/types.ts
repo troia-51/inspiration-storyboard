@@ -205,7 +205,10 @@ function optionalString(value: unknown) {
 }
 
 function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every(s => typeof s === 'string');
+  if (!Array.isArray(value)) return false;
+  // Array.every skips holes, which become null in the stored JSON.
+  for (const item of value) if (typeof item !== 'string') return false;
+  return true;
 }
 
 function isCount(value: unknown) {
