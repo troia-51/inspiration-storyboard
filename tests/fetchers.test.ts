@@ -86,12 +86,29 @@ describe('source parsers', () => {
 
   it.each(['bad url', 'ftp://x.com/a/status/1', 'https://x.com/name/status/abc', 'https://x.com/a/status/1bad',
     'https://x.com.test/a/status/1', 'https://x.com@evil.test/a/status/1', 'https://github.com/user',
-    'https://notgithub.com/a/b', 'https://github.com/a/%2Ffoo', 'https://pinterest.com.example.org/pin/3'])(
+    'https://notgithub.com/a/b', 'https://github.com/a/%2Ffoo', 'https://pinterest.com.example.org/pin/3',
+    // Path-traversal repo stems hidden behind a .git suffix (M19)
+    'https://github.com/owner/.git', 'https://github.com/owner/..git', 'https://github.com/owner/...git',
+    'https://github.com/owner/...GIT',
+    // Overlong X handle (>15 chars) and overlong tweetId (>20 digits) (M25)
+    'https://x.com/' + 'a'.repeat(16) + '/status/1234567890',
+    'https://x.com/trq212/status/' + '9'.repeat(21)])(
     'does not confuse %s with a supported post', url => {
       expect(parseXUrl(url)).toBeNull();
       expect(parseGitHubUrl(url)).toBeNull();
       expect(detectSourceKind(url)).toBe('other');
     });
+
+  it('accepts exact valid upper bounds for X handles/IDs and dotted GitHub repos', () => {
+    const maxHandle = 'a'.repeat(15);
+    const maxId = '9'.repeat(20);
+    expect(parseXUrl(`https://x.com/${maxHandle}/status/${maxId}`)).toEqual({
+      handle: maxHandle,
+      tweetId: maxId,
+    });
+    expect(parseGitHubUrl('https://github.com/owner/.github')).toEqual({ owner: 'owner', repo: '.github' });
+    expect(parseGitHubUrl('https://github.com/owner/a..b.git')).toEqual({ owner: 'owner', repo: 'a..b' });
+  });
 });
 
 describe('socket address policy', () => {
