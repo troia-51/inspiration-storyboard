@@ -13,6 +13,7 @@ import { App } from '../src/App';
 import * as client from '../src/api/client';
 import { StoryboardCanvas } from '../src/components/StoryboardCanvas';
 import { EvidenceDrawer } from '../src/components/EvidenceDrawer';
+import { VerdictPlunger } from '../src/components/VerdictPlunger';
 import { InboxPanel } from '../src/components/InboxPanel';
 import { MobileStream } from '../src/components/MobileStream';
 import { AINoteView, JudgmentNoteView } from '../src/components/NoteCard';
@@ -511,6 +512,9 @@ describe('Inbox pocket', () => {
 
     const remove = vi.spyOn(client, 'deleteInboxItemRemote').mockResolvedValue();
     await click(panel.one('button', b => b['aria-label'] === 'Delete Idea'));
+    await panel.refresh();
+    expect(remove).not.toHaveBeenCalled();
+    await click(panel.one('button', b => b['aria-label'] === 'Confirm delete Idea'));
     await panel.refresh();
     expect(remove.mock.calls).toEqual([['link']]);
     expect(rows()).toEqual(['shot']);
@@ -1285,12 +1289,10 @@ async function sheet(item: Partial<CanvasItem> = {}, mode: WorkspaceState['mode'
 describe('evidence quick clips and filing', () => {
   async function openEvidence(source: Partial<CanvasItem>) {
     const { app, drawer } = await sheet(source);
-    const quickButtons = () => drawer.all('hose-button').filter(b =>
-      b.children === 'Clip lead paragraph' && !b.hidden && !b.disabled && String(b['aria-disabled']) !== 'true');
+    const quickButtons = () => drawer.all('button').filter(b => b.className === 'sb-snip-btn');
     async function quickClip() {
-      for (const button of quickButtons()) {
-        await act(async () => button.onClick!({} as React.MouseEvent<HTMLElement>));
-      }
+      const first = quickButtons()[0];
+      if (first) await click(first);
       await drawer.refresh();
     }
     const clips = () => app.canvas().board.judgmentNotes.filter(n => n.sourceItemId === 'post');
@@ -2010,15 +2012,15 @@ describe('Sprint 2 Reading Sheet', () => {
     expect({ modal: String(dialog['aria-modal']), tabStops }).toEqual({ modal: 'true', tabStops: [] });
   });
 
-  it('announces the selected clip category and verdict', async () => {
-    const { drawer } = await sheet();
-    await click(drawer.one('button', b => b.children === 'TEST-NEXT'));
-    await click(drawer.one('button', b => b.children === 'Reject'));
+  it('unifies verdict control in the modal to the top brass plunger without cluttering the bottom dock', async () => {
+    const { app, drawer } = await sheet();
+    expect(drawer.all('button').filter(b => /sb-(cat|verdict|fan-tab)-btn/.test(b.className ?? ''))).toHaveLength(0);
+    const plunger = drawer.one(VerdictPlunger);
+    expect(plunger.verdict).toBe('none');
+    await act(async () => plunger.onSetVerdict('keep'));
     await drawer.refresh();
-    const controls = drawer.all('button').filter(b => /sb-(cat|verdict)-btn/.test(b.className ?? ''));
-    expect(controls.filter(b => b.className?.includes('is-active')).map(b => b.children))
-      .toEqual(['TEST-NEXT', 'Reject']);
-    expect(controls.filter(isMarked).map(b => b.children)).toEqual(['TEST-NEXT', 'Reject']);
+    expect(drawer.one(VerdictPlunger).verdict).toBe('keep');
+    expect(app.canvas().board.items[0].verdict).toBe('keep');
   });
 
   it('distinguishes rejected from unmarked sources in read-only mode', async () => {
@@ -2940,12 +2942,11 @@ function cardAt(drawer: FanView, position: number) {
 
 function expectFront(drawer: FanView, id: DeckCardId) {
   expect(cardAt(drawer, 0)).toMatchObject({ 'data-deck-card': id });
-  expect(drawer.one('button', b => 'data-deck-tab' in b && isMarked(b))).toMatchObject({ 'data-deck-tab': id });
 }
 
 function quickClipLead(drawer: FanView) {
-  const hose = drawer.one('hose-button', b => b.children === 'Clip lead paragraph');
-  return act(async () => hose.onClick!({} as React.MouseEvent<HTMLElement>));
+  const snipBtn = drawer.all('button').find(b => b.className === 'sb-snip-btn')!;
+  return click(snipBtn);
 }
 
 describe('03 Index Fan navigation', () => {
@@ -3030,6 +3031,8 @@ describe('03 Index Fan navigation', () => {
     let item = alpha.items[0];
     const drawer = await mount(EvidenceDrawer, () => ({ board: current, item, editable: false, onClose: vi.fn() }));
     await quickClipLead(drawer);
+    await keyDown('3');
+    await drawer.refresh();
     expectFront(drawer, 'cuts');
     expect(drawer.all('article')).toHaveLength(1);
     if (kind === 'board') current = beta;
@@ -3150,15 +3153,15 @@ describe('03 Index Fan clipping and filing', () => {
     expect(app.save.mock.calls.at(-1)?.[0].items[0]).toMatchObject(expected);
   });
 
-  it('quick-clips exactly paragraph zero with the chosen stamp and brings Cuts to the front', async () => {
+  it('clips paragraph zero verbatim and displays it on Cuts', async () => {
     const lead = '    first()  \r\n\tsecond()  ';
     const { app, drawer } = await sheet({ description: lead + '\r\n \t\r\nDo not clip' });
-    await click(drawer.one('button', b => b.children === 'TEST-NEXT'));
     await quickClipLead(drawer);
+    await keyDown('3');
     await drawer.refresh();
     expectFront(drawer, 'cuts');
     const clips = app.canvas().board.judgmentNotes.filter(n => n.sourceItemId === 'post');
-    expect(clips.map(n => n.text)).toEqual([`[TEST-NEXT] “${lead}”`]);
+    expect(clips.map(n => n.text)).toEqual([`[PRINCIPLE] “${lead}”`]);
     expect(drawer.one('p', p => p.className === 'sb-cutout-text').children).toBe(`“${lead}”`);
   });
 
@@ -3225,6 +3228,8 @@ describe('03 Index Fan clipping and filing', () => {
       onUpdateNotes: write, onUpdateTags: write, onSetVerdict: write, onAddLinkedJudgment: write, onDeleteItem: write,
     }));
     await quickClipLead(drawer);
+    await keyDown('3');
+    await drawer.refresh();
     expectFront(drawer, 'cuts');
     expect(drawer.all('input')).toHaveLength(0);
     expect(drawer.all('textarea')).toHaveLength(0);

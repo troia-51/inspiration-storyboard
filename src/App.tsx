@@ -58,7 +58,9 @@ import {
   setItemVerdict,
   undoLastStroke,
   updateAINote,
+  updateConnectionBend,
   updateConnectionLabel,
+  updateStroke,
   updateItem,
   updateJudgmentNote,
 } from './core/store';
@@ -2440,6 +2442,9 @@ export const App: React.FC<AppProps> = ({
           onUpdateConnectionLabel={(connId, label) =>
             mutateActiveBoard(b => updateConnectionLabel(b, connId, label), true, 'Edited link label')
           }
+          onUpdateConnectionBend={(connId, bend) =>
+            mutateActiveBoard(b => updateConnectionBend(b, connId, bend), true, 'Adjusted arrow curve')
+          }
           onDeleteConnection={connId => {
             appShellRef.current?.focus?.({ preventScroll: true });
             mutateBoardById(displayedActiveBoard.id, b => deleteConnection(b, connId), true,
@@ -2484,6 +2489,9 @@ export const App: React.FC<AppProps> = ({
               popToast(label);
             }
           }}
+          onUpdateStroke={(strokeId, patch) =>
+            mutateActiveBoard(b => updateStroke(b, strokeId, patch), true, patch.label !== undefined ? 'Edited arrow label' : 'Adjusted arrow curve')
+          }
           onDeleteStrokes={strokeIds => {
             if (strokeIds.length === 0) return;
             const targetBoardId = displayedActiveBoard.id;

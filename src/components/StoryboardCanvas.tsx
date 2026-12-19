@@ -11,6 +11,7 @@ import type {
 } from '../core/types';
 import {
   computeRoutedEdges,
+  getConnectionStraightMidpoint,
   updateRoutedEdgesForMovedNodes,
   type EdgeNodeBox,
   type RoutedEdge,
@@ -22,13 +23,14 @@ import {
   buildSketchPath,
   constrainShapeEndpoint,
   deriveStrokeSeed,
+  getArrowMidpoint,
   strokeIntersectsEraserSegment,
   type EraserTrailSample,
 } from '../core/sketchGeometry';
 import type { NoteTarget, ToolMode } from '../core/workspaceOverlay';
 import { SourceCard } from './SourceCard';
 import { AINoteView, JudgmentNoteView } from './NoteCard';
-import { isEventOwnedByShell } from './workspaceEvents';
+import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
 
 interface Viewport {
   x: number;
@@ -73,6 +75,7 @@ interface StoryboardCanvasProps {
   ) => boolean | void;
   onAddConnection: (fromId: string, toId: string, label?: string) => void;
   onUpdateConnectionLabel: (connId: string, label: string) => void;
+  onUpdateConnectionBend?: (connId: string, bend?: [number, number]) => void;
   onDeleteConnection: (connId: string) => void;
   onAddJudgmentNote: (x: number, y: number) => void;
   onUpdateJudgmentNote: (noteId: string, text: string) => void;
@@ -82,6 +85,7 @@ interface StoryboardCanvasProps {
     points: Array<[number, number]>,
     options?: { kind?: SketchKind; color?: string; width?: number; seed?: number },
   ) => void;
+  onUpdateStroke?: (strokeId: string, patch: { points?: Array<[number, number]>; label?: string }) => void;
   onDeleteStrokes?: (strokeIds: string[]) => void;
   onUndoStroke?: () => void;
   undoLabel?: string;
@@ -192,12 +196,14 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   onReparentNode,
   onAddConnection,
   onUpdateConnectionLabel,
+  onUpdateConnectionBend,
   onDeleteConnection,
   onAddJudgmentNote,
   onUpdateJudgmentNote,
   onDeleteNode,
   onDemoteItem,
   onAddStroke,
+  onUpdateStroke,
   onDeleteStrokes,
   onUndoStroke,
   undoLabel = 'Undo sketch',
@@ -221,6 +227,13 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
   const [edgeDraft, setEdgeDraft] = useState('');
   const cancelEdgeEditRef = useRef(false);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [draggingEdgeBend, setDraggingEdgeBend] = useState<{ id: string; bend: [number, number] } | null>(null);
+  const [selectedStrokeId, setSelectedStrokeId] = useState<string | null>(null);
+  const [editingStrokeId, setEditingStrokeId] = useState<string | null>(null);
+  const [strokeLabelDraft, setStrokeLabelDraft] = useState('');
+  const cancelStrokeEditRef = useRef(false);
+  const [draggingStrokeBend, setDraggingStrokeBend] = useState<{ id: string; mid: [number, number] } | null>(null);
   const [viewport, setViewport] = useState<Viewport>({ x: 40, y: 40, scale: 0.78 });
   const cameraRef = useRef<Viewport>({ x: 40, y: 40, scale: 0.78 });
   const cameraRafRef = useRef<number | null>(null);
@@ -1062,6 +1075,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       e.target === e.currentTarget ||
       (e.target as HTMLElement).dataset?.canvasBg === 'true';
     if (!isCanvasBg && effectiveTool !== 'pan') return;
+    if (isCanvasBg) {
+      setSelectedEdgeId(null);
+      setSelectedStrokeId(null);
+    }
     if (panState.current.active) return;
 
     e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -1292,6 +1309,14 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const paintOrderRef = useRef(paintOrder);
   paintOrderRef.current = paintOrder;
 
+  const effectiveConnections = useMemo(
+    () =>
+      draggingEdgeBend
+        ? board.connections.map(c => (c.id === draggingEdgeBend.id ? { ...c, bend: draggingEdgeBend.bend } : c))
+        : board.connections,
+    [board.connections, draggingEdgeBend],
+  );
+
   // Compare against the last committed frame. An image can resize a second
   // card during a drag, and a drop can reposition several siblings at once.
   const previousRouting = useRef<{
@@ -1303,25 +1328,151 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   } | null>(null);
   const routes = useMemo(() => {
     const prev = previousRouting.current;
-    if (!prev || prev.boardId !== board.id || prev.nodeIdKey !== nodeIdKey || prev.connections !== board.connections) {
-      return computeRoutedEdges(board.connections, nodeBoxes);
+    if (!prev || prev.boardId !== board.id || prev.nodeIdKey !== nodeIdKey || prev.connections !== effectiveConnections) {
+      return computeRoutedEdges(effectiveConnections, nodeBoxes);
     }
     const moved = paintOrder.filter(id => {
       const a = prev.boxes[id], b = nodeBoxes[id];
       return a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height;
     });
     return moved.length
-      ? updateRoutedEdgesForMovedNodes(prev.routes, board.connections, nodeBoxes, moved)
+      ? updateRoutedEdgesForMovedNodes(prev.routes, effectiveConnections, nodeBoxes, moved)
       : prev.routes;
-  }, [board.id, board.connections, nodeIdKey, nodeBoxes, paintOrder]);
+  }, [board.id, effectiveConnections, nodeIdKey, nodeBoxes, paintOrder]);
   useLayoutEffect(() => {
-    previousRouting.current = { boardId: board.id, nodeIdKey, connections: board.connections, boxes: nodeBoxes, routes };
-  }, [board.id, board.connections, nodeIdKey, nodeBoxes, routes]);
+    previousRouting.current = { boardId: board.id, nodeIdKey, connections: effectiveConnections, boxes: nodeBoxes, routes };
+  }, [board.id, effectiveConnections, nodeIdKey, nodeBoxes, routes]);
 
   // Valid boards have a route at every connection index. Only dangling
   // endpoints need an ID lookup to account for skipped connections.
-  const sparseRoutes = useMemo(() => routes.length === board.connections.length
-    ? null : new Map(routes.map(route => [route.id, route])), [routes, board.connections.length]);
+  const sparseRoutes = useMemo(() => routes.length === effectiveConnections.length
+    ? null : new Map(routes.map(route => [route.id, route])), [routes, effectiveConnections.length]);
+
+  useEffect(() => {
+    setSelectedEdgeId(null);
+    setSelectedStrokeId(null);
+    setEditingStrokeId(null);
+    setDraggingEdgeBend(null);
+    setDraggingStrokeBend(null);
+  }, [board.id]);
+
+  // Excalidraw keyboard workflow on selected connector / arrow: Enter to type label, Backspace/Delete to remove, Esc to deselect
+  useEffect(() => {
+    if (overlayOpen || !editable || (!selectedEdgeId && !selectedStrokeId)) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const shell = containerRef.current?.closest<HTMLElement>('.sb-app-shell') ?? containerRef.current;
+      if (!isEventOwnedByShell(shell, e) || isEditingTarget(e.target)) return;
+      if (e.key === 'Escape') {
+        setSelectedEdgeId(null);
+        setSelectedStrokeId(null);
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (selectedEdgeId) {
+          const edge = board.connections.find(c => c.id === selectedEdgeId);
+          if (edge) {
+            cancelEdgeEditRef.current = false;
+            setEditingEdgeId(edge.id);
+            setEdgeDraft(edge.label ?? '');
+          }
+        } else if (selectedStrokeId) {
+          const st = (board.strokes ?? []).find(s => s.id === selectedStrokeId && s.kind === 'arrow');
+          if (st) {
+            cancelStrokeEditRef.current = false;
+            setEditingStrokeId(st.id);
+            setStrokeLabelDraft(st.label ?? '');
+          }
+        }
+        return;
+      }
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        if (selectedEdgeId) {
+          onDeleteConnection(selectedEdgeId);
+          setSelectedEdgeId(null);
+        } else if (selectedStrokeId) {
+          onDeleteStrokes?.([selectedStrokeId]);
+          setSelectedStrokeId(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [overlayOpen, editable, selectedEdgeId, selectedStrokeId, board.connections, board.strokes, onDeleteConnection, onDeleteStrokes]);
+
+  const startEdgeBendDrag = (edge: Connection, e: React.PointerEvent) => {
+    if (!canQuickEdit || !onUpdateConnectionBend || e.button !== 0 || e.isPrimary === false) return;
+    const fromBox = nodeBoxes[edge.fromId];
+    const toBox = nodeBoxes[edge.toId];
+    if (!fromBox || !toBox) return;
+    e.stopPropagation();
+    e.preventDefault();
+    setSelectedEdgeId(edge.id);
+    setSelectedStrokeId(null);
+    const [smx, smy] = getConnectionStraightMidpoint(fromBox, toBox);
+    const originX = e.clientX;
+    const originY = e.clientY;
+    let moved = false;
+    let latestBend: [number, number] = edge.bend ?? [0, 0];
+
+    const onMove = (me: PointerEvent) => {
+      if (!moved && Math.hypot(me.clientX - originX, me.clientY - originY) < 3) return;
+      moved = true;
+      const [wx, wy] = clientToWorldExact(me.clientX, me.clientY);
+      latestBend = [Math.round((wx - smx) * 10) / 10, Math.round((wy - smy) * 10) / 10];
+      setDraggingEdgeBend({ id: edge.id, bend: latestBend });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setDraggingEdgeBend(null);
+      if (moved) {
+        onUpdateConnectionBend(edge.id, latestBend);
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const startStrokeBendDrag = (stroke: RedlineStroke, e: React.PointerEvent) => {
+    if (!canQuickEdit || !onUpdateStroke || stroke.points.length < 2 || e.button !== 0 || e.isPrimary === false) return;
+    e.stopPropagation();
+    e.preventDefault();
+    setSelectedStrokeId(stroke.id);
+    setSelectedEdgeId(null);
+    const startPt = stroke.points[0];
+    const endPt = stroke.points[stroke.points.length - 1];
+    const originX = e.clientX;
+    const originY = e.clientY;
+    let moved = false;
+    let latestMid: [number, number] = getArrowMidpoint(stroke) ?? [
+      (startPt[0] + endPt[0]) / 2,
+      (startPt[1] + endPt[1]) / 2,
+    ];
+
+    const onMove = (me: PointerEvent) => {
+      if (!moved && Math.hypot(me.clientX - originX, me.clientY - originY) < 3) return;
+      moved = true;
+      const [wx, wy] = clientToWorldExact(me.clientX, me.clientY);
+      latestMid = [Math.round(wx), Math.round(wy)];
+      setDraggingStrokeBend({ id: stroke.id, mid: latestMid });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setDraggingStrokeBend(null);
+      if (moved) {
+        onUpdateStroke(stroke.id, { points: [startPt, latestMid, endPt] });
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   const buildLiveNodeBoxes = (overrideDragged?: { id: string; x: number; y: number }): Record<string, EdgeNodeBox> => {
     const base = nodeBoxesRef.current;
@@ -1567,29 +1718,74 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     const routed = sparseRoutes ? sparseRoutes.get(edge.id) : routes[index];
     if (!routed) return null;
     const isEditing = editingEdgeId === edge.id;
-    const showControls = Boolean(edge.label) || canQuickEdit;
+    const isSelected = selectedEdgeId === edge.id;
+    const isBending = draggingEdgeBend?.id === edge.id;
+    const showControls = Boolean(edge.label) || isEditing || canQuickEdit;
+    const bendHandleY = edge.label || isEditing ? routed.labelY - 22 : routed.labelY;
 
     return (
       <g
         key={edge.id}
-        className="sb-edge-group"
+        className={['sb-edge-group', isSelected || isBending ? 'is-selected' : ''].filter(Boolean).join(' ')}
         data-edge-id={edge.id}
         data-shared-trunk={routed.isSharedTrunk ? 'true' : undefined}
       >
+        {canQuickEdit && (
+          <path
+            d={routed.d}
+            className="sb-edge-hit"
+            data-edge-hit={edge.id}
+            onPointerDown={e => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              setSelectedEdgeId(edge.id);
+              setSelectedStrokeId(null);
+            }}
+            onDoubleClick={e => {
+              e.stopPropagation();
+              cancelEdgeEditRef.current = false;
+              setSelectedEdgeId(edge.id);
+              setEditingEdgeId(edge.id);
+              setEdgeDraft(edge.label ?? '');
+            }}
+          />
+        )}
         <path
           d={routed.d}
-          className={`sb-edge-path ${edge.style === 'dashed' ? 'is-dashed' : ''}`}
+          className={[
+            'sb-edge-path',
+            edge.style === 'dashed' ? 'is-dashed' : '',
+            isSelected || isBending ? 'is-selected' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
         />
         {routed.arrowHeadD && (
           <path
             d={routed.arrowHeadD}
-            className="sb-edge-arrowhead"
+            className={['sb-edge-arrowhead', isSelected || isBending ? 'is-selected' : ''].filter(Boolean).join(' ')}
             data-edge-arrowhead={edge.id}
             aria-hidden="true"
           />
         )}
+        {canQuickEdit && onUpdateConnectionBend && (isSelected || isBending) && (
+          <circle
+            cx={routed.labelX}
+            cy={bendHandleY}
+            r={5.5}
+            className={`sb-arrow-bend-handle ${isBending ? 'is-dragging' : ''}`}
+            data-edge-bend-handle={edge.id}
+            onPointerDown={e => startEdgeBendDrag(edge, e)}
+            onDoubleClick={e => {
+              e.stopPropagation();
+              onUpdateConnectionBend(edge.id, undefined);
+            }}
+          >
+            <title>Drag to bend curve · Double-click to reset</title>
+          </circle>
+        )}
         {showControls && (
-          <foreignObject x={routed.labelX - 80} y={routed.labelY - 15} width={160} height={30} className="sb-edge-fo">
+          <foreignObject x={routed.labelX - 92} y={routed.labelY - 16} width={184} height={32} className="sb-edge-fo">
             <div className="sb-edge-label-wrap">
               {isEditing && editable ? (
                 <input
@@ -1597,6 +1793,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   aria-label="Edit connection label"
                   className="sb-edge-input"
                   value={edgeDraft}
+                  placeholder="Type label..."
                   autoFocus
                   onClick={e => e.stopPropagation()}
                   onPointerDown={e => e.stopPropagation()}
@@ -1633,6 +1830,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                     if (!canQuickEdit) return;
                     e.stopPropagation();
                     cancelEdgeEditRef.current = false;
+                    setSelectedEdgeId(edge.id);
                     setEditingEdgeId(edge.id);
                     setEdgeDraft(edge.label ?? '');
                   }}
@@ -1661,6 +1859,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   onClick={e => {
                     e.stopPropagation();
                     cancelEdgeEditRef.current = false;
+                    setSelectedEdgeId(edge.id);
                     setEditingEdgeId(edge.id);
                     setEdgeDraft('');
                   }}
@@ -1689,11 +1888,16 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
   const renderedStrokes = useMemo(
     () =>
-      (board.strokes ?? []).flatMap(st => {
+      (board.strokes ?? []).flatMap(raw => {
+        const st =
+          draggingStrokeBend && draggingStrokeBend.id === raw.id && raw.points.length >= 2
+            ? { ...raw, points: [raw.points[0], draggingStrokeBend.mid, raw.points[raw.points.length - 1]] }
+            : raw;
         const d = buildSketchPath(st);
-        return d ? [{ st, d }] : [];
+        const mid = st.kind === 'arrow' ? getArrowMidpoint(st) : null;
+        return d ? [{ st, d, mid }] : [];
       }),
-    [board.strokes],
+    [board.strokes, draggingStrokeBend],
   );
 
   const renderCamera = worldRef.current ? cameraRef.current : viewport;
@@ -1872,20 +2076,141 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
         {/* Hand-drawn Excalidraw sketches & redline strokes overlay */}
         <svg className="sb-strokes-svg" aria-labelledby={strokesLabelId}>
-          {renderedStrokes.map(({ st, d }) => (
-            <path
-              key={st.id}
-              data-stroke-id={st.id}
-              data-stroke-kind={st.kind ?? 'freehand'}
-              className={pendingEraseIds.has(st.id) ? 'is-pending-erase' : undefined}
-              d={d}
-              fill="none"
-              stroke={st.color ?? '#b8255f'}
-              strokeWidth={st.width ?? 2.6}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          ))}
+          {renderedStrokes.map(({ st, d, mid }) => {
+            const isArrow = st.kind === 'arrow' && mid !== null;
+            const isSelected = selectedStrokeId === st.id;
+            const isEditing = editingStrokeId === st.id;
+            const isBending = draggingStrokeBend?.id === st.id;
+            const bendY = isArrow && (st.label || isEditing) ? mid[1] - 22 : (mid?.[1] ?? 0);
+            return (
+              <g
+                key={st.id}
+                className={['sb-stroke-group', isSelected || isBending ? 'is-selected' : ''].filter(Boolean).join(' ')}
+              >
+                {isArrow && canQuickEdit && (
+                  <path
+                    d={d}
+                    className="sb-stroke-hit"
+                    data-stroke-hit={st.id}
+                    onPointerDown={e => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      setSelectedStrokeId(st.id);
+                      setSelectedEdgeId(null);
+                    }}
+                    onDoubleClick={e => {
+                      e.stopPropagation();
+                      cancelStrokeEditRef.current = false;
+                      setSelectedStrokeId(st.id);
+                      setEditingStrokeId(st.id);
+                      setStrokeLabelDraft(st.label ?? '');
+                    }}
+                  />
+                )}
+                <path
+                  data-stroke-id={st.id}
+                  data-stroke-kind={st.kind ?? 'freehand'}
+                  className={pendingEraseIds.has(st.id) ? 'is-pending-erase' : undefined}
+                  d={d}
+                  fill="none"
+                  stroke={st.color ?? '#b8255f'}
+                  strokeWidth={st.width ?? 2.6}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                {isArrow && canQuickEdit && onUpdateStroke && (isSelected || isBending) && (
+                  <>
+                    <circle
+                      cx={st.points[0][0]}
+                      cy={st.points[0][1]}
+                      r={3.5}
+                      className="sb-arrow-end-dot"
+                      aria-hidden="true"
+                    />
+                    <circle
+                      cx={st.points[st.points.length - 1][0]}
+                      cy={st.points[st.points.length - 1][1]}
+                      r={3.5}
+                      className="sb-arrow-end-dot"
+                      aria-hidden="true"
+                    />
+                    <circle
+                      cx={mid[0]}
+                      cy={bendY}
+                      r={5.5}
+                      className={`sb-arrow-bend-handle ${isBending ? 'is-dragging' : ''}`}
+                      data-stroke-bend-handle={st.id}
+                      onPointerDown={e => startStrokeBendDrag(st, e)}
+                      onDoubleClick={e => {
+                        e.stopPropagation();
+                        onUpdateStroke(st.id, { points: [st.points[0], st.points[st.points.length - 1]] });
+                      }}
+                    >
+                      <title>Drag to bend arrow · Double-click to straighten</title>
+                    </circle>
+                  </>
+                )}
+                {isArrow && (st.label || isEditing) && (
+                  <foreignObject x={mid[0] - 92} y={mid[1] - 16} width={184} height={32} className="sb-edge-fo">
+                    <div className="sb-edge-label-wrap">
+                      {isEditing && editable ? (
+                        <input
+                          type="text"
+                          aria-label="Edit arrow label"
+                          className="sb-edge-input"
+                          value={strokeLabelDraft}
+                          placeholder="Type label..."
+                          autoFocus
+                          onClick={e => e.stopPropagation()}
+                          onPointerDown={e => e.stopPropagation()}
+                          onChange={e => setStrokeLabelDraft(e.target.value)}
+                          onBlur={() => {
+                            if (cancelStrokeEditRef.current) {
+                              cancelStrokeEditRef.current = false;
+                              setEditingStrokeId(null);
+                              return;
+                            }
+                            onUpdateStroke?.(st.id, { label: strokeLabelDraft.trim() });
+                            setEditingStrokeId(null);
+                          }}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              if (e.nativeEvent?.isComposing) return;
+                              cancelStrokeEditRef.current = false;
+                              onUpdateStroke?.(st.id, { label: strokeLabelDraft.trim() });
+                              setEditingStrokeId(null);
+                            } else if (e.key === 'Escape') {
+                              if (e.nativeEvent?.isComposing) return;
+                              e.stopPropagation();
+                              cancelStrokeEditRef.current = true;
+                              setEditingStrokeId(null);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <div
+                          className="sb-edge-pill sb-stroke-label-pill"
+                          data-stroke-label={st.id}
+                          style={{ color: st.color ?? '#26246e' }}
+                          onPointerDown={e => e.stopPropagation()}
+                          onClick={e => {
+                            if (!canQuickEdit) return;
+                            e.stopPropagation();
+                            cancelStrokeEditRef.current = false;
+                            setSelectedStrokeId(st.id);
+                            setEditingStrokeId(st.id);
+                            setStrokeLabelDraft(st.label ?? '');
+                          }}
+                        >
+                          <span>{st.label}</span>
+                        </div>
+                      )}
+                    </div>
+                  </foreignObject>
+                )}
+              </g>
+            );
+          })}
           {liveStroke && liveStroke.points.length >= 2 && (() => {
             const d = buildSketchPath({
               id: 'live-sketch',

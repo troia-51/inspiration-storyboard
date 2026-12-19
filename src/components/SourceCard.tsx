@@ -1,6 +1,7 @@
 import React from 'react';
 import { useAssetResolver } from '../api/AssetResolverContext';
 import type { CanvasItem, Verdict } from '../core/types';
+import { VerdictPlunger } from './VerdictPlunger';
 
 const shortDateFormatter = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
 
@@ -88,68 +89,15 @@ export const SourceCard: React.FC<SourceCardProps> = ({
   const cardRef = React.useRef<HTMLElement | null>(null);
   const peelAction = onPeelToInbox ?? onDelete;
   const [peelState, setPeelState] = React.useState<{ progress: number; arcY: number; releasing?: boolean } | null>(null);
-  const [plungerHold, setPlungerHold] = React.useState<number | null>(null);
-  const plungerRafRef = React.useRef<number | null>(null);
   const peelTimerRef = React.useRef<number | null>(null);
 
   React.useEffect(() => {
     return () => {
-      if (plungerRafRef.current !== null && typeof cancelAnimationFrame !== 'undefined') {
-        cancelAnimationFrame(plungerRafRef.current);
-      }
       if (peelTimerRef.current !== null && typeof window !== 'undefined') {
         window.clearTimeout(peelTimerRef.current);
       }
     };
   }, []);
-
-  const handlePlungerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (!onSetVerdict || e.button !== 0 || e.isPrimary === false) return;
-    e.stopPropagation();
-    e.preventDefault();
-    const t0 = performance.now();
-    let heldRejected = false;
-    setPlungerHold(0);
-
-    const tick = (now: number) => {
-      const elapsed = now - t0;
-      const frac = Math.min(1, elapsed / 440);
-      setPlungerHold(frac);
-      if (elapsed >= 440) {
-        heldRejected = true;
-        plungerRafRef.current = null;
-        setPlungerHold(null);
-        onSetVerdict('reject');
-        return;
-      }
-      plungerRafRef.current = requestAnimationFrame(tick);
-    };
-    if (typeof requestAnimationFrame !== 'undefined') {
-      plungerRafRef.current = requestAnimationFrame(tick);
-    }
-
-    const finish = (cancelled: boolean) => {
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onCancel);
-      if (plungerRafRef.current !== null && typeof cancelAnimationFrame !== 'undefined') {
-        cancelAnimationFrame(plungerRafRef.current);
-        plungerRafRef.current = null;
-      }
-      setPlungerHold(null);
-      if (cancelled || heldRejected) return;
-      const elapsed = performance.now() - t0;
-      if (elapsed >= 440) {
-        onSetVerdict('reject');
-      } else {
-        // Tap: Normal -> Highlight, Highlight -> Normal, Reject -> Normal
-        onSetVerdict(item.verdict === 'none' ? 'keep' : 'none');
-      }
-    };
-    const onUp = () => finish(false);
-    const onCancel = () => finish(true);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onCancel);
-  };
 
   const handlePeelPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (!peelAction || e.button !== 0 || e.isPrimary === false) return;
@@ -420,35 +368,14 @@ export const SourceCard: React.FC<SourceCardProps> = ({
         data-verdict={item.verdict}
       >
         {isPeeling && (
-          <div className={`sb-peel-underlay ${peelReady ? 'is-ready' : ''}`} aria-hidden="true">
-            <span>{peelReady ? 'RELEASE -> INBOX' : 'PEEL LEFT -> INBOX'}</span>
-          </div>
+          <div className={`sb-peel-underlay ${peelReady ? 'is-ready' : ''}`} aria-hidden="true" />
         )}
         {onSetVerdict && (
-          <button
-            type="button"
-            className={`sb-card-plunger ${item.verdict === 'keep' ? 'is-lit' : ''} ${item.verdict === 'reject' ? 'is-rejected' : ''} ${plungerHold !== null ? 'is-holding' : ''}`}
-            data-source-plunger={item.id}
-            aria-label="Tap to highlight, hold to cross out"
-            title="Tap: Highlight / Board · Hold: Red Cross"
-            onPointerDown={handlePlungerDown}
-            onClick={e => {
-              e.stopPropagation();
-              // Keyboard activation (detail === 0) cycles cleanly
-              if (e.detail === 0) onSetVerdict(item.verdict === 'none' ? 'keep' : 'none');
-            }}
-          >
-            {plungerHold !== null && (
-              <span
-                className="sb-plunger-charge"
-                style={{ transform: `scaleY(${plungerHold.toFixed(3)})` }}
-                aria-hidden="true"
-              />
-            )}
-            <span className="sb-plunger-icon" aria-hidden="true">
-              {item.verdict === 'keep' ? '☀' : item.verdict === 'reject' ? '✕' : '●'}
-            </span>
-          </button>
+          <VerdictPlunger
+            itemId={item.id}
+            verdict={item.verdict}
+            onSetVerdict={onSetVerdict}
+          />
         )}
         {peelAction && (
           <button

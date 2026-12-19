@@ -104,8 +104,23 @@ function arrowWings(tip: Point, backAngle: number, length: number): [Point, Poin
   return [end(backAngle - angle), end(backAngle + angle)];
 }
 
-function arrowPath(a: Point, tip: Point, length: number, random: Random): string {
-  const shaft = doubleLine(a, tip, random, true);
+function doubleCurvedArrow(a: Point, mid: Point, tip: Point, length: number, random: Random): [Cubic, Cubic] {
+  const qx = 2 * mid[0] - (a[0] + tip[0]) / 2;
+  const qy = 2 * mid[1] - (a[1] + tip[1]) / 2;
+  const baseC1: Point = [a[0] + (2 / 3) * (qx - a[0]), a[1] + (2 / 3) * (qy - a[1])];
+  const baseC2: Point = [tip[0] + (2 / 3) * (qx - tip[0]), tip[1] + (2 / 3) * (qy - tip[1])];
+  const gain = ROUGHNESS * roughnessGain(length);
+  const offset = Math.min(2 * gain, length / 10);
+  function pass(first: boolean): Cubic {
+    const noise = first ? offset : offset / 2;
+    const j = (p: Point): Point => [p[0] + jitter(random, noise), p[1] + jitter(random, noise)];
+    return [j(a), j(baseC1), j(baseC2), tip];
+  }
+  return [pass(true), pass(false)];
+}
+
+function arrowPath(a: Point, tip: Point, length: number, random: Random, mid?: Point): string {
+  const shaft = mid ? doubleCurvedArrow(a, mid, tip, length, random) : doubleLine(a, tip, random, true);
   const [start, c1, c2] = shaft[0];
   // Evaluate the reversed cubic at t = 0.3 relative to the tip for a stable backward tangent.
   const t = 0.3;
@@ -113,6 +128,14 @@ function arrowPath(a: Point, tip: Point, length: number, random: Random): string
     3 * (1 - t) * t ** 2 * (c1[i] - tip[i]) + t ** 3 * (start[i] - tip[i]);
   const [left, right] = arrowWings(tip, Math.atan2(back(1), back(0)), length);
   return `${shaft.map(cubicPath).join(' ')} M ${svgPoint(left)} L ${svgPoint(tip)} L ${svgPoint(right)}`;
+}
+
+export function getArrowMidpoint(stroke: Pick<RedlineStroke, 'points'>): [number, number] | null {
+  const { points } = stroke;
+  if (points.length < 2) return null;
+  if (points.length === 3) return [points[1][0], points[1][1]];
+  const a = points[0], b = points[points.length - 1];
+  return [roundCoordinate((a[0] + b[0]) / 2), roundCoordinate((a[1] + b[1]) / 2)];
 }
 
 function ellipseGeometry(a: Point, b: Point) {
@@ -165,7 +188,13 @@ export function buildSketchPath(stroke: Pick<RedlineStroke, 'id' | 'points' | 'k
   const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
   if (!length || !Number.isFinite(length)) return '';
   const random = SeededRandom(stroke.seed ?? deriveStrokeSeed(stroke.id));
-  if (kind === 'arrow') return arrowPath(a, b, length, random);
+  if (kind === 'arrow') {
+    const mid = points.length === 3 ? points[1] : undefined;
+    const curveLen = mid
+      ? Math.hypot(mid[0] - a[0], mid[1] - a[1]) + Math.hypot(b[0] - mid[0], b[1] - mid[1])
+      : length;
+    return arrowPath(a, b, curveLen, random, mid);
+  }
   if (a[0] === b[0] || a[1] === b[1]) return `M ${svgPoint(a)} L ${svgPoint(b)}`;
   if (kind === 'ellipse') return ellipsePath(a, b, random);
   const box = corners(a, b);
@@ -215,13 +244,22 @@ function getStrokeBounds(stroke: ErasableStroke, kind: SketchKind) {
   const a = points[0], b = points[points.length - 1];
   let minX = Math.min(a[0], b[0]), maxX = Math.max(a[0], b[0]);
   let minY = Math.min(a[1], b[1]), maxY = Math.max(a[1], b[1]);
-  if (kind === 'freehand') {
+  if (kind === 'freehand' || (kind === 'arrow' && points.length === 3)) {
     for (let i = 1; i < points.length - 1; i++) {
       const [x, y] = points[i];
       minX = Math.min(minX, x);
       maxX = Math.max(maxX, x);
       minY = Math.min(minY, y);
       maxY = Math.max(maxY, y);
+    }
+    if (kind === 'arrow' && points.length === 3) {
+      const mid = points[1];
+      const qx = 2 * mid[0] - (a[0] + b[0]) / 2;
+      const qy = 2 * mid[1] - (a[1] + b[1]) / 2;
+      minX = Math.min(minX, qx);
+      maxX = Math.max(maxX, qx);
+      minY = Math.min(minY, qy);
+      maxY = Math.max(maxY, qy);
     }
   }
   const bounds = { points, count: points.length, kind, minX, minY, maxX, maxY };
@@ -263,6 +301,28 @@ export function strokeIntersectsEraserSegment(stroke: ErasableStroke,
       return hit(prev, first);
     }
     case 'arrow': {
+      if (points.length === 3) {
+        const mid = points[1];
+        const qx = 2 * mid[0] - (a[0] + b[0]) / 2;
+        const qy = 2 * mid[1] - (a[1] + b[1]) / 2;
+        const evalQ = (t: number): Point => {
+          const u = 1 - t;
+          return [
+            u * u * a[0] + 2 * u * t * qx + t * t * b[0],
+            u * u * a[1] + 2 * u * t * qy + t * t * b[1],
+          ];
+        };
+        let prev: Point = a;
+        for (let i = 1; i <= 10; i++) {
+          const next = evalQ(i / 10);
+          if (hit(prev, next)) return true;
+          prev = next;
+        }
+        const backDx = qx - b[0], backDy = qy - b[1];
+        const curveLen = Math.hypot(mid[0] - a[0], mid[1] - a[1]) + Math.hypot(b[0] - mid[0], b[1] - mid[1]);
+        const [left, right] = arrowWings(b, Math.atan2(backDy, backDx), curveLen);
+        return hit(b, left) || hit(b, right);
+      }
       if (hit(a, b)) return true;
       const dx = a[0] - b[0], dy = a[1] - b[1];
       const [left, right] = arrowWings(b, Math.atan2(dy, dx), Math.hypot(dx, dy));

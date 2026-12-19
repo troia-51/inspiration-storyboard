@@ -150,6 +150,44 @@ function branch(id: string, from: EdgeNodeBox, to: EdgeNodeBox, minGap: number):
   return verticalEdge(id, [sx, trunkY], [ex, ey], 1, [sx, sy]);
 }
 
+function singleEdgeAnchors(from: EdgeNodeBox, to: EdgeNodeBox): { start: Point; end: Point; horizontal: boolean } {
+  const fx = from.x + from.width / 2;
+  const fy = from.y + from.height / 2;
+  const tx = to.x + to.width / 2;
+  const ty = to.y + to.height / 2;
+  const dx = tx - fx;
+  const dy = ty - fy;
+
+  if (Math.abs(dy) * 100 < Math.abs(dx) * 55) {
+    let sx = dx > 0 ? from.x + from.width : from.x;
+    const ex = dx > 0 ? to.x - 4 : to.x + to.width + 4;
+    if (coincident([sx, fy], [ex, ty])) sx = ex - Math.sign(dx) * 4;
+    return { start: [sx, fy], end: [ex, ty], horizontal: true };
+  }
+
+  const down = dy >= 0;
+  const sy = down ? bottomAnchorY(from) : from.y - 4;
+  const ey = down ? to.y - 4 : bottomAnchorY(to);
+  return { start: [fx, sy], end: [tx, ey], horizontal: false };
+}
+
+export function getConnectionStraightMidpoint(from: EdgeNodeBox, to: EdgeNodeBox): [number, number] {
+  const { start, end } = singleEdgeAnchors(from, to);
+  return [round((start[0] + end[0]) / 2), round((start[1] + end[1]) / 2)];
+}
+
+function bentEdge(id: string, from: EdgeNodeBox, to: EdgeNodeBox, bend: readonly [number, number]): RoutedEdge {
+  const { start, end } = singleEdgeAnchors(from, to);
+  const midX = (start[0] + end[0]) / 2 + bend[0];
+  const midY = (start[1] + end[1]) / 2 + bend[1];
+  // Quadratic control point Q so B(0.5) passes literally through (midX, midY)
+  const qx = 2 * midX - (start[0] + end[0]) / 2;
+  const qy = 2 * midY - (start[1] + end[1]) / 2;
+  const c1: Point = [start[0] + (2 / 3) * (qx - start[0]), start[1] + (2 / 3) * (qy - start[1])];
+  const c2: Point = [end[0] + (2 / 3) * (qx - end[0]), end[1] + (2 / 3) * (qy - end[1])];
+  return cubicEdge(id, start, c1, c2, end);
+}
+
 function singleEdge(id: string, from: EdgeNodeBox, to: EdgeNodeBox): RoutedEdge {
   const fx = from.x + from.width / 2;
   const fy = from.y + from.height / 2;
@@ -188,26 +226,28 @@ function isDownward(from: EdgeNodeBox, to: EdgeNodeBox): boolean {
 function routeConnections(connections: readonly Connection[],
   boxes: Readonly<Record<string, EdgeNodeBox>>): RoutedEdge[] {
   const groups = new Map<string, FanOut>();
-  const edges: { id: string; from: EdgeNodeBox; to: EdgeNodeBox; group?: FanOut }[] = [];
-  for (const { id, fromId, toId } of connections) {
+  const edges: { id: string; from: EdgeNodeBox; to: EdgeNodeBox; bend?: [number, number]; group?: FanOut }[] = [];
+  for (const { id, fromId, toId, bend } of connections) {
     const from = Object.hasOwn(boxes, fromId) ? boxes[fromId] : undefined;
     const to = Object.hasOwn(boxes, toId) ? boxes[toId] : undefined;
     if (!from || !to) continue;
 
     let group: FanOut | undefined;
-    if (isDownward(from, to)) {
+    if (!bend && isDownward(from, to)) {
       group = groups.get(fromId) ?? { count: 0, minGap: Infinity };
       group.count++;
       group.minGap = Math.min(group.minGap, to.y - bottomAnchorY(from));
       groups.set(fromId, group);
     }
-    edges.push({ id, from, to, group });
+    edges.push({ id, from, to, bend, group });
   }
 
-  // Only downward edges share a group. Route in input order once every child is known.
-  return edges.map(({ id, from, to, group }) => group && group.count >= 2
-    ? branch(id, from, to, group.minGap)
-    : singleEdge(id, from, to));
+  // Only unbent downward edges share a group. Route in input order once every child is known.
+  return edges.map(({ id, from, to, bend, group }) => bend
+    ? bentEdge(id, from, to, bend)
+    : group && group.count >= 2
+      ? branch(id, from, to, group.minGap)
+      : singleEdge(id, from, to));
 }
 
 function indexConnections(connections: readonly Connection[]) {

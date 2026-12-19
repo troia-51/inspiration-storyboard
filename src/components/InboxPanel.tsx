@@ -63,6 +63,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
   const [urlInput, setUrlInput] = useState('');
   const [captionInput, setCaptionInput] = useState('');
   const [showCaption, setShowCaption] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const resolveAsset = useAssetResolver();
   const headingId = useId();
   const panelRef = useRef<HTMLElement>(null);
@@ -73,6 +74,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
   useLayoutEffect(() => {
     focusPending.current = open;
     composingRef.current = false;
+    if (!open) setConfirmDeleteId(null);
   }, [open]);
 
   // React can still have the input disabled when the capture promise resolves.
@@ -247,7 +249,11 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
                   className={`sb-pocket-row${canDrag ? ' is-draggable' : ''}${draggingItemId === item.id ? ' is-drag-source' : ''}`}
                   data-inbox-item={item.id}
                   onPointerDown={e => {
-                    if (!canDrag || e.button !== 0 || (e.target as Element).closest('.sb-pocket-rm')) return;
+                    if (
+                      !canDrag ||
+                      e.button !== 0 ||
+                      (e.target as Element).closest('.sb-pocket-rm, .sb-pocket-confirm-group')
+                    ) return;
                     onStartDragItem?.(item, e, panelRef.current?.getBoundingClientRect() ?? null);
                   }}
                 >
@@ -270,26 +276,58 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
                     </div>
                   </div>
                   <div className="sb-pocket-row-actions">
-                    <button
-                      type="button"
-                      className="sb-pocket-pin"
-                      aria-label={`Pin ${item.title} onto current board`}
-                      title="Pin onto current board"
-                      disabled={!activeBoard || busy}
-                      onClick={() => onPromote(item.id)}
-                    >
-                      Pin
-                    </button>
-                    <button
-                      type="button"
-                      className="sb-pocket-rm"
-                      disabled={busy}
-                      aria-label={`Delete ${item.title}`}
-                      title="Delete"
-                      onClick={() => onDelete(item.id)}
-                    >
-                      ×
-                    </button>
+                    {confirmDeleteId === item.id ? (
+                      <div className="sb-pocket-confirm-group" data-inbox-confirm={item.id}>
+                        <button
+                          type="button"
+                          className="sb-pocket-confirm-yes"
+                          data-inbox-confirm-delete={item.id}
+                          disabled={busy}
+                          aria-label={`Confirm delete ${item.title}`}
+                          title="Confirm permanent delete"
+                          onClick={async () => {
+                            setConfirmDeleteId(null);
+                            await onDelete(item.id);
+                          }}
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          className="sb-pocket-confirm-no"
+                          data-inbox-cancel-delete={item.id}
+                          disabled={busy}
+                          aria-label="Cancel delete"
+                          title="Cancel"
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="sb-pocket-pin"
+                          aria-label={`Pin ${item.title} onto current board`}
+                          title="Pin onto current board"
+                          disabled={!activeBoard || busy}
+                          onClick={() => onPromote(item.id)}
+                        >
+                          Pin
+                        </button>
+                        <button
+                          type="button"
+                          className="sb-pocket-rm"
+                          disabled={busy}
+                          aria-label={`Delete ${item.title}`}
+                          title="Delete"
+                          onClick={() => setConfirmDeleteId(item.id)}
+                        >
+                          ×
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               );

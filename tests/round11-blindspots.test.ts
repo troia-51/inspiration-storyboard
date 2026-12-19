@@ -171,7 +171,7 @@ function click(target: Host) {
   });
 }
 function tab(card: string) {
-  return click(container.all('button').find(b => b.getAttribute('data-deck-tab') === card)!);
+  return click(container.all('section').find(s => s.getAttribute('data-deck-card') === card)!);
 }
 function pick(stars: number) {
   return act(async () => {
@@ -402,13 +402,12 @@ describe('Round 11 · paragraph clicks and highlights', () => {
     },
   );
 
-  it('P2 clips a plain click once with the selected stamp and restores the exact quote on reopen', async () => {
+  it('P2 clips a plain click once and restores the exact quote on reopen', async () => {
     const app = await editor();
-    await click(container.one('.cat-TEST-NEXT'));
     await click(paragraphs()[1].one('p'));
     expect(app.save).toHaveBeenCalledTimes(1);
     expect(app.save.mock.calls[0][0].judgmentNotes).toMatchObject([
-      { text: '[TEST-NEXT] “Second paragraph”', sourceItemId: 'first' },
+      { text: '[PRINCIPLE] “Second paragraph”', sourceItemId: 'first' },
     ]);
     expect(highlights()).toEqual([null, 'true']);
     await click(container.one('.sb-fan-close-pin'));
@@ -654,7 +653,7 @@ describe('Round 11 · torn paper and ruled pad', () => {
     const first = path();
     expect(first).toBe(buildCardPaperGeometry('first', 'source').tornPath);
     await pick(5);
-    await click(container.one('.v-keep'));
+    await click(container.one('.sb-modal-plunger'));
     expect(path()).toBe(first);
     expect(container.one('.sb-riso-keep-halo').getAttribute('d')).toBe(first);
     await app.select(1);

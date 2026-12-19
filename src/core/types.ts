@@ -103,6 +103,8 @@ export interface Connection {
   toId: string;
   label?: string;
   style?: 'curved' | 'solid' | 'dashed';
+  /** Custom Excalidraw-style midpoint bend offset [dx, dy] from straight midpoint. */
+  bend?: [number, number];
 }
 
 export type SketchKind = 'freehand' | 'ellipse' | 'rect' | 'arrow';
@@ -114,6 +116,8 @@ export interface RedlineStroke {
   width?: number;
   kind?: SketchKind;
   seed?: number;
+  /** Optional Excalidraw-style inline label centered on an arrow stroke. */
+  label?: string;
 }
 
 export interface BoardDocument {
@@ -351,10 +355,11 @@ function isStrokeColor(value: unknown) {
 
 export function isRedlineStroke(value: unknown): value is RedlineStroke {
   if (!isRecord(value) || !isValidId(value.id)) return false;
-  const { points, color, width, kind, seed } = value;
+  const { points, color, width, kind, seed, label } = value;
   if (kind !== undefined && kind !== 'freehand' && kind !== 'ellipse' && kind !== 'rect' && kind !== 'arrow') return false;
   if (seed !== undefined && (typeof seed !== 'number' || !Number.isSafeInteger(seed) ||
     seed < 1 || seed > 2147483646)) return false;
+  if (label !== undefined && (typeof label !== 'string' || label.length > 240)) return false;
   if (!Array.isArray(points) || points.length < 2 || points.length > 2000 ||
     (color !== undefined && !isStrokeColor(color)) ||
     (width !== undefined && (typeof width !== 'number' || !Number.isFinite(width) || width <= 0 || width > 40))) return false;
@@ -396,6 +401,11 @@ export function validateBoardDocument(value: unknown): value is BoardDocument {
       !nodes.has(edge.fromId) || !nodes.has(edge.toId) || !optionalString(edge.label)) return false;
     if (edge.style !== undefined && edge.style !== 'curved' &&
       edge.style !== 'solid' && edge.style !== 'dashed') return false;
+    if (edge.bend !== undefined && (
+      !Array.isArray(edge.bend) || edge.bend.length !== 2 ||
+      typeof edge.bend[0] !== 'number' || !Number.isFinite(edge.bend[0]) ||
+      typeof edge.bend[1] !== 'number' || !Number.isFinite(edge.bend[1])
+    )) return false;
     const key = edge.fromId + ':' + edge.toId;
     if (edges.has(key)) return false;
     edges.add(key);

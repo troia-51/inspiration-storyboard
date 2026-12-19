@@ -457,7 +457,7 @@ describe('Round 18 · Inbox in the editor', () => {
     expect(board.items).toMatchObject([{ id: 'clip' }]);
   });
 
-  it('ignores delete gestures and still allows normal deletion', async () => {
+  it('ignores delete gestures and requires inline confirmation before deleting from Inbox', async () => {
     const api = vault();
     await mount(api.adapter);
     await openForDrag();
@@ -468,6 +468,16 @@ describe('Round 18 · Inbox in the editor', () => {
     expect(api.promote).not.toHaveBeenCalled();
     expect(api.saved().inbox).toHaveLength(1);
     await click('.sb-pocket-rm');
+    // First click opens inline confirmation without deleting
+    expect(api.saved().inbox).toHaveLength(1);
+    expect(host.querySelector('[data-inbox-confirm-delete="clip"]')).not.toBeNull();
+    // Cancel safely restores the row without deleting
+    await click('[data-inbox-cancel-delete="clip"]');
+    expect(api.saved().inbox).toHaveLength(1);
+    expect(host.querySelector('[data-inbox-confirm-delete="clip"]')).toBeNull();
+    // Explicit confirmation permanently deletes the item
+    await click('.sb-pocket-rm');
+    await click('[data-inbox-confirm-delete="clip"]');
     expect(api.saved().inbox).toEqual([]);
   });
 

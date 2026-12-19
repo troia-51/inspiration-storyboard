@@ -30,6 +30,7 @@ import {
 import { formatCompactCount, formatShortDate } from './SourceCard';
 import { AINoteView } from './NoteCard';
 import { InspectorClose, useInspectorKeys, ZoomControls } from './InspectorControls';
+import { VerdictPlunger } from './VerdictPlunger';
 import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
 
 type ClipCategory = 'PRINCIPLE' | 'ANTI-PATTERN' | 'TEST-NEXT';
@@ -188,18 +189,6 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
   );
 }
 
-const VERDICT_STOPS: ReadonlyArray<{
-  value: Verdict;
-  pos: 0 | 1 | 2;
-  label: string;
-  glyph: string;
-  hint: string;
-}> = [
-  { value: 'reject', pos: 0, label: 'Reject', glyph: '✕', hint: 'Reject: cross out this card' },
-  { value: 'none', pos: 1, label: 'Board', glyph: '○', hint: 'Board: standard card on board' },
-  { value: 'keep', pos: 2, label: 'Highlight', glyph: '✦', hint: 'Highlight: circle this card as a key takeaway' },
-];
-
 interface EvidenceDrawerProps {
   item: CanvasItem | null;
   board: BoardDocument | null;
@@ -241,19 +230,11 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   const galleryTrigger = useRef<HTMLElement | null>(null);
   const drawerLabelId = useId();
   const dockLabelId = useId();
-  const tabsLabelId = useId();
-  const catLabelId = useId();
-  const verdictLabelId = useId();
   const [activeEditNoteId, setActiveEditNoteId] = useState<string | null>(null);
-  const verdictRailRef = useRef<HTMLDivElement | null>(null);
-  const [verdictDragRatio, setVerdictDragRatio] = useState<number | null>(null);
-  const verdictDragMovedRef = useRef(false);
-  const verdictDragOriginXRef = useRef(0);
   const resolveAsset = useAssetResolver();
   const noteInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
   const prevNoteIdsRef = useRef<Set<string>>(new Set());
   const focusNewestNoteRef = useRef(false);
-  const [activeCat, setActiveCat] = useState<ClipCategory>('PRINCIPLE');
   const [sessionClips, setSessionClips] = useState<SessionClip[]>([]);
   const [snipFlash, setSnipFlash] = useState<{ idx: number; seq: number; dock: boolean } | null>(null);
   const [inkBurst, setInkBurst] = useState<ActiveInkBurst | null>(null);
@@ -420,7 +401,6 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
 
   if (!item || !board || !sourceGeom || !cutsGeom) return null;
 
-  const frontCard: DeckCardId = deckOrder[0];
   const sourcePos = getDeckPosition(deckOrder, 'source');
   const aiPos = getDeckPosition(deckOrder, 'ai');
   const cutsPos = getDeckPosition(deckOrder, 'cuts');
@@ -511,11 +491,11 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       setSnipFlash(cur => (cur?.seq === nextSeq ? null : cur));
     }, 650);
     if (editable && onClipQuote) {
-      onClipQuote(text, activeCat);
+      onClipQuote(text, 'PRINCIPLE');
     } else {
       clipSeqRef.current += 1;
       setSessionClips(prev => [
-        { id: `clip-${Date.now()}-${clipSeqRef.current}-${idx}`, cat: activeCat, who: `${whoLabel} ¶${idx + 1}`, text },
+        { id: `clip-${Date.now()}-${clipSeqRef.current}-${idx}`, cat: 'PRINCIPLE', who: `${whoLabel} ¶${idx + 1}`, text },
         ...prev,
       ]);
     }
@@ -546,11 +526,17 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     >
       <span id={drawerLabelId} className="sb-sr-only">Source detail and clipped notes</span>
       <span id={dockLabelId} className="sb-sr-only">Index deck controls</span>
-      <span id={tabsLabelId} className="sb-sr-only">Switch index card</span>
-      <span id={catLabelId} className="sb-sr-only">Clip stamp category</span>
-      <span id={verdictLabelId} className="sb-sr-only">Card verdict</span>
       {/* Physical 3-Card Excalidraw Riso Zine Index Deck */}
       <div className="sb-fan-deck" inert={Boolean(lightbox) || undefined}>
+        {editable && onSetVerdict && (
+          <VerdictPlunger
+            itemId={item.id}
+            verdict={item.verdict}
+            onSetVerdict={onSetVerdict}
+            alwaysVisible
+            className="sb-modal-plunger"
+          />
+        )}
         <button
           type="button"
           className="sb-icon-close sb-fan-close-pin"
@@ -732,8 +718,8 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                         type="button"
                         className="sb-snip-btn"
                         data-clip-para={idx}
-                        aria-label={`Clip verbatim as ${activeCat}`}
-                        title={`Clip verbatim as ${activeCat}`}
+                        aria-label="Clip verbatim quote"
+                        title="Clip verbatim quote"
                         onClick={e => handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY })}
                       >
                         CLIP ✂
@@ -901,8 +887,8 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                 <div className="sb-pin-empty">
                   {paragraphs.length > 0 ? (
                     <>
-                      Click any paragraph or <strong>CLIP ✂</strong> on the source — or bop the red button below — to
-                      highlight & save a quote{editable ? ' onto the board' : ' here'}.
+                      Click any paragraph or <strong>CLIP ✂</strong> on the source to highlight & save a quote
+                      {editable ? ' onto the board' : ' here'}.
                     </>
                   ) : (
                     <>
@@ -1025,202 +1011,9 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
         </section>
       </div>
 
-      {/* Bottom Tactile Studio Dock: Deck Riffle Tabs + Die-Cut Stamp Category + Smiling Rubber Hose Snip + Verdict */}
-      <div className="sb-fan-dock" role="toolbar" aria-labelledby={dockLabelId} inert={Boolean(lightbox) || undefined}>
-        <div className="sb-fan-deck-tabs" role="group" aria-labelledby={tabsLabelId}>
-          <button
-            type="button"
-            data-deck-tab="source"
-            aria-pressed={frontCard === 'source'}
-            aria-label="Source: view original post (1)"
-            title="Source: view original post (1)"
-            className={`sb-fan-tab-btn ${frontCard === 'source' ? 'is-front' : ''}`}
-            onClick={() => bringToFront('source')}
-          >
-            Source
-          </button>
-          <button
-            type="button"
-            data-deck-tab="ai"
-            aria-pressed={frontCard === 'ai'}
-            aria-label="AI Read: collaborator notes (2)"
-            title="AI Read: collaborator notes (2)"
-            className={`sb-fan-tab-btn ${frontCard === 'ai' ? 'is-front' : ''}`}
-            onClick={() => bringToFront('ai')}
-          >
-            AI Read{linkedAI.length > 0 ? ` (${linkedAI.length})` : ''}
-          </button>
-          <button
-            type="button"
-            data-deck-tab="cuts"
-            aria-pressed={frontCard === 'cuts'}
-            aria-label="Cuts: clipped quotes and notes (3)"
-            title="Cuts: clipped quotes and notes (3)"
-            className={`sb-fan-tab-btn ${frontCard === 'cuts' ? 'is-front' : ''}`}
-            onClick={() => bringToFront('cuts')}
-          >
-            Cuts ({totalClips})
-          </button>
-        </div>
-
-        <span className="sb-fan-dock-sep" aria-hidden="true" />
-
+      {/* Minimal floating zoom pill — cards flip directly by clicking their fanned edges (or 1/2/3) */}
+      <div className="sb-fan-dock is-minimal" role="toolbar" aria-labelledby={dockLabelId} inert={Boolean(lightbox) || undefined}>
         <ZoomControls zoom={zoom} setZoom={setZoom} />
-        <span className="sb-fan-dock-sep" aria-hidden="true" />
-
-        <div className="sb-cat-picker" role="group" aria-labelledby={catLabelId}>
-          {(['PRINCIPLE', 'ANTI-PATTERN', 'TEST-NEXT'] as const).map(cat => (
-            <button
-              key={cat}
-              type="button"
-              aria-pressed={activeCat === cat}
-              aria-label={`Stamp next clip as ${cat}`}
-              title={`Stamp next clip as ${cat}`}
-              className={`sb-cat-btn cat-${cat} ${activeCat === cat ? 'is-active' : ''}`}
-              onClick={() => setActiveCat(cat)}
-            >
-              {cat}
-            </button>
-          ))}
-        </div>
-
-        {paragraphs.length > 0 && (
-          <>
-            <span className="sb-fan-dock-sep" aria-hidden="true" />
-            <div className="sb-fan-hose-slot">
-              {snipFlash?.dock && (
-                <span
-                  key={`dock-snip-${snipFlash.seq}`}
-                  className="sb-sfx-pop sb-dock-snip-pop"
-                  aria-hidden="true"
-                >
-                  SNIP!
-                </span>
-              )}
-              <hose-button
-                type="button"
-                aria-label={`Quick-clip lead paragraph as ${activeCat}`}
-                title={`Quick-clip lead paragraph as ${activeCat}`}
-                onClick={e => {
-                  if (paragraphs[0]) {
-                    handleClipParagraph(paragraphs[0], 0, true, { x: e?.clientX, y: e?.clientY });
-                  }
-                }}
-              >
-                Clip lead paragraph
-              </hose-button>
-            </div>
-          </>
-        )}
-
-        {editable && onSetVerdict && (() => {
-          const activeStop = VERDICT_STOPS.find(s => s.value === item.verdict) ?? VERDICT_STOPS[1];
-          const displayPos = verdictDragRatio !== null ? verdictDragRatio * 2 : activeStop.pos;
-          const previewVerdict: Verdict =
-            verdictDragRatio === null
-              ? item.verdict
-              : verdictDragRatio < 0.33
-                ? 'reject'
-                : verdictDragRatio > 0.67
-                  ? 'keep'
-                  : 'none';
-          const ratioFromClientX = (clientX: number): number => {
-            const rail = verdictRailRef.current;
-            if (!rail) return activeStop.pos / 2;
-            const rect = rail.getBoundingClientRect();
-            if (rect.width <= 0) return activeStop.pos / 2;
-            return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-          };
-          const handleVerdictPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-            if (e.button !== 0 || e.isPrimary === false) return;
-            verdictDragOriginXRef.current = e.clientX;
-            verdictDragMovedRef.current = false;
-            if (!verdictRailRef.current) return;
-            const onMove = (me: PointerEvent) => {
-              if (!verdictDragMovedRef.current && Math.abs(me.clientX - verdictDragOriginXRef.current) > 5) {
-                verdictDragMovedRef.current = true;
-              }
-              if (verdictDragMovedRef.current) setVerdictDragRatio(ratioFromClientX(me.clientX));
-            };
-            const onUp = (ue: PointerEvent) => {
-              window.removeEventListener('pointermove', onMove);
-              window.removeEventListener('pointerup', onUp);
-              window.removeEventListener('pointercancel', onUp);
-              if (verdictDragMovedRef.current) {
-                const finalRatio = ratioFromClientX(ue.clientX);
-                const snapped: Verdict = finalRatio < 0.33 ? 'reject' : finalRatio > 0.67 ? 'keep' : 'none';
-                setVerdictDragRatio(null);
-                if (snapped !== item.verdict) onSetVerdict(snapped);
-              } else {
-                setVerdictDragRatio(null);
-              }
-            };
-            window.addEventListener('pointermove', onMove);
-            window.addEventListener('pointerup', onUp);
-            window.addEventListener('pointercancel', onUp);
-          };
-          return (
-            <>
-              <span className="sb-fan-dock-sep" aria-hidden="true" />
-              <div
-                ref={verdictRailRef}
-                className={`sb-fan-verdict-group sb-hose-verdict-slider mode-${previewVerdict} ${verdictDragRatio !== null ? 'is-dragging' : ''}`}
-                role="group"
-                aria-labelledby={verdictLabelId}
-                data-verdict-pos={activeStop.pos}
-                onPointerDown={handleVerdictPointerDown}
-              >
-                <div className="sb-hose-track-ticks" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                </div>
-                <div
-                  className={`sb-hose-verdict-puck mode-${previewVerdict}`}
-                  aria-hidden="true"
-                  style={{ transform: `translateX(${(displayPos * 100).toFixed(2)}%)` }}
-                >
-                  <svg className="sb-hose-glove" viewBox="0 0 22 22" width="15" height="15">
-                    <path
-                      d="M7 13V6.8a1.5 1.5 0 1 1 3 0V10m0-3.8a1.5 1.5 0 1 1 3 0V10m0-2.7a1.5 1.5 0 1 1 3 0v5.2c0 3.2-2.1 5.3-5.2 5.3H9.5c-2.6 0-4.7-1.9-5.3-4.3l-.9-3.1a1.5 1.5 0 0 1 2.7-1.1L7 11"
-                      fill="#fffdf9"
-                      stroke="#251d16"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path d="M9.5 13.8v1.9M12.2 13.8v1.9" stroke="#251d16" strokeWidth="1.5" strokeLinecap="round" />
-                  </svg>
-                  {previewVerdict === 'keep' && (
-                    <svg className="sb-hose-spark" viewBox="0 0 28 12" width="24" height="10">
-                      <path d="M14 1v5M5 4l3 3M23 4l-3 3" stroke="#d99214" strokeWidth="2.1" strokeLinecap="round" />
-                    </svg>
-                  )}
-                </div>
-                {VERDICT_STOPS.map(stop => (
-                  <button
-                    key={stop.value}
-                    type="button"
-                    aria-pressed={item.verdict === stop.value}
-                    aria-label={stop.hint}
-                    title={stop.hint}
-                    className={`sb-verdict-btn ${item.verdict === stop.value ? 'is-active' : ''} v-${stop.value}`}
-                    data-glyph={stop.glyph}
-                    onClick={() => {
-                      if (verdictDragMovedRef.current) {
-                        verdictDragMovedRef.current = false;
-                        return;
-                      }
-                      onSetVerdict(stop.value);
-                    }}
-                  >
-                    {stop.label}
-                  </button>
-                ))}
-              </div>
-            </>
-          );
-        })()}
       </div>
 
       {lightbox && <ImageLightbox {...lightbox} onClose={() => setLightbox(null)} />}

@@ -341,7 +341,7 @@ async function drawer(p: ElementHost, card = 'post') {
 }
 async function cuts(p: ElementHost) {
   await drawer(p);
-  await click(p.one('[data-deck-tab="cuts"]'));
+  await click(p.one('[data-deck-card="cuts"]'));
   expect(front(p)).toBe('cuts');
 }
 async function addTake(p: ElementHost) {
@@ -627,7 +627,7 @@ describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
   it.each(['1', '2', '3', '[', ']'])('does not riffle an inactive EvidenceDrawer with external %s', async k => {
     const { pane } = await openView(vault());
     await drawer(pane);
-    if (k === '1') await click(pane.one('[data-deck-tab="cuts"]'));
+    if (k === '1') await click(pane.one('[data-deck-card="cuts"]'));
     const before = front(pane);
     const event = await key(external, k);
     expect([event.defaultPrevented, front(pane)]).toEqual([false, before]);
@@ -767,7 +767,7 @@ describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
 
 async function removeCard(p: ElementHost, id = 'post') {
   await drawer(p, id);
-  await click(p.one('[data-deck-tab="cuts"]'));
+  await click(p.one('[data-deck-card="cuts"]'));
   await click(p.one('.is-danger'));
   expect(overlay(p)).toBe('none');
 }
@@ -1120,7 +1120,7 @@ describe('StoryboardView • file identity and concurrent saves', () => {
     await advance(500);
     expect(v.saved('alpha').judgmentNotes[0].text).toBe('Committed in A');
     await drawer(b.pane, 'repo');
-    await click(b.pane.one('.v-keep'));
+    await click(b.pane.one('.sb-modal-plunger'));
     expect(v.saved('alpha').judgmentNotes[0].text).toBe('Committed in A');
   });
 
@@ -1564,7 +1564,7 @@ describe('Obsidian • editing cards with vault attachments', () => {
     const tags = pane.one('.sb-paper-line-input');
     await input(tags, 'one, two');
     await key(tags, 'Enter');
-    await click(pane.one('.v-keep'));
+    await click(pane.one('.sb-modal-plunger'));
     const rating = pane.one('[data-star-chorus="pad"]').one('hose-rating');
     await act(async () => {
       rating.value = '4';

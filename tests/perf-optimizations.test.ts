@@ -365,8 +365,8 @@ describe('memoized reader and canvas behavior', () => {
     board.connections = links(['a', 'direct'], ['incoming', 'a'], ['a', 'outgoing'], ['ai', 'a']);
     await open(board);
     expect(highlights()).toEqual(['true', null, 'true', 'true', 'true', 'true', null, null]);
-    expect(one('[data-deck-tab="cuts"]').textContent).toBe('Cuts (7)');
-    expect(one('[data-deck-tab="ai"]').textContent).toContain('(1)');
+    expect(host.querySelector('[data-deck-card="cuts"] .sb-fan-meta')?.textContent).toContain('7');
+    expect(host.querySelectorAll('.sb-ai-note')).toHaveLength(1);
     const source = buildCardPaperGeometry('a', 'source');
     expect(one('.sb-riso-paper-fill').getAttribute('d')).toBe(source.tornPath);
     expect(one('.sb-tear-verdict').style.getPropertyValue('--st-rot')).toBe(source.stickerTiltDeg + 'deg');
@@ -384,14 +384,14 @@ describe('memoized reader and canvas behavior', () => {
     await open(board);
     await click('[data-clip-para="0"]');
     await click('[data-clip-para="2"]');
-    expect(one('[data-deck-tab="cuts"]').textContent).toBe('Cuts (2)');
+    expect(host.querySelector('[data-deck-card="cuts"] .sb-fan-meta')?.textContent).toContain('2');
     expect(one('.sb-cutout-stamp').style.getPropertyValue('--st-rot')).toBe(buildCardPaperGeometry('a', 'cuts').stickerTiltDeg + 'deg');
-    await click('[data-deck-tab="cuts"]');
+    await click('[data-deck-card="cuts"]');
     await click('.sb-cutout-rm');
     expect(highlights()).toEqual(['true', null, 'true', null, null, null, null, null]);
     await click('.sb-cutout-rm');
     expect(highlights()).toEqual(Array(8).fill(null));
-    await click('[data-deck-tab="source"]');
+    await click('[data-deck-card="source"]');
     await click('[data-clip-para="1"]');
     expect(highlights()[1]).toBe('true');
     await open(board, 1);

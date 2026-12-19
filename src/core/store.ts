@@ -115,6 +115,28 @@ export function updateConnectionLabel(board: BoardDocument, connId: string, labe
   return connections === board.connections ? board : { ...board, connections };
 }
 
+export function updateConnectionBend(
+  board: BoardDocument,
+  connId: string,
+  bend?: [number, number],
+): BoardDocument {
+  const normalized: [number, number] | undefined =
+    bend && Number.isFinite(bend[0]) && Number.isFinite(bend[1]) && (Math.abs(bend[0]) > 1 || Math.abs(bend[1]) > 1)
+      ? [Math.round(bend[0] * 10) / 10, Math.round(bend[1] * 10) / 10]
+      : undefined;
+  let changed = false;
+  const connections = board.connections.map(edge => {
+    if (edge.id !== connId) return edge;
+    changed = true;
+    if (!normalized) {
+      const { bend: _dropped, ...rest } = edge;
+      return rest;
+    }
+    return { ...edge, bend: normalized };
+  });
+  return changed ? { ...board, connections } : board;
+}
+
 export function deleteConnection(board: BoardDocument, connId: string): BoardDocument {
   const connections = board.connections.filter(edge => edge.id !== connId);
   return connections.length === board.connections.length ? board : { ...board, connections };
@@ -140,6 +162,31 @@ export function addStroke(board: BoardDocument, input: Omit<RedlineStroke, 'id'>
   const stroke = { ...input, id };
   if (ids.has(id) || !isRedlineStroke(stroke)) return board;
   return { ...board, strokes: [...(board.strokes ?? []), copyStroke(stroke)] };
+}
+
+export function updateStroke(
+  board: BoardDocument,
+  strokeId: string,
+  patch: { points?: Array<[number, number]>; label?: string },
+): BoardDocument {
+  if (!board.strokes?.length) return board;
+  let changed = false;
+  const strokes = board.strokes.map(stroke => {
+    if (stroke.id !== strokeId) return stroke;
+    const next: RedlineStroke = {
+      ...stroke,
+      points: patch.points ? patch.points.map(([x, y]) => [x, y] as [number, number]) : stroke.points,
+    };
+    if (patch.label !== undefined) {
+      const trimmed = patch.label.trim();
+      if (trimmed) next.label = trimmed;
+      else delete next.label;
+    }
+    if (!isRedlineStroke(next)) return stroke;
+    changed = true;
+    return next;
+  });
+  return changed ? { ...board, strokes } : board;
 }
 
 export function deleteStroke(board: BoardDocument, strokeId: string): BoardDocument {

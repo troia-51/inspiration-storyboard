@@ -152,7 +152,7 @@ describe('Round 15 · removal and undo', () => {
     await render(createElement(App));
     await click(one(source));
     expect(all('[data-deck-card="source"] header [data-source-remove]')).toHaveLength(0);
-    await click(one('[data-deck-tab="cuts"]'));
+    await click(one('[data-deck-card="cuts"]'));
     await click(one(page3));
     expect(writes).toHaveLength(1);
     await undo();
@@ -170,7 +170,7 @@ describe('Round 15 · removal and undo', () => {
     await triggerPeelKey(one(quick));
     const first = saved();
     await click(one('[data-node-id="b"]'));
-    await click(one('[data-deck-tab="cuts"]'));
+    await click(one('[data-deck-card="cuts"]'));
     await click(one(page3));
     expect(saved().connections).toHaveLength(0);
     await undo();
@@ -203,7 +203,7 @@ describe('Round 15 · removal and undo', () => {
         await click(one(source));
         expect(one('[data-evidence-drawer] .sb-tear-title').textContent).toBe('The original');
         expect(all('[data-deck-card="source"] header [data-source-remove]')).toHaveLength(0);
-        await click(one('[data-deck-tab="cuts"]'));
+        await click(one('[data-deck-card="cuts"]'));
         expect(one(selector).closest('[data-pos="0"]')).toBeTruthy();
         expect(obsidianTooltipFor(one(selector))).toBe('Return card to Inbox (⌘Z to undo)');
       }
@@ -321,7 +321,7 @@ describe('Round 15 · pointer, keyboard and tool boundaries', () => {
     const [a, b] = all('.sb-app-shell');
     await triggerPeelKey(one(quick, a));
     if (selector !== quick) await click(one(source, b));
-    if (selector === page3) await click(one('[data-deck-tab="cuts"]', b));
+    if (selector === page3) await click(one('[data-deck-card="cuts"]', b));
     const button = one(selector, b);
     button.focus();
     if (selector === quick) await triggerPeelKey(button);
@@ -435,43 +435,33 @@ describe('Round 15 · Obsidian hover targets', () => {
       'Open image 1 for The original', 'Open image 2 for The original',
     ]);
     auditControls();
-    await click(one('[data-deck-tab="cuts"]'));
+    await click(one('[data-deck-card="cuts"]'));
     await click(one(page3));
     await undo();
     expect(v.saved().items).toEqual(initial.items);
   });
 
-  it('leaves deck wrappers silent and labels every tab, verdict, category, link and nested icon', async () => {
+  it('leaves deck wrappers silent and labels plunger, zoom, link and nested icons without clutter', async () => {
     const v = vault();
     await render(createElement(App, { adapter: v.adapter }));
     await click(one(source));
-    expectSilentGroups(['.sb-drawer', '.sb-fan-dock', '.sb-fan-deck-tabs', '.sb-cat-picker', '.sb-fan-verdict-group']);
-    expect(hover(one('.sb-fan-hose-slot'))).toBeNull();
+    expectSilentGroups(['.sb-drawer', '.sb-fan-dock']);
+    expect(all('.sb-fan-deck-tabs')).toHaveLength(0);
+    expect(all('.sb-cat-picker')).toHaveLength(0);
+    expect(all('.sb-fan-verdict-group')).toHaveLength(0);
+    expect(all('hose-button')).toHaveLength(0);
+    expect(hover(one('.sb-modal-plunger'))).toBe('Tap to highlight, hold to cross out');
     expect(hover(one('.sb-fan-close-pin path'))).toBe('Close detail deck');
     expect(all('[data-deck-card="source"] header [data-source-remove]')).toHaveLength(0);
     expect(hover(one('.sb-tear-orig-link'))).toBe('Open original post in browser');
     expect(hover(one('.sb-tear-plate img'))).toBe('Open image 1 for The original');
     expect(hover(one('.sb-tear-title'))).toBeNull();
-    expect(all('[data-deck-tab]').map(hover)).toEqual([
-      'Source: view original post (1)', 'AI Read: collaborator notes (2)', 'Cuts: clipped quotes and notes (3)',
-    ]);
-    expect(all('.sb-verdict-btn').map(hover)).toEqual([
-      'Reject: cross out this card',
-      'Board: standard card on board',
-      'Highlight: circle this card as a key takeaway',
-    ]);
-    for (const category of ['PRINCIPLE', 'ANTI-PATTERN', 'TEST-NEXT']) {
-      const picker = one('.cat-' + category);
-      expect(hover(picker)).toBe('Stamp next clip as ' + category);
-      await click(picker);
-      expect(hover(one('hose-button'))).toBe('Quick-clip lead paragraph as ' + category);
-      expect(all('[data-clip-para]').map(hover)).toEqual(Array(2).fill('Clip verbatim as ' + category));
-      auditControls();
-    }
-    await click(one('[data-deck-tab="ai"]'));
+    expect(all('[data-clip-para]').map(hover)).toEqual(Array(2).fill('Clip verbatim quote'));
+    auditControls();
+    await click(one('[data-deck-card="ai"]'));
     expect(hover(one('.card-ai .sb-ai-prose p'))).toBeNull();
     expect(all('.card-ai .sb-ai-del')).toHaveLength(0);
-    await click(one('[data-deck-tab="cuts"]'));
+    await click(one('[data-deck-card="cuts"]'));
     expect(hover(one('.sb-cutout-rm'))).toBe('Remove clipped note from board');
     expect(hover(one('.sb-cutout-input'))).toBe('Edit margin note');
     expect(hover(one('.sb-paper-action:not(.is-danger)'))).toBe('+ Margin Note');
@@ -489,12 +479,9 @@ describe('Round 15 · Obsidian hover targets', () => {
     expect(hover(stars[1])).toBe('Star rating for The original');
     await click(stars[1]);
     expect(v.saved().items[1].rating).toBe(2);
-    await click(one('.cat-TEST-NEXT'));
-    const dome = one('button', one('hose-button').shadowRoot!);
-    expect(hover(dome)).toBe('Quick-clip lead paragraph as TEST-NEXT');
-    // React receives the retargeted click on the host in Electron.
-    await click(one('hose-button'));
-    expect(v.saved().judgmentNotes.at(-1)?.text).toBe('[TEST-NEXT] “Lead paragraph”');
+    await click(one('[data-clip-para="0"]'));
+    expect(v.saved().judgmentNotes.at(-1)?.text).toBe('[PRINCIPLE] “Lead paragraph”');
+    await click(one('[data-deck-card="cuts"]'));
     expect(one('[data-pos="0"]').dataset.deckCard).toBe('cuts');
     expect(hover(one('hose-rating'))).toBe('Conviction rating for The original');
     expect(rating.isConnected).toBe(false);
@@ -602,7 +589,7 @@ describe('Round 15 · read-only and inactive surfaces', () => {
     await click(one('[aria-label="Select card"]'));
     await click(one(source));
     for (const page of ['source', 'ai', 'cuts']) {
-      await click(one('[data-deck-tab="' + page + '"]'));
+      await click(one('[data-deck-card="' + page + '"]'));
       expect(one('[data-pos="0"]').dataset.deckCard).toBe(page);
       expectReadOnly();
       if (page !== 'ai') {
@@ -613,7 +600,9 @@ describe('Round 15 · read-only and inactive surfaces', () => {
         await act(async () => { rating.dispatchEvent(new Event('change', { bubbles: true })); });
       }
     }
-    await click(one('hose-button'));
+    await click(one('[data-deck-card="source"]'));
+    await click(one('[data-clip-para="0"]'));
+    await click(one('[data-deck-card="cuts"]'));
     expect(one('.sb-cutout-rm').getAttribute('aria-label')).toBe('Remove clipped note');
     expectReadOnly();
     await click(one('.sb-cutout-rm'));
@@ -643,7 +632,7 @@ describe('Round 15 · read-only and inactive surfaces', () => {
     expect(oldRating.isConnected).toBe(false);
     oldRating.dispatchEvent(new Event('change'));
     expect(rate).not.toHaveBeenCalled();
-    await click(one('[data-deck-tab="cuts"]'));
+    await click(one('[data-deck-card="cuts"]'));
     expectReadOnly();
     expect(remove).not.toHaveBeenCalled();
   });

@@ -783,11 +783,27 @@ html, body, #root {
   z-index: 20;
 }
 
+.sb-edge-hit,
+.sb-stroke-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 18;
+  stroke-linecap: round;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
 .sb-edge-path {
   fill: none;
   stroke: var(--navy);
   stroke-width: 1.55;
   stroke-linecap: round;
+  transition: stroke 120ms ease, stroke-width 120ms ease;
+}
+
+.sb-edge-path.is-selected {
+  stroke: #1d4ed8;
+  stroke-width: 2.1;
 }
 
 .sb-edge-path.is-dashed {
@@ -803,9 +819,38 @@ html, body, #root {
   pointer-events: none;
 }
 
+.sb-edge-arrowhead.is-selected {
+  stroke: #1d4ed8;
+}
+
+.sb-arrow-bend-handle {
+  fill: #fffdf9;
+  stroke: #26246e;
+  stroke-width: 2;
+  pointer-events: all;
+  cursor: grab;
+  transition: r 120ms ease, fill 120ms ease;
+}
+
+.sb-arrow-bend-handle:hover {
+  fill: #ffdf85;
+}
+
+.sb-arrow-bend-handle.is-dragging {
+  fill: #f0b02c;
+  cursor: grabbing;
+}
+
+.sb-arrow-end-dot {
+  fill: #fffdf9;
+  stroke: #26246e;
+  stroke-width: 1.6;
+  pointer-events: none;
+}
+
 .sb-edge-fo {
   overflow: visible;
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 .sb-edge-label-wrap {
@@ -814,6 +859,12 @@ html, body, #root {
   display: flex;
   align-items: center;
   justify-content: center;
+  pointer-events: none;
+}
+
+.sb-edge-pill,
+.sb-edge-input {
+  pointer-events: auto;
 }
 
 /* Whisper-clean arrow labels (no chunky pill cluttering Thariq curves) */
@@ -840,6 +891,11 @@ html, body, #root {
   transition: opacity 0.14s ease;
 }
 
+.sb-edge-group.is-selected .sb-edge-ghost-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .sb-edge-group:hover .sb-edge-ghost-actions,
 .sb-edge-ghost-actions:hover,
 .sb-edge-ghost-actions:focus-within {
@@ -850,19 +906,20 @@ html, body, #root {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 6px;
-  background: rgba(239, 236, 230, 0.9);
-  color: #46447a;
+  background: var(--bg-canvas, #efece6);
+  color: #312f6e;
   font-family: var(--font-note);
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 500;
+  line-height: 1.25;
   white-space: nowrap;
   cursor: pointer;
 }
 
 .sb-edge-pill:hover {
-  background: #ffffff;
+  background: rgba(255, 253, 249, 0.96);
   color: var(--navy);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
@@ -894,17 +951,18 @@ html, body, #root {
 }
 
 .sb-edge-input {
-  width: 120px;
-  padding: 2px 7px;
+  width: 150px;
+  padding: 3px 9px;
   border-radius: 6px;
-  border: 1.5px solid var(--navy);
-  background: #ffffff;
+  border: 1.5px dashed rgba(38, 36, 110, 0.55);
+  background: var(--bg-canvas, #efece6);
   color: var(--navy);
   font-family: var(--font-note);
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 500;
   text-align: center;
   outline: none;
+  box-shadow: 0 2px 8px rgba(37, 29, 22, 0.08);
 }
 
 .sb-node-pos {
@@ -1056,10 +1114,16 @@ html, body, #root {
 
 .sb-source-card:hover .sb-card-plunger,
 .sb-source-card:focus-within .sb-card-plunger,
-.sb-card-plunger.is-holding {
+.sb-card-plunger.is-holding,
+.sb-card-plunger.is-always-visible {
   opacity: 1;
   pointer-events: auto;
   transform: translateX(-50%) translateY(0);
+}
+
+.sb-modal-plunger {
+  top: -13px;
+  z-index: 42;
 }
 
 .sb-card-plunger.is-lit {
@@ -2849,6 +2913,21 @@ html, body, #root {
   z-index: 40;
 }
 
+.sb-fan-dock.is-minimal {
+  padding: 4px 8px;
+  gap: 0;
+  border-width: 1.4px;
+  border-radius: 999px;
+  box-shadow:
+    2px 3px 0 rgba(37, 29, 22, 0.12),
+    0 8px 18px -8px rgba(37, 29, 22, 0.14);
+}
+
+.sb-fan-dock.is-minimal .sb-zoom-dock-group {
+  background: transparent;
+  padding: 0;
+}
+
 .sb-zoom-dock-group {
   display: inline-flex;
   align-items: center;
@@ -4294,6 +4373,48 @@ html, body, #root {
 .sb-pocket-rm:hover {
   background: rgba(185, 28, 28, 0.10);
   color: #b91c1c;
+}
+
+.sb-pocket-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sb-pocket-confirm-yes,
+.sb-pocket-confirm-no {
+  appearance: none;
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.1;
+  cursor: pointer;
+  transition: transform 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.sb-pocket-confirm-yes {
+  border: 1.5px solid #251d16;
+  background: #d62839;
+  color: #ffffff;
+  box-shadow: 1.5px 1.5px 0 #251d16;
+}
+
+.sb-pocket-confirm-yes:hover {
+  background: #b91c1c;
+  transform: translateY(-0.5px);
+}
+
+.sb-pocket-confirm-no {
+  border: 1.4px solid rgba(37, 29, 22, 0.24);
+  background: #fffdf9;
+  color: rgba(37, 29, 22, 0.78);
+}
+
+.sb-pocket-confirm-no:hover {
+  border-color: #251d16;
+  color: #251d16;
 }
 
 .sb-pocket-foot {
