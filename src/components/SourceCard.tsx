@@ -86,10 +86,26 @@ export const SourceCard: React.FC<SourceCardProps> = ({
   const content = React.useMemo(
     () => (
       <>
+        {item.verdict === 'keep' && (
+          <>
+            <svg className="sb-highlight-ring" viewBox="0 0 360 270" preserveAspectRatio="none" aria-hidden="true">
+              <path
+                className="sb-highlight-ring-main"
+                d="M22,16 C115,4 252,7 338,15 C354,20 356,132 348,250 C340,263 202,266 22,256 C6,250 4,132 13,22 C15,12 46,10 98,12"
+              />
+              <path
+                className="sb-highlight-ring-echo"
+                d="M32,11 C146,8 264,11 335,20 C350,29 351,142 343,252 C324,262 168,264 19,252 C9,239 10,114 16,20"
+              />
+            </svg>
+            <span className="sb-highlight-sticker" aria-hidden="true">✦ KEY</span>
+          </>
+        )}
         {item.verdict === 'reject' && (
           <svg className="sb-reject-cross" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-            <line x1="4" y1="4" x2="96" y2="96" />
-            <line x1="96" y1="4" x2="4" y2="96" />
+            <path className="sb-reject-stroke-halo" d="M6,7 Q48,51 94,93 M93,6 Q52,49 7,94" />
+            <path className="sb-reject-stroke-main" d="M6,7 Q48,51 94,93 M93,6 Q52,49 7,94" />
+            <path className="sb-reject-stroke-echo" d="M8,5 Q51,48 95,91 M95,9 Q50,52 5,92" />
           </svg>
         )}
 

@@ -431,7 +431,9 @@ describe('Round 15 · Obsidian hover targets', () => {
       'Source: view original post (1)', 'AI Read: collaborator notes (2)', 'Cuts: clipped quotes and notes (3)',
     ]);
     expect(all('.sb-verdict-btn').map(hover)).toEqual([
-      'Unmarked: clear Keep or Reject', 'Keep: mark card worth keeping', 'Reject: cross out this card',
+      'Reject: cross out this card',
+      'Board: standard card on board',
+      'Highlight: circle this card as a key takeaway',
     ]);
     for (const category of ['PRINCIPLE', 'ANTI-PATTERN', 'TEST-NEXT']) {
       const picker = one('.cat-' + category);

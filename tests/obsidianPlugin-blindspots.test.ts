@@ -1120,9 +1120,7 @@ describe('StoryboardView • file identity and concurrent saves', () => {
     await advance(500);
     expect(v.saved('alpha').judgmentNotes[0].text).toBe('Committed in A');
     await drawer(b.pane, 'repo');
-    const keepBtn = b.pane.querySelectorAll('button').find(btn => btn.text.trim() === 'Keep');
-    expect(keepBtn).toBeDefined();
-    await click(keepBtn!);
+    await click(b.pane.one('.v-keep'));
     expect(v.saved('alpha').judgmentNotes[0].text).toBe('Committed in A');
   });
 

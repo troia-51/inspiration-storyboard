@@ -188,6 +188,18 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
   );
 }
 
+const VERDICT_STOPS: ReadonlyArray<{
+  value: Verdict;
+  pos: 0 | 1 | 2;
+  label: string;
+  glyph: string;
+  hint: string;
+}> = [
+  { value: 'reject', pos: 0, label: 'Reject', glyph: '✕', hint: 'Reject: cross out this card' },
+  { value: 'none', pos: 1, label: 'Board', glyph: '○', hint: 'Board: standard card on board' },
+  { value: 'keep', pos: 2, label: 'Highlight', glyph: '✦', hint: 'Highlight: circle this card as a key takeaway' },
+];
+
 interface EvidenceDrawerProps {
   item: CanvasItem | null;
   board: BoardDocument | null;
@@ -233,6 +245,10 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   const catLabelId = useId();
   const verdictLabelId = useId();
   const [activeEditNoteId, setActiveEditNoteId] = useState<string | null>(null);
+  const verdictRailRef = useRef<HTMLDivElement | null>(null);
+  const [verdictDragRatio, setVerdictDragRatio] = useState<number | null>(null);
+  const verdictDragMovedRef = useRef(false);
+  const verdictDragOriginXRef = useRef(0);
   const resolveAsset = useAssetResolver();
   const noteInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
   const prevNoteIdsRef = useRef<Set<string>>(new Set());
@@ -597,7 +613,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                   className="sb-tear-verdict sb-diecut-tag is-keep"
                   style={{ ['--st-rot' as string]: `${sourceGeom.stickerTiltDeg}deg` }}
                 >
-                  Keep
+                  ✦ Highlight
                 </span>
               )}
               {item.verdict === 'reject' && (
@@ -605,7 +621,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                   className="sb-tear-verdict sb-diecut-tag is-reject"
                   style={{ ['--st-rot' as string]: `${-sourceGeom.stickerTiltDeg}deg` }}
                 >
-                  Rejected
+                  ✕ Reject
                 </span>
               )}
               {item.url && (
@@ -1112,34 +1128,114 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
           </>
         )}
 
-        {editable && onSetVerdict && (
-          <>
-            <span className="sb-fan-dock-sep" aria-hidden="true" />
-            <div className="sb-fan-verdict-group" role="group" aria-labelledby={verdictLabelId}>
-              {(['none', 'keep', 'reject'] as const).map(v => {
-                const verdictHint =
-                  v === 'none'
-                    ? 'Unmarked: clear Keep or Reject'
-                    : v === 'keep'
-                      ? 'Keep: mark card worth keeping'
-                      : 'Reject: cross out this card';
-                return (
+        {editable && onSetVerdict && (() => {
+          const activeStop = VERDICT_STOPS.find(s => s.value === item.verdict) ?? VERDICT_STOPS[1];
+          const displayPos = verdictDragRatio !== null ? verdictDragRatio * 2 : activeStop.pos;
+          const previewVerdict: Verdict =
+            verdictDragRatio === null
+              ? item.verdict
+              : verdictDragRatio < 0.33
+                ? 'reject'
+                : verdictDragRatio > 0.67
+                  ? 'keep'
+                  : 'none';
+          const ratioFromClientX = (clientX: number): number => {
+            const rail = verdictRailRef.current;
+            if (!rail) return activeStop.pos / 2;
+            const rect = rail.getBoundingClientRect();
+            if (rect.width <= 0) return activeStop.pos / 2;
+            return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+          };
+          const handleVerdictPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+            if (e.button !== 0 || e.isPrimary === false) return;
+            verdictDragOriginXRef.current = e.clientX;
+            verdictDragMovedRef.current = false;
+            if (!verdictRailRef.current) return;
+            const onMove = (me: PointerEvent) => {
+              if (!verdictDragMovedRef.current && Math.abs(me.clientX - verdictDragOriginXRef.current) > 5) {
+                verdictDragMovedRef.current = true;
+              }
+              if (verdictDragMovedRef.current) setVerdictDragRatio(ratioFromClientX(me.clientX));
+            };
+            const onUp = (ue: PointerEvent) => {
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+              window.removeEventListener('pointercancel', onUp);
+              if (verdictDragMovedRef.current) {
+                const finalRatio = ratioFromClientX(ue.clientX);
+                const snapped: Verdict = finalRatio < 0.33 ? 'reject' : finalRatio > 0.67 ? 'keep' : 'none';
+                setVerdictDragRatio(null);
+                if (snapped !== item.verdict) onSetVerdict(snapped);
+              } else {
+                setVerdictDragRatio(null);
+              }
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+            window.addEventListener('pointercancel', onUp);
+          };
+          return (
+            <>
+              <span className="sb-fan-dock-sep" aria-hidden="true" />
+              <div
+                ref={verdictRailRef}
+                className={`sb-fan-verdict-group sb-hose-verdict-slider mode-${previewVerdict} ${verdictDragRatio !== null ? 'is-dragging' : ''}`}
+                role="group"
+                aria-labelledby={verdictLabelId}
+                data-verdict-pos={activeStop.pos}
+                onPointerDown={handleVerdictPointerDown}
+              >
+                <div className="sb-hose-track-ticks" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+                <div
+                  className={`sb-hose-verdict-puck mode-${previewVerdict}`}
+                  aria-hidden="true"
+                  style={{ transform: `translateX(${(displayPos * 100).toFixed(2)}%)` }}
+                >
+                  <svg className="sb-hose-glove" viewBox="0 0 22 22" width="15" height="15">
+                    <path
+                      d="M7 13V6.8a1.5 1.5 0 1 1 3 0V10m0-3.8a1.5 1.5 0 1 1 3 0V10m0-2.7a1.5 1.5 0 1 1 3 0v5.2c0 3.2-2.1 5.3-5.2 5.3H9.5c-2.6 0-4.7-1.9-5.3-4.3l-.9-3.1a1.5 1.5 0 0 1 2.7-1.1L7 11"
+                      fill="#fffdf9"
+                      stroke="#251d16"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path d="M9.5 13.8v1.9M12.2 13.8v1.9" stroke="#251d16" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                  {previewVerdict === 'keep' && (
+                    <svg className="sb-hose-spark" viewBox="0 0 28 12" width="24" height="10">
+                      <path d="M14 1v5M5 4l3 3M23 4l-3 3" stroke="#d99214" strokeWidth="2.1" strokeLinecap="round" />
+                    </svg>
+                  )}
+                </div>
+                {VERDICT_STOPS.map(stop => (
                   <button
-                    key={v}
+                    key={stop.value}
                     type="button"
-                    aria-pressed={item.verdict === v}
-                    aria-label={verdictHint}
-                    title={verdictHint}
-                    className={`sb-verdict-btn ${item.verdict === v ? 'is-active' : ''} v-${v}`}
-                    onClick={() => onSetVerdict(v)}
+                    aria-pressed={item.verdict === stop.value}
+                    aria-label={stop.hint}
+                    title={stop.hint}
+                    className={`sb-verdict-btn ${item.verdict === stop.value ? 'is-active' : ''} v-${stop.value}`}
+                    data-glyph={stop.glyph}
+                    onClick={() => {
+                      if (verdictDragMovedRef.current) {
+                        verdictDragMovedRef.current = false;
+                        return;
+                      }
+                      onSetVerdict(stop.value);
+                    }}
                   >
-                    {v === 'none' ? 'Unmarked' : v === 'keep' ? 'Keep' : 'Reject'}
+                    {stop.label}
                   </button>
-                );
-              })}
-            </div>
-          </>
-        )}
+                ))}
+              </div>
+            </>
+          );
+        })()}
       </div>
 
       {lightbox && <ImageLightbox {...lightbox} onClose={() => setLightbox(null)} />}

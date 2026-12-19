@@ -2499,7 +2499,7 @@ export const App: React.FC<AppProps> = ({
           const boardId = selectedContext.board.id;
           const itemId = selectedContext.item.id;
           mutateBoardById(boardId, b => setItemVerdict(b, itemId, verdict), true, 'Changed stamp');
-          popToast(verdict === 'keep' ? 'Stamped KEEP!' : verdict === 'reject' ? 'Crossed out!' : 'Stamp cleared');
+          popToast(verdict === 'keep' ? 'Highlighted!' : verdict === 'reject' ? 'Crossed out!' : 'Back to board');
         }}
         onSetRating={(rating: StarRating) => {
           if (!selectedContext.item || !selectedContext.board) return;
