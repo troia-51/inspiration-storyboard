@@ -133,6 +133,19 @@ function slugifyBoard(input: string): string {
   return ascii || `board-${Date.now().toString(36)}`;
 }
 
+export function uniqueBoardSlug(input: string, existingIdsOrSlugs: Iterable<string>): string {
+  const taken = new Set(existingIdsOrSlugs);
+  const base = slugifyBoard(input);
+  if (!taken.has(base)) return base;
+  for (let n = 2; n < 10_000; n++) {
+    const suffix = `-${n}`;
+    const trimmedBase = base.slice(0, Math.max(1, 48 - suffix.length)).replace(/-+$/, '') || 'board';
+    const candidate = `${trimmedBase}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `board-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
 function boardHasNode(board: BoardDocument | null, nodeId: string): boolean {
   if (!board) return false;
   return (
@@ -1700,8 +1713,13 @@ export const App: React.FC<AppProps> = ({
     setBusy(true);
     setStatusMsg(null);
     try {
+      const existing = new Set<string>();
+      for (const b of workspaceRef.current?.boards ?? []) {
+        existing.add(b.slug);
+        existing.add(b.id);
+      }
       const createPayload = {
-        slug: slugifyBoard(title),
+        slug: uniqueBoardSlug(title, existing),
         title,
         published: false,
       };
