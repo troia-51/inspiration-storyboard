@@ -1,0 +1,2160 @@
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type {
+  BoardDocument,
+  CanvasItem,
+  CanvasNode,
+  Connection,
+  RedlineStroke,
+  SiteConfig,
+  SketchKind,
+  Verdict,
+} from '../core/types';
+import {
+  computeRoutedEdges,
+  updateRoutedEdgesForMovedNodes,
+  type EdgeNodeBox,
+  type RoutedEdge,
+} from '../core/edgeRouting';
+import { findDropParentTarget } from '../core/reparenting';
+import {
+  CURATED_SKETCH_INKS,
+  buildEraserTrailPath,
+  buildSketchPath,
+  constrainShapeEndpoint,
+  deriveStrokeSeed,
+  strokeIntersectsEraserSegment,
+  type EraserTrailSample,
+} from '../core/sketchGeometry';
+import type { NoteTarget, ToolMode } from '../core/workspaceOverlay';
+import { SourceCard } from './SourceCard';
+import { AINoteView, JudgmentNoteView } from './NoteCard';
+import { isEventOwnedByShell } from './workspaceEvents';
+
+interface Viewport {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+export interface CanvasActions {
+  clientToWorld: (clientX: number, clientY: number) => { x: number; y: number } | null;
+  getScale: () => number;
+  fitBoard: () => void;
+  zoomBy: (delta: number) => void;
+  focusFrame: (direction: 1 | -1) => void;
+  focusNode: (nodeId: string) => void;
+  cancelEraserDrag: () => boolean;
+  abortActiveGestures: () => void;
+}
+
+interface StoryboardCanvasProps {
+  site?: SiteConfig;
+  embedded?: boolean;
+  board: BoardDocument;
+  editable: boolean;
+  selectedItemId: string | null;
+  inboxCount: number;
+  inboxOpen?: boolean;
+  tool?: ToolMode;
+  connectFromId?: string | null;
+  overlayOpen?: boolean;
+  onSetTool?: (tool: ToolMode) => void;
+  onToggleTool?: (tool: Exclude<ToolMode, 'select'>) => void;
+  onSetConnectFrom?: (nodeId: string | null) => void;
+  onCompleteConnection?: () => void;
+  onSelectItem: (item: CanvasItem | null) => void;
+  onOpenNote?: (noteKind: NoteTarget['noteKind'], noteId: string) => void;
+  onMoveNode: (nodeId: string, x: number, y: number, commit: boolean, boardId?: string) => void;
+  onReparentNode?: (
+    parentId: string,
+    childId: string,
+    boxes: Readonly<Record<string, EdgeNodeBox>>,
+    boardId?: string,
+  ) => boolean | void;
+  onAddConnection: (fromId: string, toId: string, label?: string) => void;
+  onUpdateConnectionLabel: (connId: string, label: string) => void;
+  onDeleteConnection: (connId: string) => void;
+  onAddJudgmentNote: (x: number, y: number) => void;
+  onUpdateJudgmentNote: (noteId: string, text: string) => void;
+  onDeleteNode: (nodeId: string) => void;
+  onAddStroke?: (
+    points: Array<[number, number]>,
+    options?: { kind?: SketchKind; color?: string; width?: number; seed?: number },
+  ) => void;
+  onDeleteStrokes?: (strokeIds: string[]) => void;
+  onUndoStroke?: () => void;
+  undoLabel?: string;
+  canUndoStroke?: boolean;
+  onCycleVerdict?: (itemId: string, next: Verdict) => void;
+  onToggleInbox: () => void;
+  viewportCenterRef: React.MutableRefObject<{ x: number; y: number }>;
+  canvasActionsRef?: React.MutableRefObject<CanvasActions | null>;
+}
+
+const MIN_SCALE = 0.35;
+const MIN_FIT_SCALE = 0.05;
+const MAX_SCALE = 1.8;
+const MAX_STROKE_POINTS = 1990;
+const BOARD_PAD_TOP = 80;
+const BOARD_PAD_BOTTOM = 96;
+
+function boardContentHeight(height: number) {
+  return Math.max(80, height - BOARD_PAD_TOP - BOARD_PAD_BOTTOM);
+}
+
+type ShapeTool = Exclude<SketchKind, 'freehand'>;
+
+function isShapeTool(tool: ToolMode): tool is ShapeTool {
+  return tool === 'ellipse' || tool === 'rect' || tool === 'arrow';
+}
+
+function isCanvasSketchTool(tool: ToolMode): boolean {
+  return tool === 'pen' || isShapeTool(tool) || tool === 'erase';
+}
+
+function sameStrokeContent(a: RedlineStroke, b: RedlineStroke): boolean {
+  if (
+    a.id !== b.id ||
+    (a.kind ?? 'freehand') !== (b.kind ?? 'freehand') ||
+    a.seed !== b.seed ||
+    a.color !== b.color ||
+    a.width !== b.width ||
+    a.points.length !== b.points.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.points.length; i++) {
+    if (a.points[i][0] !== b.points[i][0] || a.points[i][1] !== b.points[i][1]) return false;
+  }
+  return true;
+}
+
+function getMeasuredHeight(map: Record<string, number>, id: string, fallback: number): number {
+  return Object.prototype.hasOwnProperty.call(map, id) ? map[id] : fallback;
+}
+
+function downsampleStrokePoints(points: Array<[number, number]>): Array<[number, number]> {
+  if (points.length <= MAX_STROKE_POINTS) return points;
+  const out: Array<[number, number]> = [points[0]];
+  const innerCount = MAX_STROKE_POINTS - 2;
+  const step = (points.length - 2) / innerCount;
+  for (let i = 1; i <= innerCount; i++) {
+    out.push(points[Math.min(points.length - 2, Math.round(i * step))]);
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
+
+function isInteractiveSpaceTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  const tag = (el.tagName || '').toUpperCase();
+  if (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    tag === 'BUTTON' ||
+    tag === 'A' ||
+    tag === 'SUMMARY' ||
+    tag.startsWith('HOSE-') ||
+    Boolean(el.isContentEditable)
+  ) {
+    return true;
+  }
+  if (typeof el.getAttribute === 'function') {
+    const role = el.getAttribute('role');
+    if (role === 'button' || role === 'switch' || role === 'tab' || role === 'link') return true;
+  }
+  if (typeof el.closest === 'function') {
+    return Boolean(el.closest('button, a, input, textarea, select, [role="button"], .sb-toolbar'));
+  }
+  return false;
+}
+
+export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
+  board,
+  embedded = false,
+  editable,
+  selectedItemId,
+  inboxCount,
+  inboxOpen = false,
+  tool: controlledTool,
+  connectFromId: controlledConnectFrom,
+  overlayOpen = false,
+  onSetTool,
+  onToggleTool,
+  onSetConnectFrom,
+  onCompleteConnection,
+  onSelectItem,
+  onOpenNote,
+  onMoveNode,
+  onReparentNode,
+  onAddConnection,
+  onUpdateConnectionLabel,
+  onDeleteConnection,
+  onAddJudgmentNote,
+  onUpdateJudgmentNote,
+  onDeleteNode,
+  onAddStroke,
+  onDeleteStrokes,
+  onUndoStroke,
+  undoLabel = 'Undo sketch',
+  canUndoStroke = false,
+  onCycleVerdict,
+  onToggleInbox,
+  viewportCenterRef,
+  canvasActionsRef,
+}) => {
+  const edgesLabelId = useId();
+  const strokesLabelId = useId();
+  const toolbarLabelId = useId();
+  const inkGroupLabelId = useId();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<HTMLDivElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const zoomTextRef = useRef<HTMLButtonElement | null>(null);
+  const [internalTool, setInternalTool] = useState<ToolMode>('select');
+  const [internalConnectFrom, setInternalConnectFrom] = useState<string | null>(null);
+  const [spacePanning, setSpacePanning] = useState(false);
+  const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
+  const [edgeDraft, setEdgeDraft] = useState('');
+  const cancelEdgeEditRef = useRef(false);
+  const [viewport, setViewport] = useState<Viewport>({ x: 40, y: 40, scale: 0.78 });
+  const cameraRef = useRef<Viewport>({ x: 40, y: 40, scale: 0.78 });
+  const cameraRafRef = useRef<number | null>(null);
+  const focusRafRef = useRef<number | null>(null);
+  const cameraSyncTimerRef = useRef<number | null>(null);
+  const boardFitTimerRef = useRef<number | null>(null);
+  const userTouchedCameraRef = useRef(false);
+  const [measuredHeights, setMeasuredHeights] = useState<Record<string, number>>(() => Object.create(null));
+  const [stageSize, setStageSize] = useState({ width: 1280, height: 800 });
+  const stageSizeRef = useRef(stageSize);
+  stageSizeRef.current = stageSize;
+  const activeBoardIdRef = useRef(board.id);
+  activeBoardIdRef.current = board.id;
+  const onMoveNodeRef = useRef(onMoveNode);
+  onMoveNodeRef.current = onMoveNode;
+  const [activeInk, setActiveInk] = useState<string>(CURATED_SKETCH_INKS[0].hex);
+  const [liveStroke, setLiveStroke] = useState<{
+    kind: SketchKind;
+    points: Array<[number, number]>;
+    seed: number;
+    color: string;
+  } | null>(null);
+  const [pendingEraseIds, setPendingEraseIds] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingEraseIdsRef = useRef<Set<string>>(new Set());
+  const pendingEraseSnapshotsRef = useRef<Map<string, RedlineStroke>>(new Map());
+  const [eraserTrailPath, setEraserTrailPath] = useState('');
+  const eraserTrailRef = useRef<EraserTrailSample[]>([]);
+  const eraserRafRef = useRef<number | null>(null);
+  const sketchSeedSeqRef = useRef(0);
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const dropTargetIdRef = useRef<string | null>(null);
+  const focusIndexRef = useRef(-1);
+
+  const cancelBoardFitTimer = useCallback(() => {
+    if (boardFitTimerRef.current !== null) {
+      window.clearTimeout(boardFitTimerRef.current);
+      boardFitTimerRef.current = null;
+    }
+  }, []);
+
+  const syncViewportCenter = useCallback(
+    (cam: Viewport) => {
+      const sz = stageSizeRef.current;
+      viewportCenterRef.current = {
+        x: Math.round((sz.width / 2 - cam.x) / cam.scale - 180),
+        y: Math.round((sz.height / 2 - cam.y) / cam.scale - 110),
+      };
+    },
+    [viewportCenterRef],
+  );
+
+  const flushCameraDOM = useCallback(() => {
+    const cam = cameraRef.current;
+    const world = worldRef.current;
+    if (world) {
+      world.style.transform = `translate3d(${cam.x}px, ${cam.y}px, 0) scale(${cam.scale})`;
+    }
+    const grid = gridRef.current;
+    if (grid) {
+      const p = 18 * cam.scale;
+      const gx = (((cam.x % p) + p) % p) - p;
+      const gy = (((cam.y % p) + p) % p) - p;
+      grid.style.transform = `translate3d(${gx}px, ${gy}px, 0) scale(${cam.scale})`;
+    }
+    const zoomBtn = zoomTextRef.current;
+    if (zoomBtn) {
+      zoomBtn.textContent = `${Math.round(cam.scale * 100)}%`;
+    }
+    syncViewportCenter(cam);
+  }, [syncViewportCenter]);
+
+  const cancelFocus = useCallback(() => {
+    if (focusRafRef.current !== null) cancelAnimationFrame(focusRafRef.current);
+    focusRafRef.current = null;
+  }, []);
+
+  const commitCamera = useCallback(
+    (next: Viewport, mode: 'immediate' | 'gesture' | 'focus') => {
+      cancelFocus();
+      cancelBoardFitTimer();
+      if (mode !== 'gesture') {
+        if (cameraRafRef.current !== null) {
+          cancelAnimationFrame(cameraRafRef.current);
+          cameraRafRef.current = null;
+        }
+        if (cameraSyncTimerRef.current !== null) {
+          window.clearTimeout(cameraSyncTimerRef.current);
+          cameraSyncTimerRef.current = null;
+        }
+        if (mode === 'focus' && worldRef.current && window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) {
+          const start = cameraRef.current;
+          const startedAt = performance.now();
+          const animate = (now: number) => {
+            const t = Math.min(1, Math.max(0, (now - startedAt) / 300));
+            const eased = 1 - (1 - t) ** 3;
+            cameraRef.current = {
+              x: start.x + (next.x - start.x) * eased,
+              y: start.y + (next.y - start.y) * eased,
+              scale: start.scale + (next.scale - start.scale) * eased,
+            };
+            flushCameraDOM();
+            if (t < 1) focusRafRef.current = requestAnimationFrame(animate);
+            else {
+              focusRafRef.current = null;
+              setViewport(next);
+            }
+          };
+          focusRafRef.current = requestAnimationFrame(animate);
+          return;
+        }
+      }
+      cameraRef.current = next;
+      syncViewportCenter(next);
+      if (mode !== 'gesture' || !worldRef.current) {
+        flushCameraDOM();
+        setViewport(next);
+        return;
+      }
+
+      // 120fps GPU-composited gesture path: zero React re-renders during wheel/pan
+      if (cameraRafRef.current === null) {
+        cameraRafRef.current = requestAnimationFrame(() => {
+          cameraRafRef.current = null;
+          flushCameraDOM();
+        });
+      }
+      if (cameraSyncTimerRef.current !== null) {
+        window.clearTimeout(cameraSyncTimerRef.current);
+      }
+      cameraSyncTimerRef.current = window.setTimeout(() => {
+        cameraSyncTimerRef.current = null;
+        setViewport(cameraRef.current);
+      }, 120);
+    },
+    [cancelFocus, cancelBoardFitTimer, flushCameraDOM, syncViewportCenter],
+  );
+
+  useEffect(() => {
+    return () => {
+      cancelFocus();
+      cancelBoardFitTimer();
+      if (cameraRafRef.current !== null) {
+        cancelAnimationFrame(cameraRafRef.current);
+        cameraRafRef.current = null;
+      }
+      if (cameraSyncTimerRef.current !== null) {
+        window.clearTimeout(cameraSyncTimerRef.current);
+        cameraSyncTimerRef.current = null;
+      }
+    };
+  }, [cancelBoardFitTimer, cancelFocus]);
+
+  const activeTool = controlledTool ?? internalTool;
+  const effectiveTool: ToolMode = spacePanning ? 'pan' : activeTool;
+  const canQuickEdit = editable && effectiveTool === 'select';
+  const connectFrom = controlledConnectFrom !== undefined ? controlledConnectFrom : internalConnectFrom;
+
+  const setTool = useCallback(
+    (next: ToolMode) => {
+      if (onSetTool) onSetTool(next);
+      else {
+        setInternalTool(next);
+        if (next !== 'connect') setInternalConnectFrom(null);
+      }
+    },
+    [onSetTool],
+  );
+
+  const toggleTool = useCallback(
+    (target: Exclude<ToolMode, 'select'>) => {
+      if (onToggleTool) onToggleTool(target);
+      else {
+        setInternalTool(prev => (prev === target ? 'select' : target));
+        setInternalConnectFrom(null);
+      }
+    },
+    [onToggleTool],
+  );
+
+  const setConnectFrom = useCallback(
+    (nodeId: string | null) => {
+      if (onSetConnectFrom) onSetConnectFrom(nodeId);
+      else setInternalConnectFrom(nodeId);
+    },
+    [onSetConnectFrom],
+  );
+
+  // Space-hold temporary pan (respecting focused buttons, text fields, and external Obsidian panes)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.code !== 'Space' && e.key !== ' ') return;
+      if (overlayOpen || isInteractiveSpaceTarget(e.target)) return;
+      const stage = containerRef.current;
+      const shell = (stage?.closest?.('.sb-app-shell') as HTMLElement | null) ?? stage;
+      if (!isEventOwnedByShell(shell, e)) return;
+      e.preventDefault();
+      if (!e.repeat) setSpacePanning(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space' || e.key === ' ') setSpacePanning(false);
+    };
+    const onBlur = () => setSpacePanning(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [overlayOpen]);
+
+  const allNodes: CanvasNode[] = useMemo(
+    () => [...board.items, ...board.aiNotes, ...board.judgmentNotes],
+    [board.items, board.aiNotes, board.judgmentNotes],
+  );
+
+  // React keys the wrappers within three separate layers. Coordinates and
+  // content can change without replacing any of those DOM elements.
+  const nodeIdKey = useMemo(
+    () => [board.items, board.aiNotes, board.judgmentNotes]
+      .map(layer => layer.map(node => node.id).join(',')).join('|'),
+    [board.items, board.aiNotes, board.judgmentNotes],
+  );
+
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+    // Retain even 1px changes locally. As with a full measurement, the next
+    // change that clears the 2px threshold publishes all the latest heights.
+    let latest: Record<string, number> | undefined;
+    const measure = (entries?: ResizeObserverEntry[]) => {
+      const heights: Record<string, number> = Object.create(null);
+      const read = (el: HTMLElement) => {
+        const id = el.dataset.nodeWrapper;
+        if (id) heights[id] = el.offsetHeight || 220;
+      };
+      const partial = entries !== undefined && latest !== undefined;
+      if (partial) {
+        for (const entry of entries) read(entry.target as HTMLElement);
+      } else {
+        root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(read);
+      }
+      const keys = Object.keys(heights);
+      if (partial && keys.every(id => heights[id] === latest?.[id])) return;
+      const snapshot = partial ? Object.assign(Object.create(null), latest, heights) : heights;
+      latest = snapshot;
+      setMeasuredHeights(prev => {
+        if ((partial || keys.length === Object.keys(prev).length) &&
+          keys.every(id => Math.abs(getMeasuredHeight(prev, id, 0) - heights[id]) < 2)) return prev;
+        return snapshot;
+      });
+    };
+    const raf = requestAnimationFrame(() => measure());
+    const timer = window.setTimeout(measure, 250);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro) root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(el => ro.observe(el));
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+      ro?.disconnect();
+    };
+  }, [board.id, nodeIdKey]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const sync = () => setStageSize({ width: el.clientWidth, height: el.clientHeight });
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Frame the full board cleanly (including ink-only boards with redline strokes)
+  const readLiveHeights = useCallback((): Record<string, number> => {
+    const heights: Record<string, number> = Object.create(null);
+    for (const k in measuredHeights) {
+      if (Object.prototype.hasOwnProperty.call(measuredHeights, k)) {
+        heights[k] = measuredHeights[k];
+      }
+    }
+    const root = containerRef.current;
+    if (root && typeof root.querySelectorAll === 'function') {
+      root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(el => {
+        const id = el.dataset?.nodeWrapper;
+        if (id && el.offsetHeight > 0) {
+          heights[id] = el.offsetHeight;
+        }
+      });
+    }
+    return heights;
+  }, [measuredHeights]);
+
+  const computeBoardViewport = useCallback(
+    (preferEditorialWidth: boolean, heights?: Record<string, number>): Viewport => {
+      const el = containerRef.current;
+      const strokes = board.strokes ?? [];
+      if (!el || (allNodes.length === 0 && strokes.length === 0)) {
+        return { x: 80, y: BOARD_PAD_TOP, scale: 0.85 };
+      }
+      const liveHeights = heights ?? readLiveHeights();
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const n of allNodes) {
+        const h = getMeasuredHeight(liveHeights, n.id, 260);
+        minX = Math.min(minX, n.x);
+        minY = Math.min(minY, n.y);
+        maxX = Math.max(maxX, n.x + n.width);
+        maxY = Math.max(maxY, n.y + h);
+      }
+      for (const st of strokes) {
+        for (const [px, py] of st.points) {
+          minX = Math.min(minX, px - 12);
+          minY = Math.min(minY, py - 12);
+          maxX = Math.max(maxX, px + 12);
+          maxY = Math.max(maxY, py + 12);
+        }
+      }
+      const padX = 72;
+      const availW = Math.max(80, el.clientWidth - padX * 2);
+      const availH = boardContentHeight(el.clientHeight);
+      const bw = Math.max(200, maxX - minX);
+      const bh = Math.max(200, maxY - minY);
+      const fitBoth = Math.min(availW / bw, availH / bh);
+      const minScale = preferEditorialWidth ? MIN_SCALE : MIN_FIT_SCALE;
+      const rawScale = preferEditorialWidth
+        ? Math.min(0.86, Math.max(fitBoth, Math.min(0.78, availW / bw)))
+        : Math.min(0.92, fitBoth);
+      const scale = Math.max(minScale, rawScale);
+      const x = padX + (availW - bw * scale) / 2 - minX * scale;
+      const y = BOARD_PAD_TOP - minY * scale;
+      return { x, y, scale };
+    },
+    [allNodes, board.strokes, readLiveHeights],
+  );
+
+  const computeFitViewport = useCallback((): Viewport => computeBoardViewport(false), [computeBoardViewport]);
+
+  const fitBoard = useCallback(() => {
+    userTouchedCameraRef.current = true;
+    const next = computeFitViewport();
+    focusIndexRef.current = -1;
+    commitCamera(next, 'immediate');
+  }, [commitCamera, computeFitViewport]);
+
+  const fitBoardOpening = useCallback((heights?: Record<string, number>) => {
+    const next = computeBoardViewport(true, heights);
+    focusIndexRef.current = -1;
+    commitCamera(next, 'immediate');
+  }, [commitCamera, computeBoardViewport]);
+  const fitBoardOpeningRef = useRef(fitBoardOpening);
+  fitBoardOpeningRef.current = fitBoardOpening;
+
+  const zoomBy = useCallback(
+    (delta: number) => {
+      userTouchedCameraRef.current = true;
+      focusIndexRef.current = -1;
+      const prev = cameraRef.current;
+      const nextScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Number((prev.scale + delta).toFixed(2))));
+      const cx = stageSizeRef.current.width / 2;
+      const cy = stageSizeRef.current.height / 2;
+      const ratio = nextScale / prev.scale;
+      commitCamera(
+        {
+          scale: nextScale,
+          x: cx - (cx - prev.x) * ratio,
+          y: cy - (cy - prev.y) * ratio,
+        },
+        'immediate',
+      );
+    },
+    [commitCamera],
+  );
+
+  const centerOnNode = useCallback(
+    (target: CanvasNode, locate = false) => {
+      const liveHeights = readLiveHeights();
+      const h = getMeasuredHeight(liveHeights, target.id, 320);
+      const availW = Math.max(280, stageSizeRef.current.width - 120);
+      const availH = boardContentHeight(stageSizeRef.current.height);
+      const scale = Math.max(
+        MIN_FIT_SCALE,
+        Math.min(locate ? MAX_SCALE : 0.92, availW / Math.max(1, target.width), availH / Math.max(1, h)),
+      );
+      commitCamera(
+        {
+          scale,
+          x: stageSizeRef.current.width / 2 - (target.x + target.width / 2) * scale,
+          y: BOARD_PAD_TOP + (availH - h * scale) / 2 - target.y * scale,
+        },
+        locate ? 'focus' : 'immediate',
+      );
+    },
+    [commitCamera, readLiveHeights],
+  );
+
+  const focusNode = useCallback(
+    (nodeId: string) => {
+      const target = allNodes.find(n => n.id === nodeId);
+      if (!target) return;
+      userTouchedCameraRef.current = true;
+      focusIndexRef.current = -1;
+      centerOnNode(target, true);
+    },
+    [allNodes, centerOnNode],
+  );
+
+  // Icon #5 / F key: Fit board first; if already fitted within 5%, step smoothly through cards chapter-by-chapter
+  const focusFrame = useCallback(
+    (direction: 1 | -1 = 1) => {
+      userTouchedCameraRef.current = true;
+      if (board.items.length === 0) {
+        fitBoard();
+        return;
+      }
+      const fitted = computeFitViewport();
+      const cur = cameraRef.current;
+      const closeToFit =
+        Math.abs(cur.scale - fitted.scale) <= 0.05 &&
+        Math.hypot(cur.x - fitted.x, cur.y - fitted.y) <= 48;
+
+      if (!closeToFit && focusIndexRef.current === -1) {
+        fitBoard();
+        return;
+      }
+
+      const len = board.items.length;
+      const nextIdx =
+        focusIndexRef.current === -1
+          ? direction > 0
+            ? 0
+            : len - 1
+          : (focusIndexRef.current + direction + len) % len;
+      focusIndexRef.current = nextIdx;
+      centerOnNode(board.items[nextIdx]);
+    },
+    [board.items, centerOnNode, computeFitViewport, fitBoard],
+  );
+
+  const cancelEraserDragRef = useRef<() => boolean>(() => false);
+  const abortActiveGesturesRef = useRef<() => void>(() => {});
+
+  const clientToWorldExact = useCallback((clientX: number, clientY: number): [number, number] => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    const lx = clientX - (rect?.left ?? 0);
+    const ly = clientY - (rect?.top ?? 0);
+    const vp = cameraRef.current;
+    return [(lx - vp.x) / vp.scale, (ly - vp.y) / vp.scale];
+  }, []);
+
+  useEffect(() => {
+    if (!canvasActionsRef) return;
+    canvasActionsRef.current = {
+      clientToWorld(clientX, clientY) {
+        if (!containerRef.current) return null;
+        const [x, y] = clientToWorldExact(clientX, clientY);
+        return { x, y };
+      },
+      getScale: () => cameraRef.current.scale,
+      fitBoard,
+      zoomBy,
+      focusFrame,
+      focusNode,
+      cancelEraserDrag: () => cancelEraserDragRef.current(),
+      abortActiveGestures: () => abortActiveGesturesRef.current(),
+    };
+    return () => {
+      canvasActionsRef.current = null;
+    };
+  }, [canvasActionsRef, clientToWorldExact, fitBoard, zoomBy, focusFrame, focusNode]);
+
+  // Apply the opening frame before the first paint, including when switching boards.
+  useLayoutEffect(() => {
+    userTouchedCameraRef.current = false;
+    cancelBoardFitTimer();
+    fitBoardOpeningRef.current();
+    boardFitTimerRef.current = window.setTimeout(() => {
+      boardFitTimerRef.current = null;
+      if (!userTouchedCameraRef.current) {
+        fitBoardOpeningRef.current();
+      }
+    }, 70);
+    return () => cancelBoardFitTimer();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [board.id]);
+
+  // Keep the chosen viewport still when a newly placed card or its image first gets measured.
+  useLayoutEffect(() => {
+    if (!inboxOpen) return;
+    cancelFocus();
+    userTouchedCameraRef.current = true;
+    focusIndexRef.current = -1;
+  }, [board.id, inboxOpen, cancelFocus]);
+
+  // Reframe late images/fonts from the observer's measurements. Opening and
+  // explicit camera actions still read live layout before their first frame.
+  useEffect(() => {
+    if (!userTouchedCameraRef.current && Object.keys(measuredHeights).length) {
+      fitBoardOpeningRef.current(measuredHeights);
+    }
+  }, [measuredHeights]);
+
+  useEffect(() => {
+    if (focusIndexRef.current >= 0 && focusIndexRef.current < board.items.length) {
+      centerOnNode(board.items[focusIndexRef.current]);
+    } else {
+      flushCameraDOM();
+    }
+  }, [stageSize, board.items, centerOnNode, flushCameraDOM]);
+
+  // Attach native non-passive wheel listener for silky 120fps trackpad pan & pinch-zoom
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof el.addEventListener !== 'function') return;
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      userTouchedCameraRef.current = true;
+      focusIndexRef.current = -1;
+      const lineHeight = 16;
+      const dx =
+        e.deltaMode === 1
+          ? e.deltaX * lineHeight
+          : e.deltaMode === 2
+            ? e.deltaX * (el.clientWidth || stageSizeRef.current.width)
+            : e.deltaX;
+      const dy =
+        e.deltaMode === 1
+          ? e.deltaY * lineHeight
+          : e.deltaMode === 2
+            ? e.deltaY * (el.clientHeight || stageSizeRef.current.height)
+            : e.deltaY;
+      const prev = cameraRef.current;
+      if (e.ctrlKey || e.metaKey) {
+        const rect = el.getBoundingClientRect();
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        const clampedDelta = Math.max(-120, Math.min(120, dy));
+        const factor = Math.exp(-clampedDelta * 0.0065);
+        const nextScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, prev.scale * factor));
+        const ratio = nextScale / prev.scale;
+        commitCamera(
+          {
+            scale: nextScale,
+            x: cx - (cx - prev.x) * ratio,
+            y: cy - (cy - prev.y) * ratio,
+          },
+          'gesture',
+        );
+      } else {
+        commitCamera(
+          {
+            scale: prev.scale,
+            x: prev.x - dx,
+            y: prev.y - dy,
+          },
+          'gesture',
+        );
+      }
+    };
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, [commitCamera]);
+
+  const panState = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    sx: number;
+    sy: number;
+    lastX: number;
+    lastY: number;
+  }>({
+    active: false,
+    pointerId: null,
+    sx: 0,
+    sy: 0,
+    lastX: 0,
+    lastY: 0,
+  });
+
+  const penState = useRef<{
+    pointerId: number;
+    boardId: string;
+    kind: SketchKind;
+    seed: number;
+    color: string;
+    points: Array<[number, number]>;
+  } | null>(null);
+
+  const eraserState = useRef<{
+    pointerId: number;
+    boardId: string;
+    lastWorld: [number, number];
+  } | null>(null);
+
+  const strokesRef = useRef(board.strokes ?? []);
+  strokesRef.current = board.strokes ?? [];
+
+  const stopEraserTrailLoop = useCallback(() => {
+    if (eraserRafRef.current !== null) {
+      window.cancelAnimationFrame(eraserRafRef.current);
+      eraserRafRef.current = null;
+    }
+  }, []);
+
+  const clearPendingErase = useCallback(() => {
+    pendingEraseSnapshotsRef.current.clear();
+    if (pendingEraseIdsRef.current.size > 0) {
+      pendingEraseIdsRef.current = new Set();
+      setPendingEraseIds(new Set());
+    }
+  }, []);
+
+  // Reconcile pending erase marks if board.strokes changes externally (e.g. Undo or another tab)
+  useEffect(() => {
+    if (pendingEraseIdsRef.current.size === 0) return;
+    const liveById = new Map<string, RedlineStroke>();
+    for (const st of board.strokes ?? []) liveById.set(st.id, st);
+    let changed = false;
+    const next = new Set(pendingEraseIdsRef.current);
+    for (const id of pendingEraseIdsRef.current) {
+      const live = liveById.get(id);
+      const snap = pendingEraseSnapshotsRef.current.get(id);
+      if (!live || !snap || !sameStrokeContent(live, snap)) {
+        next.delete(id);
+        pendingEraseSnapshotsRef.current.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      pendingEraseIdsRef.current = next;
+      setPendingEraseIds(next);
+    }
+  }, [board.strokes]);
+
+  const scheduleEraserTrailDecay = useCallback(() => {
+    if (typeof window === 'undefined' || eraserRafRef.current !== null) return;
+    const tick = () => {
+      const now = performance.now();
+      const nextPath = buildEraserTrailPath(eraserTrailRef.current, now, {
+        decayTimeMs: 220,
+        decayLength: 14,
+        baseRadius: 5.5,
+      });
+      setEraserTrailPath(nextPath);
+      eraserTrailRef.current = eraserTrailRef.current.filter(s => now - s.time < 220);
+      if (eraserTrailRef.current.length > 0) {
+        eraserRafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        eraserRafRef.current = null;
+      }
+    };
+    eraserRafRef.current = window.requestAnimationFrame(tick);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopEraserTrailLoop();
+    };
+  }, [stopEraserTrailLoop]);
+
+  // Drag individual node in local edit mode
+  const dragNodeRef = useRef<{
+    id: string;
+    boardId: string;
+    pointerId: number;
+    sx: number;
+    sy: number;
+    ox: number;
+    oy: number;
+    grabOffsetX: number;
+    grabOffsetY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+
+  const clearDropFeedback = useCallback(() => {
+    dropTargetIdRef.current = null;
+    setDropTargetId(null);
+    setDraggingNodeId(null);
+  }, []);
+
+  const cancelActiveNodeDrag = useCallback(() => {
+    const d = dragNodeRef.current;
+    if (!d) {
+      clearDropFeedback();
+      return;
+    }
+    const didMove = d.moved;
+    suppressClickRef.current = true;
+    activeDragCleanupRef.current?.();
+    if (didMove) {
+      onMoveNodeRef.current(d.id, d.ox, d.oy, true, d.boardId);
+    }
+  }, [clearDropFeedback]);
+
+  useEffect(() => {
+    return () => {
+      cancelActiveNodeDrag();
+    };
+  }, [cancelActiveNodeDrag]);
+
+  const releaseStageCapture = useCallback((pointerId: number | null) => {
+    if (pointerId === null) return;
+    try {
+      containerRef.current?.releasePointerCapture?.(pointerId);
+    } catch {
+      // Ignore if capture was already released or unavailable in synthetic tests
+    }
+  }, []);
+
+  const cancelEraserDrag = useCallback((): boolean => {
+    if (!eraserState.current) return false;
+    const pid = eraserState.current.pointerId;
+    eraserState.current = null;
+    releaseStageCapture(pid);
+    clearPendingErase();
+    eraserTrailRef.current = [];
+    setEraserTrailPath('');
+    stopEraserTrailLoop();
+    return true;
+  }, [clearPendingErase, releaseStageCapture, stopEraserTrailLoop]);
+
+  const abortStageGestures = useCallback(() => {
+    if (penState.current) {
+      releaseStageCapture(penState.current.pointerId);
+      penState.current = null;
+      setLiveStroke(null);
+    }
+    if (eraserState.current) {
+      releaseStageCapture(eraserState.current.pointerId);
+      eraserState.current = null;
+    }
+    clearPendingErase();
+    eraserTrailRef.current = [];
+    setEraserTrailPath('');
+    stopEraserTrailLoop();
+    if (panState.current.active) {
+      releaseStageCapture(panState.current.pointerId);
+    }
+    panState.current.active = false;
+    panState.current.pointerId = null;
+    cancelActiveNodeDrag();
+  }, [cancelActiveNodeDrag, clearPendingErase, releaseStageCapture, stopEraserTrailLoop]);
+
+  cancelEraserDragRef.current = cancelEraserDrag;
+  abortActiveGesturesRef.current = abortStageGestures;
+
+  // Abort unfinished pen/pan/node-drag gestures whenever tool, active board, or overlay changes
+  useEffect(() => {
+    abortStageGestures();
+    if (overlayOpen) suppressClickRef.current = false;
+  }, [effectiveTool, board.id, overlayOpen, abortStageGestures]);
+
+  const clientToWorld = (clientX: number, clientY: number): [number, number] => {
+    const [wx, wy] = clientToWorldExact(clientX, clientY);
+    return [Math.round(wx), Math.round(wy)];
+  };
+
+  const clientToLocal = (clientX: number, clientY: number): [number, number] => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    return [clientX - (rect?.left ?? 0), clientY - (rect?.top ?? 0)];
+  };
+
+  const applyEraserSegment = (
+    segStart: readonly [number, number],
+    segEnd: readonly [number, number],
+    restoreMode: boolean,
+  ) => {
+    const strokes = strokesRef.current;
+    if (strokes.length === 0) return;
+    let changed = false;
+    const next = new Set(pendingEraseIdsRef.current);
+    const scale = cameraRef.current.scale;
+    for (const st of strokes) {
+      if (!strokeIntersectsEraserSegment(st, segStart, segEnd, scale)) continue;
+      if (restoreMode) {
+        if (next.delete(st.id)) {
+          pendingEraseSnapshotsRef.current.delete(st.id);
+          changed = true;
+        }
+      } else {
+        if (!next.has(st.id)) {
+          next.add(st.id);
+          pendingEraseSnapshotsRef.current.set(st.id, st);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      pendingEraseIdsRef.current = next;
+      setPendingEraseIds(next);
+    }
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    cancelFocus();
+    if (e.button !== 0 || e.isPrimary === false) return;
+
+    if (effectiveTool === 'erase' && editable) {
+      if (eraserState.current) return;
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      const worldPt = clientToWorldExact(e.clientX, e.clientY);
+      const [lx, ly] = clientToLocal(e.clientX, e.clientY);
+      eraserState.current = { pointerId: e.pointerId, boardId: board.id, lastWorld: worldPt };
+      eraserTrailRef.current = [{ x: lx, y: ly, time: performance.now() }];
+      applyEraserSegment(worldPt, worldPt, Boolean(e.altKey));
+      scheduleEraserTrailDecay();
+      return;
+    }
+
+    if ((effectiveTool === 'pen' || isShapeTool(effectiveTool)) && editable) {
+      if (penState.current) return;
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      const pt = clientToWorld(e.clientX, e.clientY);
+      const kind: SketchKind = effectiveTool === 'pen' ? 'freehand' : effectiveTool;
+      sketchSeedSeqRef.current += 1;
+      const seed = deriveStrokeSeed(`${board.id}:${sketchSeedSeqRef.current}:${pt[0]}:${pt[1]}`);
+      const pts: Array<[number, number]> = kind === 'freehand' ? [pt] : [pt, pt];
+      penState.current = {
+        pointerId: e.pointerId,
+        boardId: board.id,
+        kind,
+        seed,
+        color: activeInk,
+        points: pts,
+      };
+      setLiveStroke({ kind, points: pts, seed, color: activeInk });
+      return;
+    }
+
+    const isCanvasBg =
+      e.target === e.currentTarget ||
+      (e.target as HTMLElement).dataset?.canvasBg === 'true';
+    if (!isCanvasBg && effectiveTool !== 'pan') return;
+    if (panState.current.active) return;
+
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    userTouchedCameraRef.current = true;
+    focusIndexRef.current = -1;
+    suppressClickRef.current = false;
+    panState.current = {
+      active: true,
+      pointerId: e.pointerId,
+      sx: e.clientX,
+      sy: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+    };
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (eraserState.current) {
+      if (e.pointerId !== eraserState.current.pointerId) return;
+      if (effectiveTool !== 'erase' || eraserState.current.boardId !== board.id) {
+        abortStageGestures();
+        return;
+      }
+      const worldPt = clientToWorldExact(e.clientX, e.clientY);
+      const [lx, ly] = clientToLocal(e.clientX, e.clientY);
+      applyEraserSegment(eraserState.current.lastWorld, worldPt, Boolean(e.altKey));
+      eraserState.current.lastWorld = worldPt;
+      const now = performance.now();
+      eraserTrailRef.current.push({ x: lx, y: ly, time: now });
+      if (eraserTrailRef.current.length > 24) {
+        eraserTrailRef.current = eraserTrailRef.current.slice(-24);
+      }
+      setEraserTrailPath(
+        buildEraserTrailPath(eraserTrailRef.current, now, {
+          decayTimeMs: 220,
+          decayLength: 14,
+          baseRadius: 5.5,
+        }),
+      );
+      scheduleEraserTrailDecay();
+      return;
+    }
+
+    if (penState.current) {
+      if (e.pointerId !== penState.current.pointerId) return;
+      const expectedTool: ToolMode = penState.current.kind === 'freehand' ? 'pen' : penState.current.kind;
+      if (effectiveTool !== expectedTool || penState.current.boardId !== board.id) {
+        abortStageGestures();
+        return;
+      }
+      if (penState.current.kind === 'freehand') {
+        const pt = clientToWorld(e.clientX, e.clientY);
+        const pts = penState.current.points;
+        const last = pts[pts.length - 1];
+        if (!last || Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 4) {
+          pts.push(pt);
+          setLiveStroke({
+            kind: 'freehand',
+            points: [...pts],
+            seed: penState.current.seed,
+            color: penState.current.color,
+          });
+        }
+      } else {
+        const start = penState.current.points[0];
+        const rawEnd = clientToWorldExact(e.clientX, e.clientY);
+        const end = constrainShapeEndpoint(penState.current.kind, start, rawEnd, Boolean(e.shiftKey));
+        const roundedEnd: [number, number] = [Math.round(end[0]), Math.round(end[1])];
+        penState.current.points = [start, roundedEnd];
+        setLiveStroke({
+          kind: penState.current.kind,
+          points: [start, roundedEnd],
+          seed: penState.current.seed,
+          color: penState.current.color,
+        });
+      }
+      return;
+    }
+    if (!panState.current.active || e.pointerId !== panState.current.pointerId) return;
+    const dx = e.clientX - panState.current.lastX;
+    const dy = e.clientY - panState.current.lastY;
+    panState.current.lastX = e.clientX;
+    panState.current.lastY = e.clientY;
+    if (dx !== 0 || dy !== 0) {
+      commitCamera(
+        {
+          scale: cameraRef.current.scale,
+          x: cameraRef.current.x + dx,
+          y: cameraRef.current.y + dy,
+        },
+        'gesture',
+      );
+    }
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (eraserState.current) {
+      if (e.pointerId !== eraserState.current.pointerId) return;
+      const { boardId, lastWorld } = eraserState.current;
+      const endWorld = clientToWorldExact(e.clientX, e.clientY);
+      applyEraserSegment(lastWorld, endWorld, Boolean(e.altKey));
+      const toDelete = [...pendingEraseIdsRef.current];
+      eraserState.current = null;
+      clearPendingErase();
+      if (effectiveTool === 'erase' && boardId === board.id && toDelete.length > 0) {
+        onDeleteStrokes?.(toDelete);
+      }
+      scheduleEraserTrailDecay();
+      return;
+    }
+
+    if (penState.current) {
+      if (e.pointerId !== penState.current.pointerId) return;
+      const { points, boardId, kind, seed, color } = penState.current;
+      const expectedTool: ToolMode = kind === 'freehand' ? 'pen' : kind;
+      if (kind === 'freehand') {
+        const endPt = clientToWorld(e.clientX, e.clientY);
+        const last = points[points.length - 1];
+        if (!last || Math.hypot(endPt[0] - last[0], endPt[1] - last[1]) >= 4) {
+          points.push(endPt);
+        }
+        penState.current = null;
+        setLiveStroke(null);
+        if (effectiveTool === expectedTool && boardId === board.id && points.length >= 2) {
+          onAddStroke?.(downsampleStrokePoints(points), { color, width: 2.6 });
+        }
+      } else {
+        const start = points[0];
+        const rawEnd = clientToWorldExact(e.clientX, e.clientY);
+        const end = constrainShapeEndpoint(kind, start, rawEnd, Boolean(e.shiftKey));
+        const roundedEnd: [number, number] = [Math.round(end[0]), Math.round(end[1])];
+        penState.current = null;
+        setLiveStroke(null);
+        if (
+          effectiveTool === expectedTool &&
+          boardId === board.id &&
+          Math.hypot(roundedEnd[0] - start[0], roundedEnd[1] - start[1]) >= 6
+        ) {
+          onAddStroke?.([start, roundedEnd], { kind, seed, color, width: 2.4 });
+        }
+      }
+      return;
+    }
+    if (!panState.current.active || e.pointerId !== panState.current.pointerId) return;
+    const finalDx = e.clientX - panState.current.lastX;
+    const finalDy = e.clientY - panState.current.lastY;
+    const moved = Math.hypot(e.clientX - panState.current.sx, e.clientY - panState.current.sy);
+    panState.current.active = false;
+    panState.current.pointerId = null;
+    if (finalDx !== 0 || finalDy !== 0) {
+      commitCamera(
+        {
+          scale: cameraRef.current.scale,
+          x: cameraRef.current.x + finalDx,
+          y: cameraRef.current.y + finalDy,
+        },
+        'gesture',
+      );
+    }
+    if (moved >= 4) {
+      suppressClickRef.current = true;
+    } else if (effectiveTool !== 'pan') {
+      onSelectItem(null);
+      setConnectFrom(null);
+    }
+  };
+
+  const handleStagePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (eraserState.current && (e.pointerId === undefined || e.pointerId === eraserState.current.pointerId)) {
+      eraserState.current = null;
+      clearPendingErase();
+      eraserTrailRef.current = [];
+      setEraserTrailPath('');
+      stopEraserTrailLoop();
+    }
+    if (penState.current && (e.pointerId === undefined || e.pointerId === penState.current.pointerId)) {
+      penState.current = null;
+      setLiveStroke(null);
+    }
+    if (panState.current.active && (e.pointerId === undefined || e.pointerId === panState.current.pointerId)) {
+      panState.current.active = false;
+      panState.current.pointerId = null;
+    }
+  };
+
+  // Unified node bounding boxes and explicit paint order for shared-trunk routing and drop-onto-parent detection
+  const { nodeBoxes, paintOrder } = useMemo(() => {
+    const boxes: Record<string, EdgeNodeBox> = Object.create(null);
+    const order: string[] = [];
+    for (const item of board.items) {
+      boxes[item.id] = {
+        id: item.id,
+        kind: 'item',
+        x: item.x,
+        y: item.y,
+        width: item.width,
+        height: getMeasuredHeight(measuredHeights, item.id, 240),
+      };
+      order.push(item.id);
+    }
+    for (const note of board.aiNotes) {
+      boxes[note.id] = {
+        id: note.id,
+        kind: 'ai',
+        x: note.x,
+        y: note.y,
+        width: note.width,
+        height: getMeasuredHeight(measuredHeights, note.id, 180),
+      };
+      order.push(note.id);
+    }
+    for (const note of board.judgmentNotes) {
+      boxes[note.id] = {
+        id: note.id,
+        kind: 'judgment',
+        x: note.x,
+        y: note.y,
+        width: note.width,
+        height: getMeasuredHeight(measuredHeights, note.id, 140),
+      };
+      order.push(note.id);
+    }
+    return { nodeBoxes: boxes, paintOrder: order };
+  }, [board.items, board.aiNotes, board.judgmentNotes, measuredHeights]);
+
+  const nodeBoxesRef = useRef(nodeBoxes);
+  nodeBoxesRef.current = nodeBoxes;
+  const paintOrderRef = useRef(paintOrder);
+  paintOrderRef.current = paintOrder;
+
+  // Compare against the last committed frame. An image can resize a second
+  // card during a drag, and a drop can reposition several siblings at once.
+  const previousRouting = useRef<{
+    boardId: string;
+    nodeIdKey: string;
+    connections: Connection[];
+    boxes: Record<string, EdgeNodeBox>;
+    routes: RoutedEdge[];
+  } | null>(null);
+  const routes = useMemo(() => {
+    const prev = previousRouting.current;
+    if (!prev || prev.boardId !== board.id || prev.nodeIdKey !== nodeIdKey || prev.connections !== board.connections) {
+      return computeRoutedEdges(board.connections, nodeBoxes);
+    }
+    const moved = paintOrder.filter(id => {
+      const a = prev.boxes[id], b = nodeBoxes[id];
+      return a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height;
+    });
+    return moved.length
+      ? updateRoutedEdgesForMovedNodes(prev.routes, board.connections, nodeBoxes, moved)
+      : prev.routes;
+  }, [board.id, board.connections, nodeIdKey, nodeBoxes, paintOrder]);
+  useLayoutEffect(() => {
+    previousRouting.current = { boardId: board.id, nodeIdKey, connections: board.connections, boxes: nodeBoxes, routes };
+  }, [board.id, board.connections, nodeIdKey, nodeBoxes, routes]);
+
+  // Valid boards have a route at every connection index. Only dangling
+  // endpoints need an ID lookup to account for skipped connections.
+  const sparseRoutes = useMemo(() => routes.length === board.connections.length
+    ? null : new Map(routes.map(route => [route.id, route])), [routes, board.connections.length]);
+
+  const buildLiveNodeBoxes = (overrideDragged?: { id: string; x: number; y: number }): Record<string, EdgeNodeBox> => {
+    const base = nodeBoxesRef.current;
+    const boxes: Record<string, EdgeNodeBox> = Object.create(null);
+    for (const key in base) {
+      if (Object.prototype.hasOwnProperty.call(base, key)) {
+        boxes[key] = base[key];
+      }
+    }
+    const root = containerRef.current;
+    if (root && typeof root.querySelectorAll === 'function') {
+      root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(el => {
+        const id = el.dataset?.nodeWrapper;
+        if (id && Object.prototype.hasOwnProperty.call(boxes, id) && el.offsetHeight > 0) {
+          boxes[id] = { ...boxes[id], height: el.offsetHeight };
+        }
+      });
+    }
+    if (overrideDragged && Object.prototype.hasOwnProperty.call(boxes, overrideDragged.id)) {
+      boxes[overrideDragged.id] = {
+        ...boxes[overrideDragged.id],
+        x: overrideDragged.x,
+        y: overrideDragged.y,
+      };
+    }
+    return boxes;
+  };
+
+  const startNodeDrag = (node: CanvasNode, e: React.PointerEvent, onTap?: () => void) => {
+    if (e.button !== 0 || e.isPrimary === false || overlayOpen) return;
+    if (effectiveTool === 'pan' || isCanvasSketchTool(effectiveTool)) return;
+    if (effectiveTool === 'stamp' && editable) {
+      e.stopPropagation();
+      suppressClickRef.current = true;
+      const sourceItem = board.items.find(i => i.id === node.id);
+      if (sourceItem && onCycleVerdict) {
+        const next: Verdict =
+          sourceItem.verdict === 'none'
+            ? 'keep'
+            : sourceItem.verdict === 'keep'
+              ? 'reject'
+              : 'none';
+        onCycleVerdict(sourceItem.id, next);
+      }
+      return;
+    }
+    if (effectiveTool === 'connect') {
+      e.stopPropagation();
+      suppressClickRef.current = true;
+      if (!connectFrom) {
+        setConnectFrom(node.id);
+      } else if (connectFrom === node.id) {
+        setConnectFrom(null);
+      } else {
+        onAddConnection(connectFrom, node.id, '');
+        if (onCompleteConnection) onCompleteConnection();
+        else {
+          setConnectFrom(null);
+          setTool('select');
+        }
+      }
+      return;
+    }
+    // In read-only mode notes still need the same tap threshold, without any move commits.
+    if (!editable && (!onOpenNote || 'sourceKind' in node)) return;
+    const rawTarget = e.target as HTMLElement | null;
+    if (rawTarget?.closest?.('a, button, input, textarea, select, [contenteditable="true"]') &&
+        !rawTarget.classList?.contains('sb-judgment-input')) {
+      return;
+    }
+    // Blur any other active text input/textarea before preventDefault blocks native blur
+    if (typeof document !== 'undefined') {
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        activeEl &&
+        (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable) &&
+        activeEl !== rawTarget
+      ) {
+        activeEl.blur?.();
+      }
+    }
+    e.stopPropagation();
+    e.preventDefault?.();
+    if (typeof window !== 'undefined') {
+      window.getSelection?.()?.removeAllRanges?.();
+    }
+    // Ignore secondary pointer grabs while a drag is already active
+    if (dragNodeRef.current) return;
+
+    userTouchedCameraRef.current = true;
+    cancelFocus();
+    cancelBoardFitTimer();
+    focusIndexRef.current = -1;
+
+    const target = e.currentTarget as HTMLElement;
+    target.setPointerCapture?.(e.pointerId);
+    const activePointerId = e.pointerId;
+    const [downWorldX, downWorldY] = clientToWorldExact(e.clientX, e.clientY);
+    suppressClickRef.current = false;
+    dragNodeRef.current = {
+      id: node.id,
+      boardId: activeBoardIdRef.current,
+      pointerId: activePointerId,
+      sx: e.clientX,
+      sy: e.clientY,
+      ox: node.x,
+      oy: node.y,
+      grabOffsetX: downWorldX - node.x,
+      grabOffsetY: downWorldY - node.y,
+      moved: false,
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      target.removeEventListener?.('lostpointercapture', onCancel);
+      dragNodeRef.current = null;
+      clearDropFeedback();
+      if (activeDragCleanupRef.current === cleanup) {
+        activeDragCleanupRef.current = null;
+      }
+    };
+
+    const resolveDropTarget = (
+      nodeId: string,
+      nextX: number,
+      nextY: number,
+      clientX: number,
+      clientY: number,
+      boxes: Readonly<Record<string, EdgeNodeBox>>,
+    ) => {
+      if (!onReparentNode) return null;
+      const base = Object.prototype.hasOwnProperty.call(boxes, nodeId) ? boxes[nodeId] : null;
+      if (!base) return null;
+      const pointerWorld = clientToWorldExact(clientX, clientY);
+      const draggedBox: EdgeNodeBox = { ...base, x: nextX, y: nextY };
+      return findDropParentTarget(nodeId, pointerWorld, draggedBox, boxes, paintOrderRef.current);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const d = dragNodeRef.current;
+      if (!d || ev.pointerId !== d.pointerId) return;
+      if (d.boardId !== activeBoardIdRef.current) {
+        cancelActiveNodeDrag();
+        return;
+      }
+      if (!d.moved && Math.hypot(ev.clientX - d.sx, ev.clientY - d.sy) > 4) {
+        if (!editable) {
+          cancelActiveNodeDrag();
+          return;
+        }
+        d.moved = true;
+        setDraggingNodeId(d.id);
+        if (typeof window !== 'undefined') {
+          window.getSelection?.()?.removeAllRanges?.();
+        }
+      }
+      if (d.moved) {
+        const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
+        const nextX = Math.round(wx - d.grabOffsetX);
+        const nextY = Math.round(wy - d.grabOffsetY);
+        onMoveNodeRef.current(d.id, nextX, nextY, false, d.boardId);
+        const hoveredParent = resolveDropTarget(d.id, nextX, nextY, ev.clientX, ev.clientY, nodeBoxesRef.current);
+        if (hoveredParent !== dropTargetIdRef.current) {
+          dropTargetIdRef.current = hoveredParent;
+          setDropTargetId(hoveredParent);
+        }
+      }
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      const d = dragNodeRef.current;
+      if (!d || ev.pointerId !== d.pointerId) return;
+      if (d.boardId !== activeBoardIdRef.current) {
+        cancelActiveNodeDrag();
+        return;
+      }
+      const didMove = d.moved || Math.hypot(ev.clientX - d.sx, ev.clientY - d.sy) > 4;
+      if (didMove && !editable) {
+        cancelActiveNodeDrag();
+        return;
+      }
+      const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
+      const nextX = Math.round(wx - d.grabOffsetX);
+      const nextY = Math.round(wy - d.grabOffsetY);
+      const liveBoxes = didMove ? buildLiveNodeBoxes({ id: d.id, x: nextX, y: nextY }) : null;
+      const targetParentId =
+        didMove && liveBoxes
+          ? resolveDropTarget(d.id, nextX, nextY, ev.clientX, ev.clientY, liveBoxes)
+          : null;
+      // A captured release can also dispatch a click on the same aside.
+      if (didMove || onTap) suppressClickRef.current = true;
+      cleanup();
+      if (didMove) {
+        if (targetParentId && liveBoxes && onReparentNode) {
+          const accepted = onReparentNode(targetParentId, d.id, liveBoxes, d.boardId);
+          if (accepted === false) {
+            onMoveNodeRef.current(d.id, d.ox, d.oy, true, d.boardId);
+          }
+        } else {
+          onMoveNodeRef.current(d.id, nextX, nextY, true, d.boardId);
+        }
+      } else {
+        onTap?.();
+      }
+    };
+
+    const onCancel = (ev: Event) => {
+      const d = dragNodeRef.current;
+      if (!d) return;
+      const pid = (ev as PointerEvent).pointerId;
+      if (pid !== undefined && pid !== d.pointerId) return;
+      cancelActiveNodeDrag();
+    };
+
+    activeDragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    target.addEventListener?.('lostpointercapture', onCancel);
+  };
+
+  const noteInteractions = (kind: NoteTarget['noteKind'], id: string) => {
+    if (!onOpenNote || effectiveTool !== 'select' || draggingNodeId || overlayOpen) return {};
+    const onOpen = () => {
+      if (!dragNodeRef.current) onOpenNote(kind, id);
+    };
+    return {
+      onOpen,
+      onClick: (e: React.MouseEvent) => {
+        e.stopPropagation();
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          return;
+        }
+        onOpen();
+      },
+    };
+  };
+
+  const renderEdge = (edge: Connection, index: number) => {
+    const routed = sparseRoutes ? sparseRoutes.get(edge.id) : routes[index];
+    if (!routed) return null;
+    const isEditing = editingEdgeId === edge.id;
+    const showControls = Boolean(edge.label) || canQuickEdit;
+
+    return (
+      <g
+        key={edge.id}
+        className="sb-edge-group"
+        data-edge-id={edge.id}
+        data-shared-trunk={routed.isSharedTrunk ? 'true' : undefined}
+      >
+        <path
+          d={routed.d}
+          className={`sb-edge-path ${edge.style === 'dashed' ? 'is-dashed' : ''}`}
+        />
+        {routed.arrowHeadD && (
+          <path
+            d={routed.arrowHeadD}
+            className="sb-edge-arrowhead"
+            data-edge-arrowhead={edge.id}
+            aria-hidden="true"
+          />
+        )}
+        {showControls && (
+          <foreignObject x={routed.labelX - 80} y={routed.labelY - 15} width={160} height={30} className="sb-edge-fo">
+            <div className="sb-edge-label-wrap">
+              {isEditing && editable ? (
+                <input
+                  type="text"
+                  aria-label="Edit connection label"
+                  className="sb-edge-input"
+                  value={edgeDraft}
+                  autoFocus
+                  onClick={e => e.stopPropagation()}
+                  onPointerDown={e => e.stopPropagation()}
+                  onChange={e => setEdgeDraft(e.target.value)}
+                  onBlur={() => {
+                    if (cancelEdgeEditRef.current) {
+                      cancelEdgeEditRef.current = false;
+                      setEditingEdgeId(null);
+                      return;
+                    }
+                    onUpdateConnectionLabel(edge.id, edgeDraft.trim());
+                    setEditingEdgeId(null);
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      if (e.nativeEvent?.isComposing) return;
+                      cancelEdgeEditRef.current = false;
+                      onUpdateConnectionLabel(edge.id, edgeDraft.trim());
+                      setEditingEdgeId(null);
+                    } else if (e.key === 'Escape') {
+                      if (e.nativeEvent?.isComposing) return;
+                      e.stopPropagation();
+                      cancelEdgeEditRef.current = true;
+                      setEditingEdgeId(null);
+                    }
+                  }}
+                />
+              ) : edge.label ? (
+                <div
+                  className="sb-edge-pill"
+                  data-edge-label={edge.id}
+                  onPointerDown={e => e.stopPropagation()}
+                  onClick={e => {
+                    if (!canQuickEdit) return;
+                    e.stopPropagation();
+                    cancelEdgeEditRef.current = false;
+                    setEditingEdgeId(edge.id);
+                    setEdgeDraft(edge.label ?? '');
+                  }}
+                >
+                  <span aria-label={canQuickEdit ? 'Edit connection label' : undefined}>{edge.label}</span>
+                  {canQuickEdit && (
+                    <button
+                      type="button"
+                      className="sb-edge-del"
+                      aria-label="Delete connection"
+                      title="Delete connection"
+                      onPointerDown={e => e.stopPropagation()}
+                      onClick={e => {
+                        e.stopPropagation();
+                        onDeleteConnection(edge.id);
+                      }}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div
+                  className="sb-edge-ghost-actions"
+                  onPointerDown={e => e.stopPropagation()}
+                  onClick={e => {
+                    e.stopPropagation();
+                    cancelEdgeEditRef.current = false;
+                    setEditingEdgeId(edge.id);
+                    setEdgeDraft('');
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="sb-edge-del"
+                    aria-label="Delete connection"
+                    title="Delete connection"
+                    onPointerDown={e => e.stopPropagation()}
+                    onClick={e => {
+                      e.stopPropagation();
+                      onDeleteConnection(edge.id);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+            </div>
+          </foreignObject>
+        )}
+      </g>
+    );
+  };
+
+  const renderedStrokes = useMemo(
+    () =>
+      (board.strokes ?? []).flatMap(st => {
+        const d = buildSketchPath(st);
+        return d ? [{ st, d }] : [];
+      }),
+    [board.strokes],
+  );
+
+  const renderCamera = worldRef.current ? cameraRef.current : viewport;
+  const gridPeriod = 18 * renderCamera.scale;
+  const gridOffsetX = (((renderCamera.x % gridPeriod) + gridPeriod) % gridPeriod) - gridPeriod;
+  const gridOffsetY = (((renderCamera.y % gridPeriod) + gridPeriod) % gridPeriod) - gridPeriod;
+  const gridScaleFloor = Math.max(0.05, Math.min(MIN_SCALE, renderCamera.scale));
+  const gridWidth = Math.ceil(stageSize.width / gridScaleFloor) + 36;
+  const gridHeight = Math.ceil(stageSize.height / gridScaleFloor) + 36;
+
+  return (
+    <div
+      ref={containerRef}
+      className={`sb-canvas-stage tool-${effectiveTool}`}
+      data-canvas-bg="true"
+      data-editable={editable ? 'true' : undefined}
+      inert={overlayOpen || undefined}
+      onPointerDown={handleStagePointerDown}
+      onPointerMove={handleStagePointerMove}
+      onPointerUp={handleStagePointerUp}
+      onPointerCancel={handleStagePointerCancel}
+      onLostPointerCapture={handleStagePointerCancel}
+    >
+      <span id={edgesLabelId} className="sb-sr-only">Node connections</span>
+      <span id={strokesLabelId} className="sb-sr-only">Redline markup strokes</span>
+      <span id={toolbarLabelId} className="sb-sr-only">Canvas toolbar</span>
+      <span id={inkGroupLabelId} className="sb-sr-only">Sketch ink color</span>
+
+      {/* Dedicated GPU-composited dot-grid layer (modulo-wrapped, zero full-stage background repaints) */}
+      <div
+        ref={gridRef}
+        className="sb-dot-grid"
+        aria-hidden="true"
+        data-canvas-bg="true"
+        style={{
+          width: gridWidth,
+          height: gridHeight,
+          transform: `translate3d(${gridOffsetX}px, ${gridOffsetY}px, 0) scale(${renderCamera.scale})`,
+        }}
+      />
+
+      {effectiveTool === 'connect' && (
+        <div className="sb-connect-banner" onPointerDown={e => e.stopPropagation()}>
+          {connectFrom ? 'Click a target card to connect (Esc to cancel)' : 'Click a source card, then a target card'}
+        </div>
+      )}
+      {effectiveTool === 'pen' && (
+        <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
+          Freehand sketch: draw anywhere on canvas (⌘Z undo, E erase, Esc exit)
+        </div>
+      )}
+      {effectiveTool === 'ellipse' && (
+        <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
+          Sketch circle: drag to circle posts (hold Shift for round circle, Esc exit)
+        </div>
+      )}
+      {effectiveTool === 'rect' && (
+        <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
+          Sketch frame: drag a hand-drawn box (hold Shift for square, Esc exit)
+        </div>
+      )}
+      {effectiveTool === 'arrow' && (
+        <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
+          Sketch arrow: drag a hand-drawn arrow (hold Shift to snap 15°, Esc exit)
+        </div>
+      )}
+      {effectiveTool === 'erase' && (
+        <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
+          Stroke eraser: drag across sketches to erase (hold Alt to restore, Esc cancel)
+        </div>
+      )}
+      {effectiveTool === 'stamp' && (
+        <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
+          Verdict stamp: click any card to cycle Keep / Reject / Clear (Esc exit)
+        </div>
+      )}
+
+      <div
+        ref={worldRef}
+        className="sb-world"
+        data-canvas-bg="true"
+        style={{
+          transform: worldRef.current
+            ? `translate3d(${renderCamera.x}px, ${renderCamera.y}px, 0) scale(${renderCamera.scale})`
+            : `translate(${renderCamera.x}px, ${renderCamera.y}px) scale(${renderCamera.scale})`,
+        }}
+      >
+        <svg className="sb-edges-svg" aria-labelledby={edgesLabelId}>
+          {board.connections.map(renderEdge)}
+        </svg>
+
+        {board.items.map(item => (
+          <div
+            key={`${board.id}:${item.id}`}
+            className={`sb-node-pos layer-source ${draggingNodeId === item.id ? 'is-dragging' : ''} ${dropTargetId === item.id ? 'is-drop-target' : ''}`}
+            data-node-wrapper={item.id}
+            style={{ left: item.x, top: item.y, width: item.width }}
+          >
+            {dropTargetId === item.id && (
+              <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
+            )}
+            <SourceCard
+              item={item}
+              showCaption
+              selected={selectedItemId === item.id}
+              connectingFrom={connectFrom === item.id}
+              onDelete={canQuickEdit ? () => onDeleteNode(item.id) : undefined}
+              onPointerDown={e => startNodeDrag(item, e)}
+              onClick={e => {
+                e.stopPropagation();
+                if (suppressClickRef.current) {
+                  suppressClickRef.current = false;
+                  return;
+                }
+                if (
+                  effectiveTool === 'pan' ||
+                  effectiveTool === 'connect' ||
+                  isCanvasSketchTool(effectiveTool) ||
+                  effectiveTool === 'stamp' ||
+                  dragNodeRef.current?.moved
+                ) {
+                  return;
+                }
+                onSelectItem(item);
+              }}
+            />
+          </div>
+        ))}
+
+        {board.aiNotes.map(note => (
+          <div
+            key={`${board.id}:${note.id}`}
+            className={`sb-node-pos layer-ai ${draggingNodeId === note.id ? 'is-dragging' : ''} ${dropTargetId === note.id ? 'is-drop-target' : ''}`}
+            data-node-wrapper={note.id}
+            style={{ left: note.x, top: note.y, width: note.width }}
+          >
+            {dropTargetId === note.id && (
+              <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
+            )}
+            <AINoteView
+              note={note}
+              {...noteInteractions('ai', note.id)}
+              connectingFrom={connectFrom === note.id}
+              onPointerDown={e => startNodeDrag(note, e)}
+              onDelete={canQuickEdit ? () => onDeleteNode(note.id) : undefined}
+            />
+          </div>
+        ))}
+
+        {board.judgmentNotes.map(note => (
+          <div
+            key={`${board.id}:${note.id}`}
+            className={`sb-node-pos layer-pink ${draggingNodeId === note.id ? 'is-dragging' : ''} ${dropTargetId === note.id ? 'is-drop-target' : ''}`}
+            data-node-wrapper={note.id}
+            style={{ left: note.x, top: note.y, width: note.width }}
+          >
+            {dropTargetId === note.id && (
+              <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
+            )}
+            <JudgmentNoteView
+              note={note}
+              {...noteInteractions('judgment', note.id)}
+              editable={editable}
+              connectingFrom={connectFrom === note.id}
+              onPointerDown={(e, onTap) => startNodeDrag(note, e, onTap)}
+              onChangeText={text => onUpdateJudgmentNote(note.id, text)}
+              onDelete={canQuickEdit ? () => onDeleteNode(note.id) : undefined}
+            />
+          </div>
+        ))}
+
+        {/* Hand-drawn Excalidraw sketches & redline strokes overlay */}
+        <svg className="sb-strokes-svg" aria-labelledby={strokesLabelId}>
+          {renderedStrokes.map(({ st, d }) => (
+            <path
+              key={st.id}
+              data-stroke-id={st.id}
+              data-stroke-kind={st.kind ?? 'freehand'}
+              className={pendingEraseIds.has(st.id) ? 'is-pending-erase' : undefined}
+              d={d}
+              fill="none"
+              stroke={st.color ?? '#b8255f'}
+              strokeWidth={st.width ?? 2.6}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ))}
+          {liveStroke && liveStroke.points.length >= 2 && (() => {
+            const d = buildSketchPath({
+              id: 'live-sketch',
+              kind: liveStroke.kind,
+              seed: liveStroke.seed,
+              points: liveStroke.points,
+            });
+            return d ? (
+              <path
+                className={liveStroke.kind !== 'freehand' ? 'is-live-shape' : undefined}
+                d={d}
+                fill="none"
+                stroke={liveStroke.color}
+                strokeWidth={liveStroke.kind === 'freehand' ? 2.6 : 2.4}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ) : null;
+          })()}
+        </svg>
+      </div>
+
+      {/* Separate Viewport-Space SVG for Excalidraw Tapered Eraser Trail */}
+      {eraserTrailPath && (
+        <svg className="sb-eraser-trail-svg" aria-hidden="true">
+          <path d={eraserTrailPath} fill="rgba(42, 35, 28, 0.16)" />
+        </svg>
+      )}
+
+      {/* Rock-Steady Centered Excalidraw Studio Bottom Toolbar */}
+      <div
+        className="sb-toolbar"
+        role="toolbar"
+        aria-labelledby={toolbarLabelId}
+        onPointerDown={e => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          className={`sb-tool-btn ${effectiveTool === 'select' ? 'is-active' : ''}`}
+          data-tip={editable ? 'Select & drag [V]' : 'Select card [V]'}
+          aria-label={editable ? 'Select and drag' : 'Select card'}
+          aria-pressed={effectiveTool === 'select'}
+          onClick={() => setTool('select')}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5.5 4.2L18.2 11.2L12.5 13L10.2 19L5.5 4.2Z" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          className={`sb-tool-btn ${effectiveTool === 'pan' ? 'is-active' : ''}`}
+          data-tip="Pan canvas [H / Space]"
+          aria-label="Pan canvas"
+          aria-pressed={effectiveTool === 'pan'}
+          onClick={() => setTool('pan')}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 11V6a1.5 1.5 0 0 0-3 0v4M15 10V4.5a1.5 1.5 0 0 0-3 0V10M12 10V5.5a1.5 1.5 0 0 0-3 0V12M9 12v-2a1.5 1.5 0 0 0-3 0v4.5A5.5 5.5 0 0 0 11.5 20h1A5.5 5.5 0 0 0 18 14.5V11" />
+          </svg>
+        </button>
+
+        <span className="sb-tool-divider" aria-hidden="true" />
+
+        {editable && (
+          <>
+            <button
+              type="button"
+              className={`sb-tool-btn pen-nib ${effectiveTool === 'pen' ? 'is-active' : ''}`}
+              data-tip="Freehand pen [P]"
+              aria-label="Redline pen"
+              aria-pressed={effectiveTool === 'pen'}
+              onClick={() => toggleTool('pen')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M15.8 4.8l3.4 3.4L8.6 18.8 4.5 19.5l.7-4.1L15.8 4.8Z" />
+                <path d="M4.5 19.5l2.8-.5-2.3-2.3-.5 2.8Z" fill={activeInk} stroke={activeInk} />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              className={`sb-tool-btn ${effectiveTool === 'ellipse' ? 'is-active' : ''}`}
+              data-tip="Sketch circle [O]"
+              aria-label="Sketch circle"
+              aria-pressed={effectiveTool === 'ellipse'}
+              onClick={() => toggleTool('ellipse')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12.4 4.6c4.6.2 7.5 3.4 7.3 7.4-.2 4.3-3.7 7.4-8.1 7.3-4.3-.1-7.4-3.3-7.2-7.5.2-4.1 3.7-7.4 8.5-7.1" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              className={`sb-tool-btn ${effectiveTool === 'rect' ? 'is-active' : ''}`}
+              data-tip="Sketch box [R]"
+              aria-label="Sketch box"
+              aria-pressed={effectiveTool === 'rect'}
+              onClick={() => toggleTool('rect')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5.2 6.1c4.5-.4 9.1-.3 13.7-.1.2 4.1.3 8.1.1 12.1-4.5.3-9.2.2-13.9 0-.2-4-.1-8 .1-12Z" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              className={`sb-tool-btn ${effectiveTool === 'arrow' ? 'is-active' : ''}`}
+              data-tip="Sketch arrow [L]"
+              aria-label="Sketch arrow"
+              aria-pressed={effectiveTool === 'arrow'}
+              onClick={() => toggleTool('arrow')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5.5 18.2c3.8-4.1 7.9-8 12.6-12.1" />
+                <path d="M11.6 6.2l6.6-.2-.6 6.5" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              className={`sb-tool-btn eraser-btn ${effectiveTool === 'erase' ? 'is-active' : ''}`}
+              data-tip="Eraser [E]"
+              aria-label="Eraser"
+              aria-pressed={effectiveTool === 'erase'}
+              onClick={() => toggleTool('erase')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M15.2 5.4l4.4 4.4a1.6 1.6 0 0 1 0 2.3l-6.7 6.7a1.8 1.8 0 0 1-1.3.5H8.3a1.8 1.8 0 0 1-1.3-.5l-2.6-2.6a1.6 1.6 0 0 1 0-2.3l8.5-8.5a1.6 1.6 0 0 1 2.3 0Z" />
+                <path d="M10.2 10.4l4.8 4.8" />
+                <path d="M13 19.3h6.5" />
+              </svg>
+            </button>
+
+            <span className="sb-tool-divider" aria-hidden="true" />
+
+            <div
+              className={`sb-ink-group ${effectiveTool === 'pan' || effectiveTool === 'erase' ? 'is-dimmed' : ''}`}
+              role="group"
+              aria-labelledby={inkGroupLabelId}
+            >
+              {CURATED_SKETCH_INKS.map(ink => (
+                <button
+                  key={ink.id}
+                  type="button"
+                  className={`sb-ink-btn ${activeInk === ink.hex ? 'is-active' : ''}`}
+                  data-ink={ink.id}
+                  title={ink.label}
+                  aria-label={embedded && ink.label.endsWith(' Ink') ? ink.label : `${ink.label} ink`}
+                  aria-pressed={activeInk === ink.hex}
+                  onClick={() => setActiveInk(ink.hex)}
+                >
+                  <span
+                    className="sb-ink-dot"
+                    style={{ ['--swatch-color' as string]: ink.hex }}
+                    aria-hidden="true"
+                  />
+                </button>
+              ))}
+            </div>
+
+            <span className="sb-tool-divider" aria-hidden="true" />
+
+            <button
+              type="button"
+              className="sb-tool-btn"
+              data-tip={`${undoLabel} [⌘Z]`}
+              aria-label={undoLabel}
+              disabled={!canUndoStroke && (board.strokes?.length ?? 0) === 0}
+              onClick={() => onUndoStroke?.()}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 14L4 9l5-5" />
+                <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              className={`sb-tool-btn ${effectiveTool === 'stamp' ? 'is-active' : ''}`}
+              data-tip="Keep / Reject stamp [K]"
+              aria-label="Keep or reject stamp"
+              aria-pressed={effectiveTool === 'stamp'}
+              onClick={() => toggleTool('stamp')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 20s6-5.2 6-10.2A6 6 0 1 0 6 9.8C6 14.8 12 20 12 20Z" />
+                <circle cx="12" cy="9.8" r="2.2" />
+              </svg>
+            </button>
+          </>
+        )}
+
+        <button
+          type="button"
+          className="sb-tool-btn"
+          data-tip="Fit / Step focus [F]"
+          aria-label="Fit board or step through cards"
+          onClick={() => focusFrame(1)}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="7.5" strokeDasharray="3.2 2.8" />
+          </svg>
+        </button>
+
+        {editable && (
+          <>
+            <button
+              type="button"
+              className="sb-tool-btn pink-accent"
+              data-tip="Add margin note [⌘N]"
+              aria-label="Add margin note"
+              onClick={() =>
+                onAddJudgmentNote(viewportCenterRef.current.x, viewportCenterRef.current.y)
+              }
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 4.5h14v10.2L14.7 19.5H5V4.5Z" />
+                <path d="M14.5 19.5v-5h5" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              className={`sb-tool-btn ${effectiveTool === 'connect' ? 'is-active' : ''}`}
+              data-tip="Connect cards [A]"
+              aria-label="Draw curved arrow"
+              aria-pressed={effectiveTool === 'connect'}
+              onClick={() => toggleTool('connect')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 18L18 6M10 6h8v8" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              className={`sb-tool-btn sb-tool-inbox ${inboxOpen ? 'is-active' : ''}`}
+              data-tip={`Inbox (${inboxCount}) [I]`}
+              aria-label={`Inbox (${inboxCount})`}
+              aria-expanded={inboxOpen}
+              onClick={onToggleInbox}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="4" y="5" width="16" height="14" rx="2.2" />
+                <circle cx="9.2" cy="9.8" r="1.3" />
+                <path d="M4.8 16.5l4.4-4.2 3.2 3.1 2.4-2.2 4.4 4.3" />
+              </svg>
+              {inboxCount > 0 && <span className="sb-tool-badge">{inboxCount}</span>}
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Minimal Bottom-Right Zoom Pill Only (Minimap removed) */}
+      <div className="sb-hud-right" onPointerDown={e => e.stopPropagation()}>
+        <div className="sb-zoom-pill">
+          <button type="button" onClick={() => zoomBy(-0.1)} aria-label="Zoom out">
+            −
+          </button>
+          <button
+            ref={zoomTextRef}
+            type="button"
+            className="sb-zoom-val"
+            aria-label="Reset zoom to fit (⌘0)"
+            title="Reset zoom to fit (⌘0)"
+            onClick={fitBoard}
+          >
+            {`${Math.round(renderCamera.scale * 100)}%`}
+          </button>
+          <button type="button" onClick={() => zoomBy(0.1)} aria-label="Zoom in">
+            +
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,498 @@
+import type { WorkspaceAdapter } from '../api/storageAdapter';
+import { orderBoards } from '../core/boardOrder';
+import { createBoard, detachNotesFromSources, nodeIds, promoteInboxItemToBoard } from '../core/store';
+import {
+  isStoryboardMarkdownPath, parseBoardFromMarkdown, serializeBoardToMarkdown, STORYBOARD_MD_SUFFIX,
+} from '../core/storyboardMarkdown';
+import { isBoardOrder, isRecord, isValidBoardSlug, normalizeSiteTitle } from '../core/types';
+import type { BoardDocument, InboxItem, SiteConfig } from '../core/types';
+import { reconcileDeletedPositions, type DeletedPositions } from '../core/undoHistory';
+import { captureImageInObsidian, captureUrlInObsidian, type ObsidianFetcherDeps } from './obsidianFetchers';
+
+export interface ObsidianStoryboardSettings {
+  boardsFolder: string;
+  attachmentsFolder: string;
+  autoOpenStoryboardMarkdown: boolean;
+  site: SiteConfig;
+  inbox: InboxItem[];
+}
+
+export const DEFAULT_OBSIDIAN_SETTINGS: ObsidianStoryboardSettings = {
+  boardsFolder: 'Storyboard',
+  attachmentsFolder: 'Attachment transfer🚒/Storyboard',
+  autoOpenStoryboardMarkdown: true,
+  site: { title: 'Storyboard', subtitle: '', author: '', handle: '', bio: '' },
+  inbox: [],
+};
+
+export interface VaultFileLike {
+  path: string;
+}
+
+export interface ObsidianVaultHost {
+  getMarkdownFiles(): VaultFileLike[];
+  getFileByPath(path: string): VaultFileLike | null;
+  readFile(file: VaultFileLike): Promise<string>;
+  createFile(path: string, content: string): Promise<VaultFileLike>;
+  processFile(file: VaultFileLike, updater: (current: string) => string): Promise<string>;
+  trashFile(file: VaultFileLike): Promise<void>;
+  ensureFolder(folderPath: string): Promise<void>;
+  exists(path: string): Promise<boolean>;
+  createBinary(path: string, data: ArrayBuffer): Promise<VaultFileLike>;
+  getResourcePath(path: string): string;
+  requestUrl: ObsidianFetcherDeps['requestUrl'];
+  getSettings(): ObsidianStoryboardSettings;
+  saveSettings(next: ObsidianStoryboardSettings): Promise<void>;
+  onOpenAsMarkdown?(filePath: string): void;
+}
+
+export interface CorruptBoardNotice {
+  filePath: string;
+  error: string;
+  conflictDetected: boolean;
+}
+
+interface BoardEntry {
+  filePath: string;
+  userNotes: string;
+  customFrontmatterLines?: string[];
+  lastKnownBoard: BoardDocument;
+  deletedPositions?: DeletedPositions[];
+}
+
+interface DeletedEntry extends BoardEntry {
+  deletedBoard: BoardDocument;
+}
+
+// All panes registered by one plugin share the host, but each has its own
+// workspace index and its own baseline for detecting concurrent edits.
+const hostQueues = new WeakMap<ObsidianVaultHost, Map<string, Promise<unknown>>>();
+
+function folderPath(path: string) {
+  const parts = path.trim().split(/[/\\]+/).filter(part => part && part !== '.');
+  if (parts.includes('..')) throw new Error('Invalid vault folder');
+  return parts.join('/');
+}
+
+function inFolder(folder: string, name: string) {
+  return folder ? folder + '/' + name : name;
+}
+
+function filenameStem({ title, slug }: BoardDocument) {
+  // Keep Unicode titles intact and leave room for a collision suffix and extension.
+  const clean = title.replace(/[\x00-\x1f\x7f<>:"/\\|?*#^[\]]+/g, ' ')
+    .replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '');
+  const stem = clean && new TextEncoder().encode(clean).length <= 220 ? clean : slug;
+  return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem) ? '_' + stem : stem;
+}
+
+function serialize(board: BoardDocument, userNotes: string, customFrontmatterLines?: string[]) {
+  const raw = serializeBoardToMarkdown(board, { userNotes, customFrontmatterLines });
+  // Vault paths are validated through the embedded links in the Markdown representation.
+  const parsed = parseBoardFromMarkdown(raw);
+  if (!parsed.ok) throw new Error('Cannot save storyboard: ' + parsed.error);
+  return raw;
+}
+
+function same(a: unknown, b: unknown) {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+function isCollection(value: unknown): value is { id: string }[] | undefined {
+  return value === undefined || (Array.isArray(value) &&
+    value.every(item => isRecord(item) && typeof item.id === 'string'));
+}
+
+// Board collections have stable identities. A deletion in one pane must not
+// shift the other pane's edits to a different node at the same array index.
+function mergeCollection(
+  base: { id: string }[], local: { id: string }[], disk: { id: string }[], field: string,
+) {
+  const before = new Map(base.map(item => [item.id, item]));
+  const edits = new Map(local.map(item => [item.id, item]));
+  const current = new Map(disk.map(item => [item.id, item]));
+  const reordered = !same(
+    [...before.keys()].filter(id => edits.has(id)),
+    [...edits.keys()].filter(id => before.has(id)),
+  );
+  // Keep the disk order unless this pane reordered existing rows. Insert new
+  // rows before their next shared neighbour (e.g. a restored card).
+  const [primary, secondary] = reordered ? [edits, current] : [current, edits];
+  const insertions = new Map<string, string[]>();
+  const tail: string[] = [];
+  for (const id of secondary.keys()) {
+    if (!primary.has(id)) tail.push(id);
+    else if (tail.length) insertions.set(id, tail.splice(0));
+  }
+  const order = [...primary.keys()].flatMap(id => [...(insertions.get(id) ?? []), id]);
+  const result = [];
+  for (const id of [...order, ...tail]) {
+    const item = mergeValue(before.get(id), edits.get(id), current.get(id), field + '.' + id);
+    if (item !== undefined) result.push(item);
+  }
+  return result;
+}
+
+function mergeValue(base: unknown, local: unknown, disk: unknown, field: string): unknown {
+  if (same(local, base)) return disk;
+  if (same(disk, base) || same(local, disk)) return local;
+  if (isRecord(base) && isRecord(local) && isRecord(disk)) {
+    const keys = new Set([...Object.keys(disk), ...Object.keys(local), ...Object.keys(base)]);
+    const merged: [string, unknown][] = [];
+    for (const key of keys) {
+      const value = mergeValue(base[key], local[key], disk[key], field ? field + '.' + key : key);
+      if (value !== undefined) merged.push([key, value]);
+    }
+    return Object.fromEntries(merged);
+  }
+  if (['items', 'aiNotes', 'judgmentNotes', 'connections', 'strokes'].includes(field) &&
+      isCollection(base) && isCollection(local) && isCollection(disk)) {
+    return mergeCollection(base ?? [], local ?? [], disk ?? [], field);
+  }
+  throw new Error('Conflicting storyboard edits to ' + field + '. Reload before saving.');
+}
+
+function mergeBoard(base: BoardDocument, local: BoardDocument, disk: BoardDocument): BoardDocument {
+  if (same(base, disk)) return local;
+  // A source deletion detaches its notes automatically. Apply that consequence
+  // to all three inputs so deleting a note is compatible with losing its source,
+  // and undo in a stale pane cannot reintroduce links to a missing node.
+  const localIds = nodeIds(local);
+  const diskIds = nodeIds(disk);
+  const removed = new Set([...nodeIds(base)].filter(id => !localIds.has(id) || !diskIds.has(id)));
+  const detach = (board: BoardDocument) => detachNotesFromSources(board, removed);
+  // Timestamps belong to persistence and do not represent a user edit.
+  const edits = { ...detach(local), updatedAt: base.updatedAt };
+  const merged = mergeValue(detach(base), edits, detach(disk), '') as BoardDocument;
+  // Merge edge edits first so a concurrent label change still raises a conflict.
+  if (!removed.size) return merged;
+  return {
+    ...merged,
+    connections: merged.connections.filter(edge => !removed.has(edge.fromId) && !removed.has(edge.toId)),
+  };
+}
+
+export function createObsidianVaultAdapter(
+  host: ObsidianVaultHost,
+  options: { extraFilePath?: string; onCorruptBoards?: (notices: CorruptBoardNotice[]) => void } = {},
+): Required<WorkspaceAdapter> & {
+  getBoardFilePath(boardId: string): string | null;
+  getBoardIdForFilePath(filePath: string): string | null;
+  getLastDeletedBoard(boardId: string): BoardDocument | null;
+  getCorruptBoards(): CorruptBoardNotice[];
+} {
+  let entries = new Map<string, BoardEntry>();
+  let protectedPaths = new Map<string, CorruptBoardNotice>();
+  const deletedEntries = new Map<string, DeletedEntry>();
+  const pending = hostQueues.get(host) ?? new Map<string, Promise<unknown>>();
+  hostQueues.set(host, pending);
+  let loaded = false;
+
+  // A failed operation rejects its own caller but does not block the next operation.
+  function enqueue<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const previous = pending.get(key) ?? Promise.resolve();
+    const result = previous.then(operation, operation);
+    pending.set(key, result);
+    return result.finally(() => {
+      if (pending.get(key) === result) pending.delete(key);
+    });
+  }
+
+  function getCorruptBoards() {
+    return Array.from(protectedPaths.values(), notice => ({ ...notice }));
+  }
+
+  async function scanWorkspace() {
+    const { boardsFolder, site, inbox } = structuredClone(host.getSettings());
+    const prefix = inFolder(folderPath(boardsFolder), '');
+    const files = host.getMarkdownFiles().filter(({ path }) =>
+      path.startsWith(prefix) && isStoryboardMarkdownPath(path));
+    const extra = options.extraFilePath && host.getFileByPath(folderPath(options.extraFilePath));
+    if (extra && !files.some(file => file.path === extra.path)) files.push(extra);
+
+    const boards: BoardDocument[] = [];
+    const index = new Map<string, BoardEntry>();
+    const notices = new Map<string, CorruptBoardNotice>();
+    for (const file of files) {
+      const filePath = file.path;
+      try {
+        const parsed = parseBoardFromMarkdown(await host.readFile(file));
+        if (!parsed.ok) {
+          notices.set(filePath, { filePath, error: parsed.error, conflictDetected: parsed.conflictDetected });
+          continue;
+        }
+        const { board, userNotes, customFrontmatter } = parsed;
+        if (index.has(board.id)) throw new Error('Duplicate storyboard ID: ' + board.id);
+        index.set(board.id, {
+          filePath, userNotes, customFrontmatterLines: customFrontmatter, lastKnownBoard: structuredClone(board),
+        });
+        boards.push(board);
+      } catch (error) {
+        notices.set(filePath, { filePath, error: String(error), conflictDetected: false });
+      }
+    }
+    entries = index;
+    protectedPaths = notices;
+    loaded = true;
+    options.onCorruptBoards?.(getCorruptBoards());
+    return { mode: 'local' as const, site, boards: orderBoards(boards, site.boardOrder), inbox };
+  }
+
+  function withBoard<T>(id: string, operation: (entry?: BoardEntry) => Promise<T>) {
+    return enqueue('board:' + id, async () => {
+      if (!loaded) {
+        await enqueue('index', async () => {
+          if (!loaded) await scanWorkspace();
+        });
+      }
+      return operation(entries.get(id));
+    });
+  }
+
+  function currentBoard(id: string, filePath: string, raw: string) {
+    const parsed = parseBoardFromMarkdown(raw);
+    if (!parsed.ok) {
+      protectedPaths.set(filePath, { filePath, error: parsed.error, conflictDetected: parsed.conflictDetected });
+      options.onCorruptBoards?.(getCorruptBoards());
+      const reason = parsed.conflictDetected ? 'conflicted' : 'corrupt';
+      throw new Error('Refusing to overwrite ' + reason + ' storyboard file: ' + filePath);
+    }
+    if (parsed.board.id !== id) throw new Error('Storyboard file now belongs to a different board');
+    if (protectedPaths.delete(filePath)) options.onCorruptBoards?.(getCorruptBoards());
+    return parsed;
+  }
+
+  async function checkBoardIdentity(board: BoardDocument) {
+    if (entries.has(board.id) || Array.from(entries.values()).some(entry => entry.lastKnownBoard.slug === board.slug)) {
+      throw new Error('Board ID or slug already exists');
+    }
+    // Even an indexed filename can have been replaced by sync since the scan.
+    for (const file of host.getMarkdownFiles()) {
+      if (!isStoryboardMarkdownPath(file.path)) continue;
+      const parsed = parseBoardFromMarkdown(await host.readFile(file));
+      if (parsed.ok && (parsed.board.id === board.id || parsed.board.slug === board.slug)) {
+        throw new Error('Board ID or slug already exists');
+      }
+    }
+  }
+
+  function createFile(board: BoardDocument, deleted?: DeletedEntry, originalPath?: string) {
+    // Check and allocate together so different board IDs can safely share a title.
+    return enqueue('index', async () => {
+      await checkBoardIdentity(board);
+      const { userNotes = '', customFrontmatterLines } = deleted ?? {};
+      const raw = serialize(board, userNotes, customFrontmatterLines);
+      let path = originalPath;
+      if (!path || protectedPaths.has(path) || await host.exists(path)) {
+        const base = inFolder(folderPath(host.getSettings().boardsFolder), filenameStem(board));
+        path = base + STORYBOARD_MD_SUFFIX;
+        for (let i = 2; protectedPaths.has(path) || await host.exists(path); i++) {
+          path = base + ' ' + i + STORYBOARD_MD_SUFFIX;
+        }
+      }
+      const folder = path.substring(0, path.lastIndexOf('/'));
+      if (folder) await host.ensureFolder(folder);
+      const file = await host.createFile(path, raw);
+      entries.set(board.id, { filePath: file.path, userNotes, customFrontmatterLines, lastKnownBoard: structuredClone(board) });
+      deletedEntries.delete(board.id);
+      return board;
+    });
+  }
+
+  function lookup(entry: BoardEntry) {
+    const file = host.getFileByPath(entry.filePath);
+    if (!file) throw new Error('Storyboard file not found: ' + entry.filePath);
+    return file;
+  }
+
+  // Run both plain saves and inbox promotions against the text supplied by Vault.process.
+  async function saveBoard(
+    id: string, entry: BoardEntry, update: (current: BoardDocument) => BoardDocument,
+    commitInbox?: () => Promise<void>,
+  ) {
+    const file = lookup(entry);
+    let saved: BoardDocument | undefined;
+    let userNotes = entry.userNotes;
+    let customFrontmatterLines = entry.customFrontmatterLines;
+    let original = '';
+    const written = await host.processFile(file, raw => {
+      const parsed = currentBoard(id, file.path, raw);
+      original = raw;
+      userNotes = parsed.userNotes;
+      customFrontmatterLines = parsed.customFrontmatter;
+      saved = { ...update(parsed.board), updatedAt: new Date().toISOString() };
+      return serialize(saved, userNotes, customFrontmatterLines);
+    });
+    if (!saved) throw new Error('Storyboard file was not updated');
+    if (commitInbox) {
+      try {
+        await commitInbox();
+      } catch (error) {
+        // Undo only our promotion. A sync or manual edit may already have changed the note.
+        await host.processFile(file, raw => {
+          if (raw !== written) {
+            throw new Error('Inbox save failed and the storyboard changed. Check both copies.', { cause: error });
+          }
+          return original;
+        });
+        throw error;
+      }
+    }
+    entries.set(id, {
+      ...entry, filePath: file.path, userNotes, customFrontmatterLines, lastKnownBoard: structuredClone(saved),
+    });
+    return saved;
+  }
+
+  const deps: ObsidianFetcherDeps = {
+    requestUrl: request => host.requestUrl(request),
+    saveBinaryAsset(bytes, ext, hashHex) {
+      const folder = folderPath(host.getSettings().attachmentsFolder);
+      const path = inFolder(folder, hashHex + '.' + ext);
+      return enqueue('asset:' + path, async () => {
+        if (folder) await host.ensureFolder(folder);
+        if (!await host.exists(path)) await host.createBinary(path, bytes.slice().buffer);
+        return path;
+      });
+    },
+  };
+
+  function withSettings<T>(
+    operation: (draft: ObsidianStoryboardSettings, commit: () => Promise<void>) => Promise<T>,
+  ) {
+    return enqueue('settings', async () => {
+      const previous = host.getSettings();
+      const draft = structuredClone(previous);
+      return operation(draft, async () => {
+        try {
+          await host.saveSettings(draft);
+        } catch (error) {
+          // Some hosts publish the draft before their disk write completes.
+          if (host.getSettings() === draft) Object.assign(draft, previous);
+          throw error;
+        }
+      });
+    });
+  }
+
+  function prepend(item: InboxItem) {
+    return withSettings(async (draft, commit) => {
+      draft.inbox.unshift(item);
+      await commit();
+      return item;
+    });
+  }
+
+  return {
+    getBoardFilePath: id => entries.get(id)?.filePath ?? null,
+    getBoardIdForFilePath(filePath) {
+      if (filePath.split(/[/\\]+/).includes('..')) return null;
+      const normalized = folderPath(filePath);
+      for (const [id, entry] of entries) {
+        if (folderPath(entry.filePath) === normalized) return id;
+      }
+      return null;
+    },
+    getLastDeletedBoard: id => structuredClone(deletedEntries.get(id)?.deletedBoard ?? null),
+    getCorruptBoards,
+    loadWorkspace: () => enqueue('index', scanWorkspace),
+    onSaveSuperseded(submitted) {
+      // Disk has the merge, but newer edits in this pane descend from the
+      // submitted snapshot. Diff them against that snapshot on the next save.
+      const entry = entries.get(submitted.id);
+      if (entry) entry.lastKnownBoard = structuredClone(submitted);
+    },
+    saveBoard(board) {
+      return withBoard(board.id, entry => {
+        if (!entry) return createFile({ ...board, updatedAt: new Date().toISOString() });
+        const edit = reconcileDeletedPositions(entry.lastKnownBoard, board, entry.deletedPositions);
+        return saveBoard(board.id, { ...entry, deletedPositions: edit.positions },
+          current => mergeBoard(entry.lastKnownBoard, edit.board, current));
+      });
+    },
+    async createBoard(input) {
+      if (!isValidBoardSlug(input.slug)) throw new Error('Invalid board slug');
+      const board = createBoard({ ...input, updatedAt: new Date().toISOString() });
+      return withBoard(board.id, () => createFile(board));
+    },
+    deleteBoard(id) {
+      return withBoard(id, async entry => {
+        if (!entry) throw new Error('Board not found');
+        const file = lookup(entry);
+        const { board, userNotes, customFrontmatter } = currentBoard(id, file.path, await host.readFile(file));
+        const filePath = file.path;
+        await host.trashFile(file);
+        deletedEntries.set(id, {
+          filePath, userNotes, customFrontmatterLines: customFrontmatter,
+          lastKnownBoard: entry.lastKnownBoard, deletedBoard: board,
+        });
+        entries.delete(id);
+      });
+    },
+    restoreBoard(board) {
+      // A caller can queue save/rename, delete and recreate together. Follow
+      // the requested title only for a generated name, never a custom path.
+      const pendingEntry = entries.get(board.id);
+      const pendingRename = pendingEntry && pendingEntry.lastKnownBoard.title !== board.title &&
+        pendingEntry.filePath === inFolder(folderPath(host.getSettings().boardsFolder),
+          filenameStem(pendingEntry.lastKnownBoard) + STORYBOARD_MD_SUFFIX);
+      return withBoard(board.id, () => {
+        const deleted = deletedEntries.get(board.id);
+        if (!deleted) return createFile(board);
+        const restored = mergeBoard(deleted.lastKnownBoard, board, deleted.deletedBoard);
+        return createFile(restored, deleted, pendingRename ? undefined : deleted.filePath);
+      });
+    },
+    saveSite(patch) {
+      return withSettings(async ({ site }, commit) => {
+        if (Object.hasOwn(patch, 'title')) {
+          const title = normalizeSiteTitle(patch.title);
+          if (!title) throw new Error('Invalid site title');
+          site.title = title;
+        }
+        if (Object.hasOwn(patch, 'boardOrder')) {
+          if (!isBoardOrder(patch.boardOrder)) throw new Error('Invalid board order');
+          site.boardOrder = [...patch.boardOrder];
+        }
+        await commit();
+        return site;
+      });
+    },
+    async captureUrl(url) {
+      return prepend(await captureUrlInObsidian(url, deps));
+    },
+    async pasteImage(input) {
+      return prepend(await captureImageInObsidian(input, deps));
+    },
+    deleteInboxItem(id) {
+      return withSettings(async (draft, commit) => {
+        const inbox = draft.inbox.filter(item => item.id !== id);
+        if (inbox.length === draft.inbox.length) throw new Error('Inbox item not found');
+        draft.inbox = inbox;
+        await commit();
+      });
+    },
+    promoteInbox(id, boardId, x, y) {
+      return withBoard(boardId, entry => withSettings(async (draft, commit) => {
+        if (!entry) throw new Error('Board not found');
+        const originalInbox = draft.inbox;
+        if (!originalInbox.some(item => item.id === id)) throw new Error('Inbox item not found');
+        const board = await saveBoard(boardId, entry, current => {
+          const result = promoteInboxItemToBoard(originalInbox, current, id, { x, y });
+          if (result.board === current) throw new Error('Cannot promote this item');
+          draft.inbox = result.inbox;
+          return result.board;
+        }, commit);
+        return { board, inbox: draft.inbox };
+      }));
+    },
+    resolveAssetUrl(assetPath) {
+      if (/^(?:https?|data|blob|app|capacitor):/i.test(assetPath)) return assetPath;
+      return host.getResourcePath(assetPath.replace(/^\/+/, ''));
+    },
+    openAsMarkdown(boardId) {
+      const entry = entries.get(boardId);
+      if (entry) host.onOpenAsMarkdown?.(entry.filePath);
+    },
+  };
+}

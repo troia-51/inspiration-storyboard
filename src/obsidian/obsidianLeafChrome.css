@@ -1,0 +1,167 @@
+/* The native header and the React mount are siblings in this leaf. */
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] {
+  position: relative;
+  background: #EFECE6;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"]:has(.sb-app-shell.is-film-mode) {
+  background: #EFE8D5;
+}
+
+/* Match the opaque canvas and mobile stream to the paper beneath the header,
+   and shield inputs/icons from Obsidian Dark Mode variable bleed. */
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root {
+  color-scheme: light;
+  --canvas-bg: #EFECE6;
+  --text-normal: var(--ink);
+  --background-primary: var(--canvas-bg);
+  --background-modifier-form-field-hover: #fff;
+  --input-placeholder-color: var(--ink-muted);
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-app-shell.is-film-mode {
+  --canvas-bg: #EFE8D5;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] > .view-content {
+  height: 100%;
+  padding: 0 !important;
+  margin-top: 0 !important;
+  background: transparent;
+  overflow: hidden;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] > .view-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 44px;
+  z-index: 25;
+  padding: 0 10px;
+  background: transparent !important;
+  border-bottom: none !important;
+  box-shadow: none !important;
+  pointer-events: none;
+  transition: opacity 140ms ease, visibility 140ms;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] > .view-header .view-header-title-container {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] > .view-header .view-header-nav-buttons,
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] > .view-header .view-actions {
+  pointer-events: auto;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] > .view-header .clickable-icon {
+  --icon-opacity: 1;
+  --icon-color: rgba(37, 29, 22, 0.58);
+  --icon-color-hover: #251d16;
+  --icon-color-active: #251d16;
+  --icon-color-focused: #251d16;
+  color: rgba(37, 29, 22, 0.58);
+  background: transparent;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] > .view-header .clickable-icon:hover {
+  color: #251d16;
+  background: rgba(37, 29, 22, 0.08);
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"]:has(.sb-app-shell:not([data-overlay="none"])) > .view-header {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"]:has(.sb-app-shell:not([data-overlay="none"])) > .view-header .view-header-nav-buttons,
+.workspace-leaf-content[data-type="inspiration-storyboard-view"]:has(.sb-app-shell:not([data-overlay="none"])) > .view-header .view-actions,
+.workspace-leaf-content[data-type="inspiration-storyboard-view"]:has(.sb-app-shell:not([data-overlay="none"])) > .view-header .clickable-icon {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-leaf-content[data-type="inspiration-storyboard-view"] > .view-header {
+    transition: none;
+  }
+}
+
+/* Reserve 78px on each side for native navigation and actions. */
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-topbar {
+  top: 6px;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100cqw - 156px);
+  min-height: 32px;
+  padding: 3px 8px;
+  z-index: 30;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-workspace-bar {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-newboard-popover {
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(380px, calc(100cqw - 32px));
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-newboard-popover .sb-field-input {
+  min-width: 0;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-app-shell.is-mobile .sb-mobile-stream {
+  padding-top: 52px;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-mobile-search {
+  color: var(--ink);
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-zoom-pill button {
+  padding: 0;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-hud-right {
+  bottom: 26px;
+  /* The native status bar can be 27px tall with its border. */
+  padding-bottom: 6px;
+}
+
+/* A split leaf can be much narrower than the desktop window. Keep the zoom
+   controls above the toolbar when the two no longer fit side by side. */
+@container (max-width: 920px) {
+  .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-hud-right {
+    bottom: 74px;
+    padding-bottom: 0;
+  }
+}
+
+@container (max-width: 740px) {
+  .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-workspace-bar,
+  .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-toolbar {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-ws-title {
+    max-width: clamp(56px, 100cqw - 520px, 200px);
+  }
+
+  .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-ws-title > * {
+    min-width: 0;
+  }
+
+  .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-board-tabs {
+    min-width: 72px;
+  }
+}

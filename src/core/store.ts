@@ -1,0 +1,283 @@
+import type {
+  AINoteCard, BoardDocument, CanvasItem, CanvasNode, Connection, InboxItem,
+  JudgmentNoteCard, RedlineStroke, SourceKind, StarRating, Verdict,
+} from './types.ts';
+import { isCanvasItem, isRedlineStroke, isStarRating, isValidBoardSlug, isValidId } from './types.ts';
+import { INBOX_CARD_WIDTH } from './inboxDrag.ts';
+
+type Position = Pick<CanvasNode, 'x' | 'y'>;
+type NoteInput<T extends CanvasNode> = Omit<T, 'id' | 'width'> & Partial<Pick<T, 'id' | 'width'>>;
+type Patch<T> = Partial<Omit<T, 'id'>>;
+
+// Clocks belong to persistence. Replaying the same operation on a board is deterministic.
+export function createBoard(input: Pick<BoardDocument, 'slug' | 'title' | 'updatedAt'> &
+  Partial<Pick<BoardDocument, 'id' | 'description' | 'published'>>): BoardDocument {
+  const { slug, id = slug, title, updatedAt, description = '', published = false } = input;
+  if (!isValidBoardSlug(slug) || !isValidId(id)) throw new Error('Invalid board identifier');
+  if (!title.trim()) throw new Error('Invalid board title');
+  return { id, slug, title, description, updatedAt, published, items: [], aiNotes: [], judgmentNotes: [], connections: [] };
+}
+
+export function renameBoard(board: BoardDocument, title: string): BoardDocument {
+  return title.trim() ? { ...board, title } : board;
+}
+
+export function setBoardPublished(board: BoardDocument, published: boolean): BoardDocument {
+  return { ...board, published };
+}
+
+export function nodeIds(board: BoardDocument) {
+  return new Set([...board.items, ...board.aiNotes, ...board.judgmentNotes].map(node => node.id));
+}
+
+// Strokes reserve IDs on the canvas but are never connection endpoints.
+function drawableIds(board: BoardDocument) {
+  const ids = nodeIds(board);
+  for (const stroke of board.strokes ?? []) ids.add(stroke.id);
+  return ids;
+}
+
+function nextId(prefix: string, ids: Set<string>) {
+  let n = 1;
+  while (ids.has(prefix + n)) n++;
+  return prefix + n;
+}
+
+function patchById<T extends { id: string }>(list: T[], id: string, patch: Patch<T>, valid?: (entry: T) => boolean): T[] {
+  const index = list.findIndex(entry => entry.id === id);
+  if (index < 0) return list;
+  const updated = { ...list[index], ...patch, id };
+  if (valid && !valid(updated)) return list;
+  const copy = list.slice();
+  copy[index] = updated;
+  return copy;
+}
+
+export function moveNode(board: BoardDocument, nodeId: string, x: number, y: number): BoardDocument {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return board;
+  for (const key of ['items', 'aiNotes', 'judgmentNotes'] as const) {
+    const nodes = patchById<CanvasNode>(board[key], nodeId, { x, y });
+    if (nodes !== board[key]) return { ...board, [key]: nodes };
+  }
+  return board;
+}
+
+export function updateItem(board: BoardDocument, itemId: string, patch: Patch<CanvasItem>): BoardDocument {
+  const normalized = patch.url === '' ? { ...patch, url: undefined } : patch;
+  const items = patchById(board.items, itemId, normalized, isCanvasItem);
+  return items === board.items ? board : { ...board, items };
+}
+
+export function setItemVerdict(board: BoardDocument, itemId: string, verdict: Verdict): BoardDocument {
+  return updateItem(board, itemId, { verdict });
+}
+
+export function setItemRating(board: BoardDocument, itemId: string, rating: StarRating): BoardDocument {
+  if (!isStarRating(rating)) return board;
+  const item = board.items.find(entry => entry.id === itemId);
+  if (!item || item.rating === rating) return board;
+  return updateItem(board, itemId, { rating });
+}
+
+// Retain separately authored notes when their source is removed.
+export function detachNotesFromSources(board: BoardDocument, removed: ReadonlySet<string>): BoardDocument {
+  if (!removed.size) return board;
+  function detach<T extends AINoteCard | JudgmentNoteCard>(notes: T[]) {
+    return notes.map(note => note.sourceItemId && removed.has(note.sourceItemId)
+      ? { ...note, sourceItemId: undefined } : note);
+  }
+  return { ...board, aiNotes: detach(board.aiNotes), judgmentNotes: detach(board.judgmentNotes) };
+}
+
+export function deleteNode(board: BoardDocument, nodeId: string): BoardDocument {
+  if (!nodeIds(board).has(nodeId)) return board;
+  return detachNotesFromSources({
+    ...board,
+    items: board.items.filter(item => item.id !== nodeId),
+    aiNotes: board.aiNotes.filter(note => note.id !== nodeId),
+    judgmentNotes: board.judgmentNotes.filter(note => note.id !== nodeId),
+    connections: board.connections.filter(edge => edge.fromId !== nodeId && edge.toId !== nodeId),
+  }, new Set([nodeId]));
+}
+
+export function addConnection(board: BoardDocument, fromId: string, toId: string,
+  label?: string, style?: Connection['style']): BoardDocument {
+  const ids = nodeIds(board);
+  if (fromId === toId || !ids.has(fromId) || !ids.has(toId) ||
+    board.connections.some(edge => edge.fromId === fromId && edge.toId === toId)) return board;
+  const id = nextId('edge-', new Set([...board.connections, ...(board.strokes ?? [])].map(entry => entry.id)));
+  const edge = { id, fromId, toId, label, style };
+  return { ...board, connections: [...board.connections, edge] };
+}
+
+export function updateConnectionLabel(board: BoardDocument, connId: string, label: string): BoardDocument {
+  const connections = patchById(board.connections, connId, { label });
+  return connections === board.connections ? board : { ...board, connections };
+}
+
+export function deleteConnection(board: BoardDocument, connId: string): BoardDocument {
+  const connections = board.connections.filter(edge => edge.id !== connId);
+  return connections.length === board.connections.length ? board : { ...board, connections };
+}
+
+function reservedStrokeIds(board: BoardDocument) {
+  const ids = drawableIds(board);
+  for (const edge of board.connections) ids.add(edge.id);
+  return ids;
+}
+
+function copyStroke({ points, kind, seed, ...fields }: RedlineStroke): RedlineStroke {
+  // A pointer handler may reuse its point buffer for the next gesture.
+  const copy: RedlineStroke = { ...fields, points: points.map(([x, y]) => [x, y]) };
+  if (kind !== undefined) copy.kind = kind;
+  if (seed !== undefined) copy.seed = seed;
+  return copy;
+}
+
+export function addStroke(board: BoardDocument, input: Omit<RedlineStroke, 'id'> & { id?: string }): BoardDocument {
+  const ids = reservedStrokeIds(board);
+  const id = input?.id === undefined ? nextId('stroke-', ids) : input.id;
+  const stroke = { ...input, id };
+  if (ids.has(id) || !isRedlineStroke(stroke)) return board;
+  return { ...board, strokes: [...(board.strokes ?? []), copyStroke(stroke)] };
+}
+
+export function deleteStroke(board: BoardDocument, strokeId: string): BoardDocument {
+  return deleteStrokes(board, [strokeId]);
+}
+
+export function deleteStrokes(board: BoardDocument, strokeIds: ReadonlySet<string> | readonly string[]): BoardDocument {
+  if (!board.strokes?.length) return board;
+  const ids = 'has' in strokeIds ? strokeIds : new Set(strokeIds);
+  if (!ids.size) return board;
+  const strokes = board.strokes.filter(stroke => !ids.has(stroke.id));
+  return strokes.length === board.strokes.length ? board : { ...board, strokes };
+}
+
+export function restoreStrokes(board: BoardDocument, strokesToRestore: readonly RedlineStroke[]): BoardDocument {
+  if (!strokesToRestore.length) return board;
+  const ids = reservedStrokeIds(board);
+  const restored: RedlineStroke[] = [];
+  for (const stroke of strokesToRestore) {
+    if (!isRedlineStroke(stroke) || ids.has(stroke.id)) continue;
+    ids.add(stroke.id);
+    restored.push(copyStroke(stroke));
+  }
+  return restored.length ? { ...board, strokes: [...(board.strokes ?? []), ...restored] } : board;
+}
+
+export function restoreStrokesAt(
+  board: BoardDocument,
+  entries: ReadonlyArray<{ index: number; stroke: RedlineStroke }>,
+): BoardDocument {
+  if (!entries.length) return board;
+  const ids = reservedStrokeIds(board);
+  const valid: Array<{ index: number; stroke: RedlineStroke }> = [];
+  for (const entry of entries) {
+    if (!isRedlineStroke(entry.stroke) || ids.has(entry.stroke.id)) continue;
+    ids.add(entry.stroke.id);
+    valid.push({ index: Math.max(0, Math.floor(entry.index)), stroke: copyStroke(entry.stroke) });
+  }
+  if (!valid.length) return board;
+  valid.sort((a, b) => a.index - b.index);
+  const next = [...(board.strokes ?? [])];
+  for (const { index, stroke } of valid) {
+    next.splice(Math.min(index, next.length), 0, stroke);
+  }
+  return { ...board, strokes: next };
+}
+
+export function undoLastStroke(board: BoardDocument): BoardDocument {
+  return board.strokes?.length ? { ...board, strokes: board.strokes.slice(0, -1) } : board;
+}
+
+export function clearStrokes(board: BoardDocument): BoardDocument {
+  return board.strokes?.length ? { ...board, strokes: [] } : board;
+}
+
+function validNote(board: BoardDocument, note: AINoteCard | JudgmentNoteCard) {
+  return isValidId(note.id) && Number.isFinite(note.x) && Number.isFinite(note.y) &&
+    Number.isFinite(note.width) && note.width > 0 &&
+    (note.sourceItemId === undefined || board.items.some(item => item.id === note.sourceItemId));
+}
+
+export function addJudgmentNote(board: BoardDocument, input: NoteInput<JudgmentNoteCard>): BoardDocument {
+  const ids = drawableIds(board);
+  const note = { ...input, id: input.id ?? nextId('judgment-', ids), width: input.width ?? 260 };
+  if (ids.has(note.id) || !validNote(board, note)) return board;
+  return { ...board, judgmentNotes: [...board.judgmentNotes, note] };
+}
+
+export function updateJudgmentNote(board: BoardDocument, noteId: string, text: string): BoardDocument {
+  const judgmentNotes = patchById(board.judgmentNotes, noteId, { text });
+  return judgmentNotes === board.judgmentNotes ? board : { ...board, judgmentNotes };
+}
+
+export function addAINote(board: BoardDocument, input: NoteInput<AINoteCard>): BoardDocument {
+  const ids = drawableIds(board);
+  const note = { ...input, id: input.id ?? nextId('ai-', ids), width: input.width ?? 320 };
+  if (ids.has(note.id) || !validNote(board, note)) return board;
+  return { ...board, aiNotes: [...board.aiNotes, note] };
+}
+
+export function updateAINote(board: BoardDocument, noteId: string, patch: Patch<AINoteCard>): BoardDocument {
+  const aiNotes = patchById(board.aiNotes, noteId, patch);
+  return aiNotes === board.aiNotes || !aiNotes.every(note => validNote(board, note)) ? board : { ...board, aiNotes };
+}
+
+export function promoteInboxItemToBoard(inbox: InboxItem[], board: BoardDocument, inboxItemId: string, pos: Position) {
+  const source = inbox.find(entry => entry.id === inboxItemId);
+  if (!source || drawableIds(board).has(source.id) || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+    return { inbox, board };
+  }
+  const item: CanvasItem = { ...source, x: pos.x, y: pos.y, width: INBOX_CARD_WIDTH, verdict: 'none' };
+  return {
+    inbox: inbox.filter(entry => entry.id !== source.id),
+    board: { ...board, items: [...board.items, item] },
+  };
+}
+
+export interface StreamFilters {
+  boardId?: string;
+  sourceKind?: SourceKind | 'all';
+  verdict?: Verdict | 'all';
+  query?: string;
+}
+
+function matchingNotes(board: BoardDocument, query: string) {
+  const matches = new Set<string>();
+  const sources = new Set<string>();
+  const contains = (field: unknown) => typeof field === 'string' && field.toLowerCase().includes(query);
+  for (const note of [...board.aiNotes, ...board.judgmentNotes]) {
+    const matched = 'text' in note ? contains(note.text) : contains(note.title) || contains(note.commentary) ||
+      Object.entries(note.breakdown).some(([key, value]) => key !== 'sourceKind' && contains(value));
+    if (!matched) continue;
+    matches.add(note.id);
+    if (note.sourceItemId) sources.add(note.sourceItemId);
+  }
+  for (const { fromId, toId } of board.connections) {
+    if (matches.has(fromId)) sources.add(toId);
+    if (matches.has(toId)) sources.add(fromId);
+  }
+  return sources;
+}
+
+export function filterItemsForStream(boards: BoardDocument[], filters: StreamFilters = {}) {
+  const { boardId, sourceKind, verdict } = filters;
+  const query = filters.query?.trim().toLowerCase();
+  return boards.flatMap(board => {
+    if (boardId && boardId !== 'all' && board.id !== boardId) return [];
+    const linked = query ? matchingNotes(board, query) : undefined;
+    return board.items.filter(item => {
+      if (sourceKind && sourceKind !== 'all' && item.sourceKind !== sourceKind) return false;
+      if (verdict && verdict !== 'all' && item.verdict !== verdict) return false;
+      if (!query || linked?.has(item.id)) return true;
+      const { xData, githubData } = item;
+      return [item.title, item.description, item.notes, ...item.tags, item.screenshotData?.caption,
+        xData?.text, xData?.authorName, xData && '@' + xData.handle, xData?.article?.title,
+        xData?.article?.previewText, githubData?.description, githubData?.owner, githubData?.repo,
+        githubData?.language, ...(githubData?.topics ?? []), item.pinterestData?.description]
+        .some(field => field?.toLowerCase().includes(query));
+    }).map(item => ({ board, item }));
+  });
+}

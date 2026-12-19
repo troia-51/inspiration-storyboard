@@ -1,0 +1,234 @@
+{
+  "id": "agent-spec-debate",
+  "description": "Thariq and Lauren debate how to start complex projects with coding agents.",
+  "published": true,
+  "items": [
+    {
+      "id": "guide",
+      "url": "https://x.com/trq212/status/2073100352921215386",
+      "sourceKind": "x",
+      "title": "A Field Guide to Fable: Finding Your Unknowns",
+      "tags": [
+        "Agents",
+        "Iteration",
+        "Specs"
+      ],
+      "createdAt": "2026-12-18T15:33:45.174Z",
+      "thumbnailAsset": "/content/assets/b25155a5fae6b1b80b68cff2efa22faa.jpg",
+      "xData": {
+        "tweetId": "2073100352921215386",
+        "handle": "trq212",
+        "authorName": "Thariq",
+        "verified": true,
+        "text": "Working with Claude Fable 5 keeps re-teaching me an old lesson: the map is not the territory.\n\nThe map, a representation of the work to be done, is my prompts and skills and context, it’s what I give Claude. The territory is where the work needs to happen, the codebase, the real world, its actual constraints.\n\nThe difference between the map and the territory is what I call unknowns. When Claude runs into an unknown, it needs to make a decision based on its best guess of what I want. The more work being done, the more unknowns Claude might run into\n\nFable is the first model where I find the quality of the work is bottlenecked by my ability to clarify its unknowns.\n\nImportantly, just planning ahead isn’t always enough. You can find unknowns deep in implementation, or your unknowns may point you to the fact that you should actually be solving the problem in a different way altogether.\n\nI’ve found that working with Fable is an iterative process of discovering my unknowns before, during, and after implementation.\n\nI've made some example artifacts for finding unknowns here, but be sure to come back to build the intuition for when to use them.\n\nKnowing your unknowns\n\nWhat are your unknowns? When I come to Claude with a problem I tend to break it down in 4 ways:\n\nKnown Knowns: This is essentially what is in my prompt. What do I tell the agent that I want?\n\nKnown Unknowns: What haven't I figured out yet, but I’m aware that I haven’t?\n\nUnknown Knowns: What's so obvious I’d never write it down, but would recognize it if I saw it?\n\nUnknown Unknowns: What haven't I considered at all? What knowledge am I not aware of? Do I know how good something can be?\n\nThe best agentic coders are good have relatively few unknowns. Watching someone like Boris or Jarred prompt, it is obvious to me that they know what they want in-detail. They are deeply in-sync with both the codebase and the model behaviors.\n\nBut they also assume unknowns. In many ways, reducing and planning for your unknowns is the skill of agentic coding. But luckily, this is a skill you can improve at, by working with Claude.\n\nHelp Claude help you\n\nInstructing Claude is a delicate balance. If you are too specific, Claude will follow your instructions even when a pivot may be more appropriate. If you are too vague, Claude will often make choices and assumptions based on industry best practices that may not be a fit for your task.\n\nWhen you don’t account for your unknowns you fail both ways. You don't know when the path will be filled with obstacles and you don’t know when the path will be clear, but you still want Claude to veer.\n\nClaude can help you discover your unknowns faster. It can search through your codebase and the internet extremely quickly and it knows much more about the average topic than you. It can also iterate from failure faster.\n\nThe most important part of this process is to give Claude context about your starting point. For example, tell it where you are in your thought process; disclose your experience with the problem and codebase; and let it work with you like a thought partner.\n\nI've previously written about using HTML with Claude, in almost all of these cases, a HTML artifact is the best way to visualize and represent it.\n\nIn this article I detail some of the patterns I use to uncover these unknowns. I don't use every technique each time, but it's a useful collection of techniques to have.\n\nPre-implementation\n\nBlind Spot Pass\n\nWhen starting work, one of the most useful things you can do is understand your blindspots. For example, if you’re writing a feature in a new part of the codebase or using Claude to help you with unfamiliar work like iterating on a design, you’re likely to have a lot of unknown unknowns.\n\nYou may not know what questions to ask, what good looks like, what historical work has been done or what potholes to avoid.\n\nTo do this, you can ask Claude to help you find your unknown unknowns and explain them to you. I like to use the literal words “blindspot pass” and “unknown unknowns”. Giving it context on who you are and what you know is usually important for\n\nExample Prompts:\n\n“I'm working on adding a new auth provider but I know nothing about the auth modules in this codebase. Can you do a blindspot pass to help me figure out my relevant unknown unknowns and help me prompt you better.”\n\n“I don’t know what color grading is but I need to grade this video. Can you teach me to understand my unknown unknowns about color grading, so that I can prompt better?”\n\nBrainstorms and prototypes\n\nWhen I’m working in an area with a lot of unknown knowns, involving criteria I only know to define when I see it, I like to ask Claude to brainstorm and prototype with me.\n\nIt’s extremely valuable to identify and verbalize unknown knowns early during prototyping, because finding them out during implementation can be (relatively) expensive. Small changes in a feature or spec can cause drastically different implementations in code and it can be more difficult for your agent to revert previous changes.\n\nFor example, you may just want to see how a button added to a frame looks without having to wire up a backend route or maintaining additional state in the frontend.\n\nVisual design is something that for me is difficult to articulate, but I know what I want when I see it. In these cases, I’ll ask for several design approaches to an artifact.\n\nI also start almost every coding session with an exploration or brainstorming phase. This helps me start with intent to define the project’s scope. Claude often finds high-value approaches I would have missed and sometimes misses the forest through the trees. Brainstorming prevents me from setting too narrow or too wide a scope.\n\nExample prompts:\n\n\"I want a dashboard for this data but I have no visual taste and don't know what's possible. Make me an HTML page with 4 wildly different design directions so I can react to them.”\n\n“Before wiring anything up, make a single HTML file mocking the new editor toolbar with fake data. I want to react to the layout before you touch the treal app.\"\n\n\"Here's my rough problem: users churn after onboarding. Search the codebase and brainstorm 10 places we could intervene, from cheapest to most ambitious. I'll tell you which ones resonate.\"\n\nInterviews\n\nOnce I’ve done sufficient brainstorming, I likely still have unknowns.\n\nIn this case, I ask Claude to interview me about any unknowns or ambiguities. When asking Claude to interview you, try and give it context about your problem to guide its questions. Here are some examples.\n\nExample prompts:\n\n\"Interview me one question at a time about anything ambiguous, prioritize questions where my answer would change the architecture.\"\n\nReferences\n\nSometimes you can’t describe what you want in detail. For example, you might not have the language or it might be so complicated that it would take you quite a while.\n\nIn this case, the best answer is a reference. While you can include diagrams, documentation or pictures, the absolute best reference is source code.\n\nIf you have a library that implements something in a certain way or a design component you really like, just point Fable at the folder and tell it what to look for, even if it’s in a different language.\n\nThis is also the way Claude Design works. You don't have to hand it a file (although you can do that too). You can point it at a module on a website you like, and it reads the underlying code, not just the screenshot. This provides much richer detail around the markup, structure, and how the component is actually built.\n\nExample prompts:\n\nThis Rust crate in vendor/rate-limiter implements the exact backoff behavior I want. Read it and reimplement the same semantics in our TypeScript API client.\n\nImplementation Plans\n\nWhen I think I’m ready to implement, I tend to ask Claude to put together an implementation plan for me to review that focuses on the parts that might be most likely to change, for example to review data models, type interfaces or UX flows. This allows Claude to surface things I might actually need to alter.\n\nExample Prompts:\n\nWrite an implementation plan in HTML, but lead with the decisions I'm most likely to tweak with: data model changes, new type interfaces, and anything user-facing. Bury the mechanical refactoring at the bottom, I trust you on that part.\"\n\nDuring implementation\n\nImplementation notes\n\nOnce I am satisfied with my plan, I make a new session and pass any artifacts to the prompt. For example, I might pass in a spec file and a prototype and ask an agent to implement it.\n\nBut the truth is that no matter how much planning you do, there are always unknown unknowns lurking. The agent may find during its work that it needs to take a different tack due to an edge case it found in the code.\n\nI ask Claude Code to keep a temporary ‘implementation-notes.md’ (or .html) file where it keeps track of decisions it makes so we can learn from our next attempt.\n\nExample prompts:\n\n\"Keep an implementation-notes.md file. If you hit an edge case that forces you to deviate from the plan, pick the conservative option, log it under 'Deviations', and keep going.\"\n\nPost implementation\n\nPitches and explainers\n\nOne of the most important parts of shipping something is getting buy-in and approvals.  Building pitch and explainer artifacts in the final document helps:\n\nAccelerate understanding when reviewers start with the same unknowns you did\n\nAccelerate approvals when experts want to see you accounted for the unknowns and common failure points they would have anticipated\n\nExample prompts:\n\n\"Package the prototype, the spec, and the implementation notes into a single doc I can drop in Slack to get buy-in. Lead with the demo GIF.\"\n\nQuizzes\n\nAfter a long working session, Claude might have accomplished a lot more than I realized. Reading the code diffs can only give me a light understanding of what happened, since much of the behavior will depend on existing code paths.\n\nAsking Claude to quiz me about the change after giving me a bunch of context helps me understand what happens. I only merge after I pass the quiz perfectly.\n\nExample prompts:\n\n“I want to make sure I understand everything that's happened in this change. Give me a HTML report on the changes for me to read and understand with context, intuition, what was done, etc. and a quiz at the bottom on the changes that I must pass.”\n\nHow this comes together: launching Fable\n\nThe launch video for Fable was edited entirely by Claude Code. This was a new domain for me and I’m by no means an expert.\n\nSo I started with what I did know. I knew that Claude could use code to edit videos and transcribe them, but I wasn’t sure if it was accurate enough. I then asked Claude to explain to me how transcription like Whisper worked, and whether I would be able to accurately cut out things like ums or large pauses using ffmpeg.\n\nI wanted Claude to create a UI that was timed with the words I was saying, but wasn’t sure if it would be able to so I asked Claude to create a prototype video using Remotion and a transcription to see if it would work.\n\nFinally, the video itself looked a bit muted, which I knew was the result of color grading but I didn’t really know what color grading was. My first pass attempt was to try and get Claude to do a few variations to pick, but I realized that I didn’t know what “good” looked like when it came to color grading. So instead, I asked Claude to teach me about color grading to discover my unknowns.\n\nYou can watch a more in-depth explanation on that here.\n\nMatching the Map and Territory\n\nThe better models get, the more you can achieve with the right approach. When a long-horizon task comes back wrong, it's likely you need to spend more time defining your unknowns or creating an implementation plan that allows for Claude to improvise through them.\n\nEvery explainer, brainstorm, interview, prototype, and reference is a cheap way to find out what you didn't know before it gets expensive to fix.\n\nSo start your next project by asking Claude to help you find your unknowns.",
+        "createdAt": "Fri Jul 03 17:43:35 +0000 2026",
+        "metrics": {
+          "replies": 266,
+          "reposts": 1223,
+          "likes": 9637,
+          "views": 3826786
+        },
+        "avatarAsset": "/content/assets/de70ba3dad0eef1c5196e5e8dda652f3.jpg",
+        "mediaAssets": [
+          "/content/assets/f43e2212c644b1292148f97fdb210a28.jpg",
+          "/content/assets/750d6d5367ca4c81e9d23a90339c9a68.jpg",
+          "/content/assets/9c8b233637c46b5270e941ae7f4bbbca.jpg",
+          "/content/assets/b953495159c2cffd8d09437f4f293249.jpg",
+          "/content/assets/3c3d5095621670dfd8c5fba0ba1be795.jpg"
+        ],
+        "article": {
+          "title": "A Field Guide to Fable: Finding Your Unknowns",
+          "previewText": "Working with Claude Fable 5 keeps re-teaching me an old lesson: the map is not the territory.\nThe map, a representation of the work to be done, is my prompts and skills and context, it’s what I give",
+          "coverAsset": "/content/assets/b25155a5fae6b1b80b68cff2efa22faa.jpg"
+        }
+      },
+      "x": 240,
+      "y": 60,
+      "width": 412,
+      "verdict": "none"
+    },
+    {
+      "id": "feedback",
+      "url": "https://x.com/poteto/status/2132243920314872156",
+      "sourceKind": "x",
+      "title": "@trq212 i like not having a spec and keeping it fluid and iterative. i almost always learn more about what i want as it'",
+      "tags": [
+        "Agents",
+        "Iteration",
+        "Specs"
+      ],
+      "createdAt": "2026-12-18T15:33:52.071Z",
+      "xData": {
+        "tweetId": "2132243920314872156",
+        "handle": "poteto",
+        "authorName": "lauren",
+        "verified": true,
+        "text": "@trq212 i like not having a spec and keeping it fluid and iterative. i almost always learn more about what i want as it's being built, so getting to the first moment i can give critical feedback on something tangible is what i try to get to first",
+        "createdAt": "Sun Dec 13 22:39:00 +0000 2026",
+        "metrics": {
+          "replies": 69,
+          "reposts": 45,
+          "likes": 1554,
+          "views": 81401
+        },
+        "avatarAsset": "/content/assets/0d9bd45d598ec588cc2992553a485818.jpg",
+        "mediaAssets": []
+      },
+      "x": 1095,
+      "y": 583,
+      "width": 412,
+      "verdict": "keep"
+    },
+    {
+      "id": "reply",
+      "url": "https://x.com/trq212/status/2132248324430610777",
+      "sourceKind": "x",
+      "title": "@poteto yeah I think I was not quite expecting this to pop off like it did, but I think I'm using the word spec here to ",
+      "tags": [
+        "Agents",
+        "Iteration",
+        "Specs"
+      ],
+      "createdAt": "2026-12-18T15:33:53.637Z",
+      "xData": {
+        "tweetId": "2132248324430610777",
+        "handle": "trq212",
+        "authorName": "Thariq",
+        "verified": true,
+        "text": "@poteto yeah I think I was not quite expecting this to pop off like it did, but I think I'm using the word spec here to be like \"a thoughtful prompt, high entropy tasks require longer prompts\" \n\nhttps://x.com/trq212/status/2132229260370989078",
+        "createdAt": "Sun Dec 13 22:56:30 +0000 2026",
+        "metrics": {
+          "replies": 9,
+          "reposts": 2,
+          "likes": 289,
+          "views": 43591
+        },
+        "avatarAsset": "/content/assets/de70ba3dad0eef1c5196e5e8dda652f3.jpg",
+        "mediaAssets": []
+      },
+      "x": 609,
+      "y": 1032,
+      "width": 412,
+      "verdict": "none"
+    },
+    {
+      "id": "threads",
+      "url": "https://x.com/trq212/status/2132229260370989078",
+      "sourceKind": "x",
+      "title": "Yeah lots of ways to work, specs can get out of date and generally don’t encourage putting them in the repo.",
+      "tags": [
+        "Agents",
+        "Iteration",
+        "Specs"
+      ],
+      "createdAt": "2026-12-18T15:33:55.206Z",
+      "xData": {
+        "tweetId": "2132229260370989078",
+        "handle": "trq212",
+        "authorName": "Thariq",
+        "verified": true,
+        "text": "Yeah lots of ways to work, specs can get out of date and generally don’t encourage putting them in the repo.\n\nBut I think if you’re doing original work that can’t be described succinctly (eg find the security vulnerabilities, make Mario kart but with frogs, convert this codebase into rust), you should expect to write a lot more about what you think you want.",
+        "createdAt": "Sun Dec 13 21:40:45 +0000 2026",
+        "metrics": {
+          "replies": 4,
+          "reposts": 3,
+          "likes": 176,
+          "views": 60056
+        },
+        "avatarAsset": "/content/assets/de70ba3dad0eef1c5196e5e8dda652f3.jpg",
+        "mediaAssets": []
+      },
+      "x": 1605,
+      "y": 1217,
+      "width": 412,
+      "verdict": "none"
+    }
+  ],
+  "aiNotes": [
+    {
+      "id": "guide-read",
+      "sourceItemId": "guide",
+      "title": "Which unknowns to surface first?",
+      "x": 764,
+      "y": 133,
+      "width": 380,
+      "commentary": "My read: Thariq frames prompting as mapping unknowns before the agent guesses silently. Risk: maps go stale the second real code pushes back.\n\nQuestions:\n1. Which 3 unknowns actually break the build if guessed wrong?\n2. Which ones only show up once you click a live prototype?",
+      "breakdown": {
+        "sourceKind": "x",
+        "problem": "When the brief leaves a decision open, the agent makes it.",
+        "tradeoff": "Code reveals constraints. A working prototype can reveal preferences.",
+        "agentPattern": "Ask the agent which three assumptions could break the workflow.",
+        "boundary": "Revisit assumptions as soon as the code contradicts them."
+      }
+    },
+    {
+      "id": "spec-analysis",
+      "title": "Where to lock invariants vs. prototype?",
+      "x": 137,
+      "y": 1227,
+      "width": 400,
+      "commentary": "Here's where I'd draw the line. If I drag a card and reload, it has to stay put. I'd write that into the spec.\n\nShould the card snap to a grid? Give me ten seconds with both versions and I'll tell you more than I could in a page of notes.",
+      "breakdown": {
+        "sourceKind": "x",
+        "problem": "A card must stay where you drop it, even after a reload.",
+        "tradeoff": "Try free placement and grid snapping before choosing a default.",
+        "agentPattern": "Have the agent save card positions on drop, then prototype both options.",
+        "boundary": "Keep saved positions intact as you fine-tune the drag behavior."
+      }
+    }
+  ],
+  "judgmentNotes": [
+    {
+      "id": "pink-poteto",
+      "sourceItemId": "feedback",
+      "x": 1596,
+      "y": 930,
+      "width": 270,
+      "text": "I love Lauren's angle here: get to something tangible first so real feedback starts. Don't write a 5-page spec in the dark."
+    },
+    {
+      "id": "my-next-test",
+      "sourceItemId": "threads",
+      "x": 71,
+      "y": 1482,
+      "width": 300,
+      "text": "My operating rule: lock only the 3 invariants that cannot break, ship one runnable slice immediately, then iterate with real screenshots."
+    }
+  ],
+  "connections": [
+    {
+      "id": "guide-feedback",
+      "fromId": "guide",
+      "toId": "feedback",
+      "style": "curved"
+    },
+    {
+      "id": "feedback-reply",
+      "fromId": "feedback",
+      "toId": "reply",
+      "style": "curved"
+    },
+    {
+      "id": "threads-spec-analysis",
+      "fromId": "threads",
+      "toId": "spec-analysis",
+      "style": "curved"
+    },
+    {
+      "id": "edge-1",
+      "fromId": "spec-analysis",
+      "toId": "my-next-test",
+      "style": "curved"
+    },
+    {
+      "id": "edge-2",
+      "fromId": "feedback",
+      "toId": "pink-poteto",
+      "style": "curved"
+    }
+  ],
+  "slug": "agent-spec-debate",
+  "title": "Spec First vs. Iterate Live",
+  "strokes": [],
+  "updatedAt": "2026-12-19T15:23:54.136Z"
+}

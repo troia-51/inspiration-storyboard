@@ -5,21 +5,33 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
+    "build:obsidian": "tsc --noEmit && node scripts/build-obsidian-plugin.mjs",
+    "build:web:only": "vite build",
+    "build:obsidian:only": "node scripts/build-obsidian-plugin.mjs",
+    "build:all": "npm run typecheck && npm run build:web:only && npm run build:obsidian:only",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "test": "vitest run",
     "test:watch": "vitest",
-    "seed:x": "node scripts/seed-real-x.mjs"
+    "seed:x": "node scripts/seed-real-x.mjs",
+    "verify": "node scripts/verify-prove-it.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/shantell-sans": "^5.3.1",
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
+    "obsidian": "^1.16.0",
+    "playwright-core": "^1.66.1",
     "typescript": "^5.7.2",
     "vite": "^6.0.6",
     "vitest": "^2.1.8"

@@ -1,0 +1,1313 @@
+{
+  "id": "making-of-storyboard",
+  "slug": "making-of-storyboard",
+  "title": "Build Log & Decisions",
+  "description": "Step-by-step chronological visual archive of every decision, reference video/frame, rejected anti-pattern, throwaway prototype, and 11-round iteration.",
+  "published": true,
+  "updatedAt": "2026-12-20T02:10:00.000Z",
+  "items": [
+    {
+      "id": "ref-video-loop",
+      "sourceKind": "screenshot",
+      "title": "00a · Reference Footage: Thariq Storyboard (38s Loop)",
+      "description": "Our visual north star cut directly from the 38-second Thariq Storyboard reference video into a live looping plate.\n\nWhy this became the benchmark: instead of a generic personal portfolio or text-only bookmark folder like Flomo, the workspace holds primary visual evidence directly on an infinite #EDEAE7 dot-grid desk.\n\nKey spatial cues: calm 78% opening framing, crisp source cards with outer star captions, shared-trunk navy curves, cool-lavender AI reads, and overlapping rose-pink personal judgment notes.",
+      "thumbnailAsset": "/content/assets/making-of-ref-video.webp",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-ref-video.webp",
+        "caption": "00a · Reference Video Loop (38s Thariq Storyboard)"
+      },
+      "tags": [
+        "Reference",
+        "Video",
+        "North Star"
+      ],
+      "notes": "Start from a real spatial reference so taste decisions stay concrete.",
+      "createdAt": "2026-12-18T10:11:00.000Z",
+      "x": 60,
+      "y": 60,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "ref-pink-zoom",
+      "sourceKind": "screenshot",
+      "title": "00b · Reference Keyframe: Overlapping Pink Notes",
+      "description": "Zoomed keyframe from the reference footage showing how personal judgment notes sit physically above source plates without crowding the typography.\n\nForensic targets extracted here: unified handwritten Shantell Sans across notes and captions, double-edge crimson KEEP frames, crimson cross-outs for anti-patterns, and generous breathing room between columns.",
+      "thumbnailAsset": "/content/assets/making-of-ref-pink-zoom.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-ref-pink-zoom.png",
+        "caption": "00b · Reference Keyframe: Overlapping Pink Notes"
+      },
+      "tags": [
+        "Reference",
+        "Typography",
+        "Rhythm"
+      ],
+      "notes": "Let personal takeaways overlap corners like real sticky notes.",
+      "createdAt": "2026-12-18T10:15:00.000Z",
+      "x": 580,
+      "y": 60,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 4
+    },
+    {
+      "id": "ref-x-card-spec",
+      "sourceKind": "screenshot",
+      "title": "00c · Q8 Target: Zero-Loss Native X Card (@poteto)",
+      "description": "Uploaded during the /grill interview to lock how X posts should appear on the canvas.\n\nDecision: paraphrasing engineering posts into plain text loses the author’s exact framing. We built local FxTwitter metadata capture with cached avatars and media in content/assets/, plus a lossless Cmd+V screenshot fallback.",
+      "thumbnailAsset": "/content/assets/making-of-ref-x-card.jpg",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-ref-x-card.jpg",
+        "caption": "00c · Q8 Target: Native Zero-Loss X Card (@poteto)"
+      },
+      "tags": [
+        "Decisions",
+        "X Cards",
+        "Zero Loss"
+      ],
+      "notes": "Native searchable typography on canvas, full verbatim article inside the opened card.",
+      "createdAt": "2026-12-18T10:55:00.000Z",
+      "x": 1100,
+      "y": 60,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 4
+    },
+    {
+      "id": "step-01-first-canvas",
+      "sourceKind": "screenshot",
+      "title": "01 · First Runnable Canvas (Minimap & Early Chrome)",
+      "description": "Our very first working storyboard build after /grill Q1–Q12.\n\nWhat worked: real 5-post X seed, local persistence, curved edges, and lavender/pink note split.\n\nWhat you immediately spotted as weak: ugly bottom-right minimap, cramped top-left header, awkward button placement, and a generic AI-generated reader drawer.",
+      "thumbnailAsset": "/content/assets/making-of-step-01-first-canvas.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-01-first-canvas.png",
+        "caption": "01 · First Runnable Canvas (Early Minimap & Rough Topbar)"
+      },
+      "tags": [
+        "Step 01",
+        "MVP",
+        "Critique"
+      ],
+      "notes": "Shipping one runnable vertical slice fast revealed every layout flaw immediately.",
+      "createdAt": "2026-12-18T13:41:00.000Z",
+      "x": 60,
+      "y": 600,
+      "width": 410,
+      "verdict": "reject",
+      "rating": 2
+    },
+    {
+      "id": "step-02-pr05-clippings",
+      "sourceKind": "screenshot",
+      "title": "02 · First 5 Anti-Default Reader Mockups -> #5 Clippings",
+      "description": "We listed 10 generic modal clichés, ignored all of them, and built 5 throwaway prototypes behind one switcher (Galley, Diff, Lightbox, Orihon, Clippings).\n\nYou picked #5 Clippings because clipping verbatim quotes directly off the raw post onto the board avoided paraphrase loss.",
+      "thumbnailAsset": "/content/assets/making-of-step-02-pr05-clippings.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-02-pr05-clippings.png",
+        "caption": "02 · Reader V1 Prototypes: Picked #5 Clippings Desk"
+      },
+      "tags": [
+        "Step 02",
+        "Prototypes",
+        "Clippings"
+      ],
+      "notes": "First taste breakthrough: verbatim clipping instead of AI paraphrasing.",
+      "createdAt": "2026-12-18T13:48:00.000Z",
+      "x": 580,
+      "y": 600,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 4
+    },
+    {
+      "id": "gh-rubber-hose",
+      "sourceKind": "github",
+      "url": "https://github.com/finktheartist/rubber-hose-ui",
+      "title": "03 · GitHub Inspiration: finktheartist/rubber-hose-ui",
+      "description": "MIT-licensed 1930s cartoon UI Web Components that gave this studio its playful soul.\n\nWe studied Fink’s source code and gallery tokens (#ecd7ac warm parchment, #251d16 brush ink, zero-blur hard press shadows, programmatic noodle limbs) and integrated all 9 controls: button, toggle, tabs, toast, tooltip, checkbox, slider, rating, and progress.",
+      "tags": [
+        "Step 03",
+        "Rubber Hose UI",
+        "GitHub"
+      ],
+      "notes": "Stage Rubber Hose characters on warm light paper with zero box clipping.",
+      "createdAt": "2026-12-18T22:00:00.000Z",
+      "githubData": {
+        "owner": "finktheartist",
+        "repo": "rubber-hose-ui",
+        "description": "1930s rubber-hose animated Web Components (24fps canvas characters backed by real native form controls).",
+        "stars": 1420,
+        "language": "JavaScript",
+        "topics": [
+          "web-components",
+          "rubber-hose",
+          "tactile-ui"
+        ]
+      },
+      "x": 1100,
+      "y": 600,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "step-04-film-mode",
+      "sourceKind": "screenshot",
+      "title": "04 · First Rubber Hose Integration & 1930s Film Paper Test",
+      "description": "First live test embedding real <hose-toggle>, <hose-button>, and <hose-tabs> controls with an optional 1930s parchment film paper mode.\n\nIt proved the animated characters felt joyful, while also revealing that Chinese UI copy clashed badly with the vintage hand-lettered style.",
+      "thumbnailAsset": "/content/assets/making-of-step-04-film-mode.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-04-film-mode.png",
+        "caption": "04 · Early Rubber Hose Controls & Film Paper Mode"
+      },
+      "tags": [
+        "Step 04",
+        "Rubber Hose UI",
+        "Experiment"
+      ],
+      "notes": "Great character energy, but needed strict English typography and cleaner chrome.",
+      "createdAt": "2026-12-18T23:27:00.000Z",
+      "x": 1620,
+      "y": 600,
+      "width": 410,
+      "verdict": "none",
+      "rating": 3
+    },
+    {
+      "id": "iter-overlap-fail",
+      "sourceKind": "screenshot",
+      "title": "05 · Critique: Multi-Panel Overlap & Mixed Font Clash",
+      "description": "User-captured failure screenshot exposing two serious UX regressions: opening the Reader Sheet and right-hand Studio Drawer simultaneously caused severe overlap, and mixed Chinese/English fonts broke the cohesive workspace feel.\n\nFix: built a strict mutually-exclusive overlay state machine (workspaceOverlay.ts) and removed all CJK UI copy.",
+      "thumbnailAsset": "/content/assets/making-of-overlap-bug.jpg",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-overlap-bug.jpg",
+        "caption": "05 · Rejected State: Overlapping Panels & Mixed Fonts"
+      },
+      "tags": [
+        "Step 05",
+        "Critique",
+        "Anti-Pattern"
+      ],
+      "notes": "Never let two floating overlays collide on screen; enforce exclusivity in pure TS.",
+      "createdAt": "2026-12-18T23:42:00.000Z",
+      "x": 2140,
+      "y": 600,
+      "width": 410,
+      "verdict": "reject",
+      "rating": 1
+    },
+    {
+      "id": "step-06-zero-overlap",
+      "sourceKind": "screenshot",
+      "title": "06 · Exclusive Overlay Fix & Minimap Removal",
+      "description": "Eliminated multi-panel collisions via workspaceOverlay.ts, stripped the bottom-right minimap, and tightened GPU canvas panning smoothness.",
+      "thumbnailAsset": "/content/assets/making-of-step-06-zero-overlap.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-06-zero-overlap.png",
+        "caption": "06 · Round 4–5: Zero Overlap & Cleaner Thariq Framing"
+      },
+      "tags": [
+        "Step 06",
+        "State Machine",
+        "Performance"
+      ],
+      "notes": "Deleting the minimap immediately opened up the dot-grid breathing room.",
+      "createdAt": "2026-12-18T23:58:00.000Z",
+      "x": 60,
+      "y": 1140,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 4
+    },
+    {
+      "id": "step-07-drop-hover",
+      "sourceKind": "screenshot",
+      "title": "07 · Live Drag-onto-Parent Hover Highlight",
+      "description": "Built reparenting.ts with live drop-target hit detection: dragging any card over another displays a crisp navy target ring and a \"Drop to connect as child\" cue.",
+      "thumbnailAsset": "/content/assets/making-of-step-07-drop-hover.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-07-drop-hover.png",
+        "caption": "07 · Round 6: Drag-onto-Parent Target Highlight"
+      },
+      "tags": [
+        "Step 07",
+        "Reparenting",
+        "Interaction"
+      ],
+      "notes": "Spatial affordances should announce what will happen before you let go.",
+      "createdAt": "2026-12-19T01:03:00.000Z",
+      "x": 580,
+      "y": 1140,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 4
+    },
+    {
+      "id": "step-08-drop-attached",
+      "sourceKind": "screenshot",
+      "title": "08 · Post-Drop Auto-Linked Parent → Child Branch",
+      "description": "Releasing on a parent auto-wires a curved navy parent -> child arrow, checks for graph cycles, balances children 84px below in a shared-trunk fan-out, and persists atomically.",
+      "thumbnailAsset": "/content/assets/making-of-step-08-drop-attached.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-08-drop-attached.png",
+        "caption": "08 · Round 6: Auto-Linked Parent → Child Fan-Out"
+      },
+      "tags": [
+        "Step 08",
+        "Reparenting",
+        "Persistence"
+      ],
+      "notes": "One drag replaces manual connect-tool clicks and auto-keeps the tree tidy.",
+      "createdAt": "2026-12-19T01:03:20.000Z",
+      "x": 1100,
+      "y": 1140,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 4
+    },
+    {
+      "id": "iter-78pct-canvas",
+      "sourceKind": "screenshot",
+      "title": "09 · Round 7: 100% English & Reference-Exact 78% Framing",
+      "description": "Unified Shantell Sans across all notes and captions, removed all remaining Chinese strings, fixed zero-text-selection full-card dragging in Select mode, and matched the reference 78% opening camera framing.",
+      "thumbnailAsset": "/content/assets/making-of-iter07-78pct.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-iter07-78pct.png",
+        "caption": "09 · Round 7: 100% English, 78% Framing & Full-Card Drag"
+      },
+      "tags": [
+        "Step 09",
+        "Typography",
+        "Camera Fit"
+      ],
+      "notes": "Dragging directly from card text without accidental text highlighting finally felt native.",
+      "createdAt": "2026-12-19T09:17:00.000Z",
+      "x": 1620,
+      "y": 1140,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "step-10-title-rename",
+      "sourceKind": "screenshot",
+      "title": "10 · Round 7: Inline Editable Workspace Title",
+      "description": "You pointed out that clicking the top-left workspace title did nothing. Wired inline rename with Enter/blur atomic persistence to content/site.json and live document.title sync.",
+      "thumbnailAsset": "/content/assets/making-of-step-10-title-rename.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-10-title-rename.png",
+        "caption": "10 · Round 7: Click-to-Rename Top-Left Workspace Title"
+      },
+      "tags": [
+        "Step 10",
+        "Inline Edit",
+        "Persistence"
+      ],
+      "notes": "Every prominent label that looks clickable must honor user intent.",
+      "createdAt": "2026-12-19T09:17:30.000Z",
+      "x": 2140,
+      "y": 1140,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 4
+    },
+    {
+      "id": "step-11-reader-unfold",
+      "sourceKind": "screenshot",
+      "title": "11 · Reader V2 Alternative: 01 In-Place Unfold",
+      "description": "One of 5 brand-new anti-default reader prototypes built when the old reading sheet still felt too ordinary. Unfolding a triptych directly on the dot-grid tested well spatially, but felt flatter than fanning real index cards.",
+      "thumbnailAsset": "/content/assets/making-of-step-11-reader-unfold.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-11-reader-unfold.png",
+        "caption": "11 · Reader V2 Throwaway: 01 In-Place Spatial Unfold"
+      },
+      "tags": [
+        "Step 11",
+        "Prototypes",
+        "Reader V2"
+      ],
+      "notes": "Exploring weird throwaway alternatives sharpens why the winner works.",
+      "createdAt": "2026-12-19T08:36:00.000Z",
+      "x": 580,
+      "y": 1700,
+      "width": 410,
+      "verdict": "none",
+      "rating": 3
+    },
+    {
+      "id": "iter-reader-v2-pick",
+      "sourceKind": "screenshot",
+      "title": "12 · Reader V2 Winner: 03 Index Fan Prototype",
+      "description": "Out of the 5 Reader V2 mockups (In-Place Unfold, Vellum Trace, 03 Index Fan, Marginalia Scroll, Filmstrip Tray), you picked 03 Index Fan: three physical stacked cards (Source, AI Read, Margin Cuts) with a Rubber Hose snip dock.",
+      "thumbnailAsset": "/content/assets/making-of-reader-v2-03.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-reader-v2-03.png",
+        "caption": "12 · Prototype Winner: 03 Index Fan 3-Card Deck"
+      },
+      "tags": [
+        "Step 12",
+        "03 Index Fan",
+        "Decision"
+      ],
+      "notes": "Physical fanned index cards matched the studio desk metaphor immediately.",
+      "createdAt": "2026-12-19T08:37:00.000Z",
+      "x": 1100,
+      "y": 1700,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "step-13-fan-live",
+      "sourceKind": "screenshot",
+      "title": "13 · Round 8: Live 03 Index Fan Integrated in Main App",
+      "description": "Ported 03 Index Fan into EvidenceDrawer.tsx powered by indexDeck.ts with click-to-front back cards, keyboard shortcuts (1 / 2 / 3 / [ / ]), inert back-card tab protection, and mobile 390x844 vertical peeking.",
+      "thumbnailAsset": "/content/assets/making-of-step-13-fan-live.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-13-fan-live.png",
+        "caption": "13 · Round 8: Live 03 Index Fan Integrated (Source / AI / Cuts)"
+      },
+      "tags": [
+        "Step 13",
+        "03 Index Fan",
+        "Integration"
+      ],
+      "notes": "Keyboard riffle shortcuts make flipping Source -> AI -> Cuts effortless.",
+      "createdAt": "2026-12-19T10:22:00.000Z",
+      "x": 1620,
+      "y": 1700,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 4
+    },
+    {
+      "id": "iter-excalidraw-eraser",
+      "sourceKind": "screenshot",
+      "title": "14 · Round 9: Personal Excalidraw Sketchy Shapes",
+      "description": "Built sketchGeometry.ts with Park-Miller deterministic seeds (zero pan/zoom jitter) for freehand pen (P), imperfect circles (O), double-pass boxes (R), and bowed arrows (L), plus fixed the centered bottom toolbar leftward-shrink bug (0px shift).",
+      "thumbnailAsset": "/content/assets/making-of-iter09-excalidraw.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-iter09-excalidraw.png",
+        "caption": "14 · Round 9: Deterministic Excalidraw Shapes & 4 Paper Inks"
+      },
+      "tags": [
+        "Step 14",
+        "Excalidraw",
+        "Geometry"
+      ],
+      "notes": "Hand-drawn shapes keep their exact organic wobble on every reload.",
+      "createdAt": "2026-12-19T10:52:00.000Z",
+      "x": 60,
+      "y": 2280,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "step-15-eraser-ghost",
+      "sourceKind": "screenshot",
+      "title": "15 · Round 9: Real Segment-Collision Drag Eraser",
+      "description": "Added real drag-to-erase (E) with 22% opacity ghost preview, tapered decay trail, Alt mid-stroke restore, two-stage Esc cancel, and Cmd+Z atomic paint-order restore.",
+      "thumbnailAsset": "/content/assets/making-of-step-15-eraser-ghost.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-15-eraser-ghost.png",
+        "caption": "15 · Round 9: Excalidraw Drag Eraser (22% Ghost + Trail)"
+      },
+      "tags": [
+        "Step 15",
+        "Eraser",
+        "Excalidraw"
+      ],
+      "notes": "Ghosting hit strokes before release prevents accidental deletions.",
+      "createdAt": "2026-12-19T10:52:30.000Z",
+      "x": 580,
+      "y": 2280,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "iter-slop-critique",
+      "sourceKind": "screenshot",
+      "title": "16 · Round 10 Critique: Calling Out AI Slop",
+      "description": "Turning point: you uploaded screenshots exposing every AI-slop tell—900px empty white Inbox column, purple Agent Tip box, useless top-right orb and Studio Drawer, card-in-card nesting, and unsafe single-key N shortcut.\n\nEvery single one was cut and locked into DESIGN.md.",
+      "thumbnailAsset": "/content/assets/making-of-slop-inbox.jpg",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-slop-inbox.jpg",
+        "caption": "16 · Rejected State: Old AI-Slop Inbox & Purple Agent Tip"
+      },
+      "tags": [
+        "Step 16",
+        "De-Slop",
+        "Critique"
+      ],
+      "notes": "Honest visual subtraction unlocked the real aesthetic leap.",
+      "createdAt": "2026-12-19T11:14:00.000Z",
+      "x": 1100,
+      "y": 2280,
+      "width": 390,
+      "verdict": "reject",
+      "rating": 1
+    },
+    {
+      "id": "step-17-inbox-pocket",
+      "sourceKind": "screenshot",
+      "title": "17 · Round 10 Intermediate: Anti-Slop Floating Inbox Pocket",
+      "description": "First de-slop rebuild removing the giant sidebar and purple tip box in favor of a content-hugging floating command pocket. Clean and quiet, though you noted it still felt slightly neutral compared to the Rubber Hose / Excalidraw soul.",
+      "thumbnailAsset": "/content/assets/making-of-step-17-inbox-pocket.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-17-inbox-pocket.png",
+        "caption": "17 · Round 10 Intermediate: Compact Inbox Command Pocket"
+      },
+      "tags": [
+        "Step 17",
+        "De-Slop",
+        "Inbox"
+      ],
+      "notes": "Clean subtraction step that paved the way for the Manila Folder upgrade.",
+      "createdAt": "2026-12-19T11:41:00.000Z",
+      "x": 1620,
+      "y": 2280,
+      "width": 410,
+      "verdict": "none",
+      "rating": 3
+    },
+    {
+      "id": "iter-deslop-mascots",
+      "sourceKind": "screenshot",
+      "title": "18 · Round 10: Cmd+N & Rotating Rubber Hose Cast (#1 Trombone)",
+      "description": "Changed margin note creation to safe Cmd+N / Ctrl+N and introduced characterCast.ts + RubberHoseStage.tsx with 8 shuffled non-repeating MIT Rubber Hose characters at bottom-left.",
+      "thumbnailAsset": "/content/assets/making-of-iter10-mascot.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-iter10-mascot.png",
+        "caption": "18 · Round 10: Cmd+N & Rotating Cast (#1 Trombone TOOT!)"
+      },
+      "tags": [
+        "Step 18",
+        "Rubber Hose UI",
+        "Cmd+N"
+      ],
+      "notes": "First press pops the marching trombone character with zero box clipping.",
+      "createdAt": "2026-12-19T11:43:00.000Z",
+      "x": 2140,
+      "y": 2280,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 4
+    },
+    {
+      "id": "step-19-mascot-bird",
+      "sourceKind": "screenshot",
+      "title": "19 · Round 10: Rotating Cast (#2 Blue Balloon Bird)",
+      "description": "Second consecutive Cmd+N triggers a completely different Rubber Hose character (Blue Balloon Bird TWEET!), proving the non-repeating cast shuffle works cleanly.",
+      "thumbnailAsset": "/content/assets/making-of-step-19-mascot-bird.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-19-mascot-bird.png",
+        "caption": "19 · Round 10: Next Cmd+N Pops Different Character (Balloon Bird)"
+      },
+      "tags": [
+        "Step 19",
+        "Rubber Hose UI",
+        "Delight"
+      ],
+      "notes": "No two consecutive margin notes repeat the same character reaction.",
+      "createdAt": "2026-12-19T11:43:30.000Z",
+      "x": 60,
+      "y": 2880,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 4
+    },
+    {
+      "id": "step-20-lab-01",
+      "sourceKind": "screenshot",
+      "title": "20 · Tactile Lab 01: Rubber Hose Inkhouse",
+      "description": "After Grok 4.7 scouted high-taste X references and GitHub tactile repos (finktheartist/cutout, drawably, rough-notation, papercss, poolsuite, rauno.me/notes/5, poke-holo), we built a 4-direction live lab.\n\nDirection 01 tested Fink’s exact #ecd7ac parchment cel mail-slot Inbox and 3-frame line-boil exposure sheet.",
+      "thumbnailAsset": "/content/assets/making-of-step-20-lab-01.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-20-lab-01.png",
+        "caption": "20 · Tactile Lab 01: Fink Parchment Cel & 3-Frame Line Boil"
+      },
+      "tags": [
+        "Step 20",
+        "Tactile Lab",
+        "Reference"
+      ],
+      "notes": "Rich cartoon energy; useful reference for warm paper and ink thickness.",
+      "createdAt": "2026-12-19T11:59:00.000Z",
+      "x": 580,
+      "y": 2880,
+      "width": 410,
+      "verdict": "none",
+      "rating": 4
+    },
+    {
+      "id": "step-21-lab-02",
+      "sourceKind": "screenshot",
+      "title": "21 · Tactile Lab 02: Rauno Peek Stack × Magic Foil",
+      "description": "Direction 02 tested Rauno Freiberg Field Notes #5 hover-peek stacked Inbox (no sidebar) paired with Pokémon Cards CSS 3D cursor tilt and clipped foil glare.",
+      "thumbnailAsset": "/content/assets/making-of-step-21-lab-02.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-21-lab-02.png",
+        "caption": "21 · Tactile Lab 02: Rauno Hover-Peek Stack & 3D Foil Tilt"
+      },
+      "tags": [
+        "Step 21",
+        "Tactile Lab",
+        "Physics"
+      ],
+      "notes": "Smooth physics (tactileEngine.ts), though slightly more glossy than handmade paper.",
+      "createdAt": "2026-12-19T11:59:10.000Z",
+      "x": 1100,
+      "y": 2880,
+      "width": 410,
+      "verdict": "none",
+      "rating": 4
+    },
+    {
+      "id": "lab-03-riso",
+      "sourceKind": "screenshot",
+      "title": "22 · Tactile Lab 03 Winner: Excalidraw Riso Zine",
+      "description": "Direction 03 harmonized best with our Excalidraw storyboard canvas: PaperCSS organic Manila Folder Inbox, hand-torn SVG tear-sheet, mustard highlighter sweeps, and die-cut tilted stickers.\n\nYou selected Direction 03 as the core aesthetic soul.",
+      "thumbnailAsset": "/content/assets/making-of-lab-03-riso.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-lab-03-riso.png",
+        "caption": "22 · Tactile Lab Winner: 03 Excalidraw Riso Zine"
+      },
+      "tags": [
+        "Step 22",
+        "Tactile Lab",
+        "Decision"
+      ],
+      "notes": "Feels 100% native to the sketchy dot-grid canvas.",
+      "createdAt": "2026-12-19T11:59:20.000Z",
+      "x": 1620,
+      "y": 2880,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "step-23-lab-04",
+      "sourceKind": "screenshot",
+      "title": "23 · Tactile Lab 04: Poolsuite Cutout Desk & Star Chorus",
+      "description": "Direction 04 paired Poolsuite stepped contact shadows with a butter-yellow ruled legal pad (#faf4c6) and continuously cheering <hose-rating> stars.",
+      "thumbnailAsset": "/content/assets/making-of-step-23-lab-04.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-23-lab-04.png",
+        "caption": "23 · Tactile Lab 04: Stepped Shadows, Legal Pad & Dancing Stars"
+      },
+      "tags": [
+        "Step 23",
+        "Tactile Lab",
+        "Lighting"
+      ],
+      "notes": "Gave us the exact physical shadow lighting and living star chorus to graft onto 03.",
+      "createdAt": "2026-12-19T11:59:30.000Z",
+      "x": 2140,
+      "y": 2880,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "lab-04-star-closeup",
+      "sourceKind": "screenshot",
+      "title": "24 · Your Mashup Crop: Dancing Stars & Stepped Paper Shadows",
+      "description": "Your exact cropped screenshot telling us what to combine into Direction 03:\n\n1. The live continuously moving <hose-rating> star chorus cheering and kicking right on the ruled butter-yellow pad.\n2. The warm stepped contact paper shadow underneath the dark ink border so every paper sheet feels thick and lifted.",
+      "thumbnailAsset": "/content/assets/making-of-user-pick-stars.jpg",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-user-pick-stars.jpg",
+        "caption": "24 · User Crop: Graft 04’s Dancing Stars & Shadows Into 03"
+      },
+      "tags": [
+        "Step 24",
+        "Mashup",
+        "User Pick"
+      ],
+      "notes": "One cropped close-up communicated exact lighting and character joy instantly.",
+      "createdAt": "2026-12-19T12:15:00.000Z",
+      "x": 60,
+      "y": 3480,
+      "width": 320,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "step-25-canvas-shadows",
+      "sourceKind": "screenshot",
+      "title": "25 · Round 11 Shipped: Unified Canvas Paper Shadows",
+      "description": "Applied Direction 04’s warm stepped contact shadow + soft ambient diffusion across canvas source cards, lavender AI reads, and pink callouts so every sheet feels physically lifted off the dot-grid.",
+      "thumbnailAsset": "/content/assets/making-of-step-25-canvas-shadows.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-25-canvas-shadows.png",
+        "caption": "25 · Round 11 Final: Canvas Cards With Stepped Paper Shadows"
+      },
+      "tags": [
+        "Step 25",
+        "Round 11",
+        "Shadows"
+      ],
+      "notes": "Cohesive paper lighting now unites the infinite canvas, Inbox, and opened deck.",
+      "createdAt": "2026-12-19T12:40:00.000Z",
+      "x": 580,
+      "y": 3480,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "final-manila-inbox",
+      "sourceKind": "screenshot",
+      "title": "26 · Round 11 Shipped: Organic Manila Folder Inbox",
+      "description": "Production Manila Folder Inbox (#f9f3e4) with flush tilted mustard Desk Folder tab, stepped warm paper shadow plus Riso blush layer, dashed paper seams, tactile cream slips, and keyboard-accessible image upload.",
+      "thumbnailAsset": "/content/assets/making-of-iter11-inbox.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-iter11-inbox.png",
+        "caption": "26 · Round 11 Final: Flush Manila Folder Inbox"
+      },
+      "tags": [
+        "Step 26",
+        "Round 11",
+        "Inbox"
+      ],
+      "notes": "Zero AI slop; looks like a real desk folder resting on the storyboard.",
+      "createdAt": "2026-12-19T12:40:10.000Z",
+      "x": 1100,
+      "y": 3480,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "final-riso-source",
+      "sourceKind": "screenshot",
+      "title": "27 · Round 11 Shipped: Hand-Torn Tear-Sheet & Highlighter",
+      "description": "Card 01 Source plate powered by risoPaper.ts and tactileEngine.ts: deterministic SVG hand-torn bottom edge casting real stepped shadow, crimson KEEP halo behind the sheet, mustard highlighter sweep with ink bursts on clip, and compact live cheering star chorus.",
+      "thumbnailAsset": "/content/assets/making-of-iter11-source.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-iter11-source.png",
+        "caption": "27 · Round 11 Final: Torn Tear-Sheet, Mustard Sweep & Live Stars"
+      },
+      "tags": [
+        "Step 27",
+        "Round 11",
+        "Riso Zine"
+      ],
+      "notes": "SVG-scoped drop-shadow keeps 24fps star animation and scrolling silky smooth.",
+      "createdAt": "2026-12-19T12:40:20.000Z",
+      "x": 1620,
+      "y": 3480,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "final-riso-cuts",
+      "sourceKind": "screenshot",
+      "title": "28 · Round 11 Shipped: Butter-Yellow Legal Pad & 5-Star Chorus",
+      "description": "Card 03 Margin Cuts rebuilt as the ruled butter-yellow legal pad (#faf4c6) with stepped warm shadows, tilted die-cut stamp stickers, strictly borderless tag/note inputs, and full-stage <hose-rating> chorus persisted to board JSON and public snapshots.",
+      "thumbnailAsset": "/content/assets/making-of-iter11-cuts.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-iter11-cuts.png",
+        "caption": "28 · Round 11 Final: Ruled Legal Pad & Persisted Star Chorus"
+      },
+      "tags": [
+        "Step 28",
+        "Round 11",
+        "Legal Pad"
+      ],
+      "notes": "Verified by 830/830 Vitest tests + real Chrome prove-it.",
+      "createdAt": "2026-12-19T12:40:30.000Z",
+      "x": 2140,
+      "y": 3480,
+      "width": 410,
+      "verdict": "keep",
+      "rating": 5
+    },
+    {
+      "id": "step-29-mobile-cuts",
+      "sourceKind": "screenshot",
+      "title": "29 · Round 11 Shipped: Mobile 390×844 Visual Proof",
+      "description": "Verified on real Chrome 390x844 mobile viewport: pixel-aligned Margin Cuts header, ruled butter-yellow pad, dancing 5-star chorus, tactile bottom dock, and zero horizontal overflow.",
+      "thumbnailAsset": "/content/assets/making-of-step-29-mobile-cuts.png",
+      "screenshotData": {
+        "imageAsset": "/content/assets/making-of-step-29-mobile-cuts.png",
+        "caption": "29 · Round 11 Final: Mobile 390×844 Legal Pad & Star Chorus"
+      },
+      "tags": [
+        "Step 29",
+        "Round 11",
+        "Mobile"
+      ],
+      "notes": "Responsive craft holds up cleanly on both infinite desktop and mobile stream.",
+      "createdAt": "2026-12-19T12:40:40.000Z",
+      "x": 60,
+      "y": 4120,
+      "width": 220,
+      "verdict": "keep",
+      "rating": 5
+    }
+  ],
+  "aiNotes": [
+    {
+      "id": "ai-grill-decisions",
+      "sourceItemId": "ref-video-loop",
+      "title": "Grill Log: How Q1–Q12 Decisions Passed",
+      "x": 1620,
+      "y": 60,
+      "width": 440,
+      "commentary": "Every foundational decision locked in docs/decisions-inspiration-storyboard.md before writing code:\n\n• Q1/Q5: Local Mac editor + static Vercel public build (zero cloud DB/auth).\n• Q2/Q8/Q9: Dual URL + Cmd+V capture; local-cached native X cards + full drawer.\n• Q3/Q6/Q10: Keep personal notes + structured AI reads via local JSON (no API keys).\n• Q4/Q7: Private Inbox + Draft/Public board separation.\n• Q11/Q12: Infinite desktop canvas, mobile visual card stream, real 5-post X seed.",
+      "breakdown": {
+        "sourceKind": "other",
+        "keyTakeaway": "Grill-first scoping prevented backend bloat while protecting zero-loss visual fidelity.",
+        "tradeoff": "Skipped cloud login & live sync in exchange for instant local editing and free static Vercel deploys.",
+        "whenToUse": "Always run a structured grill interview before starting a personal tool with unclear boundaries."
+      }
+    },
+    {
+      "id": "ai-agent-workflow",
+      "sourceItemId": "iter-78pct-canvas",
+      "title": "Multi-Agent Loop: Neon + Astra (xhigh) + Grok",
+      "x": -346,
+      "y": 1691,
+      "width": 420,
+      "commentary": "Division of labor that drove 11 iterations without breaking regressions:\n\n1. Gemini Neon plans architecture, crafts visual taste, and owns .tsx/.css.\n2. gpt-6.3-astra (xhigh) writes pure TypeScript engines (store, sketchGeometry, tactileEngine, risoPaper) and adversarial blind-spot tests.\n3. Every missed edge case must first fail a real Vitest proof before getting patched.\n4. Grok 4.7 scouts real X design craft; prove-it verifies in real headless Chrome.",
+      "breakdown": {
+        "sourceKind": "other",
+        "keyTakeaway": "Separating pure logic + adversarial testing (Astra xhigh) from visual craft (Neon) compounded quality fast.",
+        "tradeoff": "Extra test cycles per round cost minutes upfront, but caught subtle React 19 & timer bugs before release.",
+        "whenToUse": "Complex interactive canvas/editor products where visual polish and state invariants both matter."
+      }
+    },
+    {
+      "id": "ai-deslop-rules",
+      "sourceItemId": "iter-slop-critique",
+      "title": "De-Slop Rules Codified in DESIGN.md",
+      "x": 2140,
+      "y": 1700,
+      "width": 410,
+      "commentary": "Hard rules extracted from Round 10 critiques:\n\n• No decorative chrome without utility (deleted top-right orb & Studio Drawer).\n• No card-in-card nesting (one paper surface per card).\n• No uppercase monospace kicker walls or purple Agent Tip boxes.\n• Borderless hairline esc × closes and warm umber stepped shadows everywhere.\n• Safe Cmd+N note creation instead of bare N.",
+      "breakdown": {
+        "sourceKind": "pinterest",
+        "layout": "Content-hugging Manila Folder + physical 3-card Index Fan over quiet dot-grid.",
+        "palette": "Warm parchment #EDEAE7, Manila #F9F3E4, Legal Pad #FAF4C6, Brush Ink #251D16, Mustard #F0B02C.",
+        "typography": "100% English: Shantell Sans for notes/tabs, Inter for primary prose, IBM Plex Mono for metadata.",
+        "whyItWorks": "Removing decorative containers lets the real screenshots, paper grain, and animations carry the screen."
+      }
+    },
+    {
+      "id": "ai-final-proof",
+      "sourceItemId": "final-riso-cuts",
+      "title": "Round 11 Hardening: 11 Blind Spots Caught & Fixed",
+      "x": 1100,
+      "y": 4120,
+      "width": 440,
+      "commentary": "Astra (xhigh) wrote 40 targeted tests in round11-blindspots.test.ts and caught 11 real failures before final sign-off:\n\n• Pre-upgrade el.value assignment shadowing <hose-rating> getter (would silently drop star clicks).\n• Stale Shadow DOM aria-label & disabled state across card/mode switches.\n• Short-paragraph highlight false positives ('Yes', 'a') & stale highlight after delete.\n• Indentation-space selection accidentally clipping; bottom-border leak on Card 03 tags.\n\nResult: 16 test files, 830/830 Vitest green + Chrome prove-it PASS.",
+      "breakdown": {
+        "sourceKind": "github",
+        "purpose": "Pure-TS tactile physics (tactileEngine.ts) + Riso paper geometry (risoPaper.ts) + 830 automated proofs.",
+        "replaces": "Fragile ad-hoc CSS guesses and unverified manual QA.",
+        "whenToUse": "Before shipping any custom-element or canvas interaction that touches persistence.",
+        "friction": "Requires maintaining strict DOM invariants when refactoring UI markup."
+      }
+    },
+    {
+      "id": "ai-retro-lessons",
+      "sourceItemId": "final-riso-cuts",
+      "title": "6 Engineering & Taste Lessons From 11 Rounds",
+      "x": 60,
+      "y": 4700,
+      "width": 520,
+      "commentary": "1. Spec invariants, prototype taste: lock hard architecture via /grill, explore visual feel via throwaway mockups (03 Index Fan, Tactile Lab).\n2. Concrete references beat adjectives: one 38s video, one cropped star-pad photo, or one GitHub repo carries 100x more signal than paragraphs of vibes.\n3. Visual subtraction beats decoration: deleting useless orbs, card-in-card boxes, and kicker walls turned an AI demo into a real studio.\n4. Separate building from auditing: Neon builds UI while Astra (xhigh) proves missed blind spots with failing tests first.\n5. Keep pure-TS logic decoupled from UI: 3 complete Inbox/Card redesigns shipped with 0 regressions.\n6. Match the tool to the unknown: /grill for known-unknowns, prototypes for unknown-knowns, adversarial tests for unknown-unknowns.",
+      "breakdown": {
+        "sourceKind": "other",
+        "keyTakeaway": "Great personal software comes from pairing strict pure-logic invariants with fearless visual subtraction.",
+        "tradeoff": "Separating exploration, implementation, and blind-spot verification takes discipline, but compounds quality every round.",
+        "whenToUse": "Every future interactive tool built with coding agents."
+      }
+    },
+    {
+      "id": "ai-collab-playbook",
+      "sourceItemId": "final-riso-cuts",
+      "title": "How to Get 10x Results With Agents",
+      "x": 660,
+      "y": 4700,
+      "width": 500,
+      "commentary": "1. Give feedback in 3 parts: symptom screenshot + positive visual reference + explicit anti-goals (what must NOT exist).\n2. Split Exploration from Convergence: run 4–5 wild standalone HTML throwaways before touching production code; only harden after choosing a direction.\n3. Turn every catch into memory: whenever real clicking exposes a flaw (text selection on drag, unsafe bare N, toolbar shrink), lock it into DESIGN.md AND a regression test.\n4. Prune periodically: after heavy iteration, run /tidy to delete dead CSS and keep agent context sharp.",
+      "breakdown": {
+        "sourceKind": "other",
+        "keyTakeaway": "High-signal visual critiques + persistent rules in DESIGN.md stop agents from ever repeating the same slop.",
+        "tradeoff": "Investing 2 minutes to crop a reference or codify a rule saves hours of back-and-forth tuning.",
+        "whenToUse": "Whenever directing multi-agent design and engineering sessions."
+      }
+    },
+    {
+      "id": "ai-next-skills",
+      "sourceItemId": "final-riso-cuts",
+      "title": "Next 4 High-Leverage Skills to Learn",
+      "x": 1240,
+      "y": 4700,
+      "width": 500,
+      "commentary": "1. Invariants & state-machine thinking: practice stating in plain words what the system must NEVER break (exclusive overlays, zero draft leaks, position persistence).\n2. Tactile & motion vocabulary: collect concrete terms in this storyboard (stepped contact shadow vs blur, single-paper surface, spring damping, line boil, clipped glare).\n3. Git safety net + live Vercel loop: clean commits at milestones, branches before bold experiments, and shipping one real static push end-to-end.\n4. Verification-loop design: decide what belongs to unit tests, what belongs to real Chrome measurement, and what requires 30 seconds of human hands-on feel.",
+      "breakdown": {
+        "sourceKind": "other",
+        "keyTakeaway": "You do not need to memorize syntax to develop senior engineering judgment: master invariants, vocabulary, Git safety, and verification loops.",
+        "tradeoff": "Focus on leverage skills that multiply every agent you direct rather than low-level boilerplate.",
+        "whenToUse": "Use this storyboard continuously as your live training ground."
+      }
+    },
+    {
+      "id": "ai-feature-map-overview",
+      "sourceItemId": "final-riso-cuts",
+      "title": "30 · Feature Map & Verification Skill (Web + Obsidian)",
+      "x": 660,
+      "y": 5340,
+      "width": 560,
+      "commentary": "Live high-level product map paired with .agents/skills/verify-storyboard/ and prove-it (modeled on poteto/verification-skill-example):\n\n• Top Bar & Modes: inline rename, draggable tab order, #board= links, draft/public isolation, Obsidian MD toggle.\n• Infinite Canvas: 120fps pan/zoom/focus, full-card drag, drag-onto-parent fan-out curves, hand-drawn arrowheads, Cmd+N notes + 8-cast Rubber Hose.\n• Excalidraw Sketch Layer: P/O/R/L shapes, 4 paper inks, ghosting segment eraser (E), Alt restore, two-stage Esc, Cmd+Z undo.\n• Readers & Notes: 3-card Riso Zine EvidenceDrawer (1/2/3, quote clipping, <hose-rating> stars, lightbox) + focused NoteInspector.\n• Capture & Publish: Manila Folder Inbox (I), URL/image/Cmd+V capture, static dist/public-data.json + <768px MobileStream.\n• Obsidian Vault Engine: lossless .storyboard.md, serialized VaultAdapter 3-way merge, conflict recovery, offline fonts & .sb-obsidian-root CSS scope.\n\nAgent pointer: read .agents/skills/verify-storyboard/references/features/README.md before editing any area; keep DESIGN.md, docs/decisions-inspiration-storyboard.md, and this board synced.",
+      "breakdown": {
+        "sourceKind": "github",
+        "purpose": "Scoped behavior-level Feature Map (10 files, 32-35 lines each) + Proof Bar under .agents/skills/verify-storyboard/.",
+        "replaces": "Re-reading huge docs, blind edits without regression checks, and unverified 'looks good' claims.",
+        "whenToUse": "Every feature edit: read matching feature file -> confirm decisions/tests -> run prove-it + verify-storyboard -> update map on drift.",
+        "friction": "Live Obsidian Electron clicks, native OS file drops, and live third-party X/Pinterest scrapes stay explicitly marked manual."
+      }
+    }
+  ],
+  "judgmentNotes": [
+    {
+      "id": "pink-north-star",
+      "sourceItemId": "ref-x-card-spec",
+      "x": 1100,
+      "y": 350,
+      "width": 360,
+      "text": "North star: keep raw visual proof with zero paraphrase loss, then layer my own engineering judgment on top."
+    },
+    {
+      "id": "pink-throw-defaults",
+      "sourceItemId": "iter-reader-v2-pick",
+      "x": 1100,
+      "y": 2055,
+      "width": 370,
+      "text": "Throwaway prototypes beat specs in the dark: 5 wild reader mockups revealed 03 Index Fan in 30 seconds."
+    },
+    {
+      "id": "pink-excalidraw-soul",
+      "sourceItemId": "iter-excalidraw-eraser",
+      "x": 580,
+      "y": 2640,
+      "width": 360,
+      "text": "My own personal Excalidraw: imperfect sketchy loops, real ghosting drag eraser, and zero toolbar wobble."
+    },
+    {
+      "id": "pink-safety-joy",
+      "sourceItemId": "iter-deslop-mascots",
+      "x": 2140,
+      "y": 2640,
+      "width": 360,
+      "text": "Cmd+N feels safe and intentional; rotating 8 Rubber Hose characters makes every new note feel alive."
+    },
+    {
+      "id": "pink-mashup-spark",
+      "sourceItemId": "lab-04-star-closeup",
+      "x": 580,
+      "y": 4120,
+      "width": 370,
+      "text": "Keep 03 Riso Zine as the body, graft in 04’s dancing star chorus and stepped paper shadows for real desk depth."
+    },
+    {
+      "id": "pink-final-verdict",
+      "sourceItemId": "final-riso-cuts",
+      "x": 1620,
+      "y": 4120,
+      "width": 380,
+      "text": "29 documented steps from raw footage to Manila Folder + torn tear-sheet + dancing stars: finally feels like a handmade studio."
+    },
+    {
+      "id": "pink-meta-takeaway",
+      "sourceItemId": "final-riso-cuts",
+      "x": 1830,
+      "y": 4750,
+      "width": 410,
+      "text": "My takeaway: lock the few invariants that cannot break, explore taste through real throwaway prototypes, cut AI slop ruthlessly, and prove every fix with real tests and screenshots."
+    }
+  ],
+  "connections": [
+    {
+      "id": "c-00a-00b",
+      "fromId": "ref-video-loop",
+      "toId": "ref-pink-zoom",
+      "style": "curved"
+    },
+    {
+      "id": "c-00b-00c",
+      "fromId": "ref-pink-zoom",
+      "toId": "ref-x-card-spec",
+      "style": "curved"
+    },
+    {
+      "id": "c-00c-grill",
+      "fromId": "ref-x-card-spec",
+      "toId": "ai-grill-decisions",
+      "style": "curved"
+    },
+    {
+      "id": "c-00c-northstar",
+      "fromId": "ref-x-card-spec",
+      "toId": "pink-north-star",
+      "style": "curved"
+    },
+    {
+      "id": "c-00a-01",
+      "fromId": "ref-video-loop",
+      "toId": "step-01-first-canvas",
+      "style": "curved"
+    },
+    {
+      "id": "c-01-02",
+      "fromId": "step-01-first-canvas",
+      "toId": "step-02-pr05-clippings",
+      "style": "curved"
+    },
+    {
+      "id": "c-02-03",
+      "fromId": "step-02-pr05-clippings",
+      "toId": "gh-rubber-hose",
+      "style": "curved"
+    },
+    {
+      "id": "c-03-04",
+      "fromId": "gh-rubber-hose",
+      "toId": "step-04-film-mode",
+      "style": "curved"
+    },
+    {
+      "id": "c-04-05",
+      "fromId": "step-04-film-mode",
+      "toId": "iter-overlap-fail",
+      "style": "curved"
+    },
+    {
+      "id": "c-01-06",
+      "fromId": "step-01-first-canvas",
+      "toId": "step-06-zero-overlap",
+      "style": "curved"
+    },
+    {
+      "id": "c-06-07",
+      "fromId": "step-06-zero-overlap",
+      "toId": "step-07-drop-hover",
+      "style": "curved"
+    },
+    {
+      "id": "c-07-08",
+      "fromId": "step-07-drop-hover",
+      "toId": "step-08-drop-attached",
+      "style": "curved"
+    },
+    {
+      "id": "c-08-09",
+      "fromId": "step-08-drop-attached",
+      "toId": "iter-78pct-canvas",
+      "style": "curved"
+    },
+    {
+      "id": "c-09-10",
+      "fromId": "iter-78pct-canvas",
+      "toId": "step-10-title-rename",
+      "style": "curved"
+    },
+    {
+      "id": "c-06-workflow",
+      "fromId": "step-06-zero-overlap",
+      "toId": "ai-agent-workflow",
+      "style": "curved"
+    },
+    {
+      "id": "c-07-11",
+      "fromId": "step-07-drop-hover",
+      "toId": "step-11-reader-unfold",
+      "style": "curved"
+    },
+    {
+      "id": "c-11-12",
+      "fromId": "step-11-reader-unfold",
+      "toId": "iter-reader-v2-pick",
+      "style": "curved"
+    },
+    {
+      "id": "c-12-13",
+      "fromId": "iter-reader-v2-pick",
+      "toId": "step-13-fan-live",
+      "style": "curved"
+    },
+    {
+      "id": "c-12-pink",
+      "fromId": "iter-reader-v2-pick",
+      "toId": "pink-throw-defaults",
+      "style": "curved"
+    },
+    {
+      "id": "c-10-desloprules",
+      "fromId": "step-10-title-rename",
+      "toId": "ai-deslop-rules",
+      "style": "curved"
+    },
+    {
+      "id": "c-wf-14",
+      "fromId": "ai-agent-workflow",
+      "toId": "iter-excalidraw-eraser",
+      "style": "curved"
+    },
+    {
+      "id": "c-14-15",
+      "fromId": "iter-excalidraw-eraser",
+      "toId": "step-15-eraser-ghost",
+      "style": "curved"
+    },
+    {
+      "id": "c-15-16",
+      "fromId": "step-15-eraser-ghost",
+      "toId": "iter-slop-critique",
+      "style": "curved"
+    },
+    {
+      "id": "c-16-17",
+      "fromId": "iter-slop-critique",
+      "toId": "step-17-inbox-pocket",
+      "style": "curved"
+    },
+    {
+      "id": "c-17-18",
+      "fromId": "step-17-inbox-pocket",
+      "toId": "iter-deslop-mascots",
+      "style": "curved"
+    },
+    {
+      "id": "c-15-pink",
+      "fromId": "step-15-eraser-ghost",
+      "toId": "pink-excalidraw-soul",
+      "style": "curved"
+    },
+    {
+      "id": "c-18-pink",
+      "fromId": "iter-deslop-mascots",
+      "toId": "pink-safety-joy",
+      "style": "curved"
+    },
+    {
+      "id": "c-14-19",
+      "fromId": "iter-excalidraw-eraser",
+      "toId": "step-19-mascot-bird",
+      "style": "curved"
+    },
+    {
+      "id": "c-19-20",
+      "fromId": "step-19-mascot-bird",
+      "toId": "step-20-lab-01",
+      "style": "curved"
+    },
+    {
+      "id": "c-20-21",
+      "fromId": "step-20-lab-01",
+      "toId": "step-21-lab-02",
+      "style": "curved"
+    },
+    {
+      "id": "c-21-22",
+      "fromId": "step-21-lab-02",
+      "toId": "lab-03-riso",
+      "style": "curved"
+    },
+    {
+      "id": "c-22-23",
+      "fromId": "lab-03-riso",
+      "toId": "step-23-lab-04",
+      "style": "curved"
+    },
+    {
+      "id": "c-19-24",
+      "fromId": "step-19-mascot-bird",
+      "toId": "lab-04-star-closeup",
+      "style": "curved"
+    },
+    {
+      "id": "c-24-25",
+      "fromId": "lab-04-star-closeup",
+      "toId": "step-25-canvas-shadows",
+      "style": "curved"
+    },
+    {
+      "id": "c-25-26",
+      "fromId": "step-25-canvas-shadows",
+      "toId": "final-manila-inbox",
+      "style": "curved"
+    },
+    {
+      "id": "c-26-27",
+      "fromId": "final-manila-inbox",
+      "toId": "final-riso-source",
+      "style": "curved"
+    },
+    {
+      "id": "c-27-28",
+      "fromId": "final-riso-source",
+      "toId": "final-riso-cuts",
+      "style": "curved"
+    },
+    {
+      "id": "c-24-29",
+      "fromId": "lab-04-star-closeup",
+      "toId": "step-29-mobile-cuts",
+      "style": "curved"
+    },
+    {
+      "id": "c-24-mashup",
+      "fromId": "lab-04-star-closeup",
+      "toId": "pink-mashup-spark",
+      "style": "curved"
+    },
+    {
+      "id": "c-27-proof",
+      "fromId": "final-riso-source",
+      "toId": "ai-final-proof",
+      "style": "curved"
+    },
+    {
+      "id": "c-28-verdict",
+      "fromId": "final-riso-cuts",
+      "toId": "pink-final-verdict",
+      "style": "curved"
+    },
+    {
+      "id": "c-proof-lessons",
+      "fromId": "ai-final-proof",
+      "toId": "ai-retro-lessons",
+      "style": "curved"
+    },
+    {
+      "id": "c-lessons-playbook",
+      "fromId": "ai-retro-lessons",
+      "toId": "ai-collab-playbook",
+      "style": "curved"
+    },
+    {
+      "id": "c-playbook-skills",
+      "fromId": "ai-collab-playbook",
+      "toId": "ai-next-skills",
+      "style": "curved"
+    },
+    {
+      "id": "c-skills-takeaway",
+      "fromId": "ai-next-skills",
+      "toId": "pink-meta-takeaway",
+      "style": "curved"
+    },
+    {
+      "id": "c-verdict-takeaway",
+      "fromId": "pink-final-verdict",
+      "toId": "pink-meta-takeaway",
+      "style": "curved"
+    },
+    {
+      "id": "c-lessons-featuremap",
+      "fromId": "ai-retro-lessons",
+      "toId": "ai-feature-map-overview",
+      "label": "Invariants & lessons",
+      "style": "curved"
+    },
+    {
+      "id": "c-playbook-featuremap",
+      "fromId": "ai-collab-playbook",
+      "toId": "ai-feature-map-overview",
+      "label": "Rule -> test loop",
+      "style": "curved"
+    },
+    {
+      "id": "c-skills-featuremap",
+      "fromId": "ai-next-skills",
+      "toId": "ai-feature-map-overview",
+      "label": "Verification loop",
+      "style": "curved"
+    },
+    {
+      "id": "c-takeaway-featuremap",
+      "fromId": "pink-meta-takeaway",
+      "toId": "ai-feature-map-overview",
+      "label": "Decision north star",
+      "style": "curved"
+    }
+  ],
+  "strokes": [
+    {
+      "id": "sketch-circle-stars",
+      "kind": "ellipse",
+      "color": "#b8255f",
+      "width": 2.6,
+      "seed": 11042026,
+      "points": [
+        [
+          42,
+          3462
+        ],
+        [
+          398,
+          3896
+        ]
+      ]
+    },
+    {
+      "id": "sketch-arrow-mashup",
+      "kind": "arrow",
+      "color": "#b8255f",
+      "width": 2.8,
+      "seed": 19301104,
+      "points": [
+        [
+          560,
+          4150
+        ],
+        [
+          392,
+          3885
+        ]
+      ]
+    },
+    {
+      "id": "sketch-frame-shipped",
+      "kind": "rect",
+      "color": "#26246e",
+      "width": 2.4,
+      "seed": 83083011,
+      "points": [
+        [
+          2124,
+          3464
+        ],
+        [
+          2566,
+          3826
+        ]
+      ]
+    },
+    {
+      "id": "sketch-frame-takeaway",
+      "kind": "rect",
+      "color": "#b8255f",
+      "width": 2.5,
+      "seed": 20261219,
+      "points": [
+        [
+          1812,
+          4732
+        ],
+        [
+          2258,
+          4956
+        ]
+      ]
+    }
+  ]
+}

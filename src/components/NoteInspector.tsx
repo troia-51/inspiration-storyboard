@@ -1,0 +1,170 @@
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { DEFAULT_INSPECTOR_ZOOM } from '../core/noteInspector';
+import type { AINoteCard, CanvasItem, JudgmentNoteCard } from '../core/types';
+import { InspectorClose, useInspectorKeys, ZoomControls } from './InspectorControls';
+import { breakdownRows, commentaryParagraphs } from './NoteCard';
+
+interface NoteInspectorProps {
+  note: AINoteCard | JudgmentNoteCard;
+  editable: boolean;
+  linkedSource: CanvasItem | null;
+  onJumpToSource: (item: CanvasItem) => void;
+  onClose: () => void;
+  onLocateOnBoard?: () => void;
+  onChangeText?: (value: string) => void;
+  onUpdateAINoteCommentary?: (value: string) => void;
+  onDelete?: () => void;
+}
+
+export function NoteInspector({
+  note, editable, linkedSource, onJumpToSource, onClose, onLocateOnBoard,
+  onChangeText, onUpdateAINoteCommentary, onDelete,
+}: NoteInspectorProps) {
+  const dialog = useRef<HTMLElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const composing = useRef(false);
+  const labelId = useId();
+  const dockId = useId();
+  const [zoom, setZoom] = useState(DEFAULT_INSPECTOR_ZOOM);
+  const [draft, setDraft] = useState<string | null>(null);
+  const noteKind = 'text' in note ? 'judgment' : 'ai';
+  const editingAI = editable && Boolean(onUpdateAINoteCommentary) && draft !== null;
+
+  useLayoutEffect(() => {
+    (input.current ?? dialog.current)?.focus({ preventScroll: true });
+  }, [editingAI, editable]);
+
+  useInspectorKeys(dialog, setZoom, {
+    composing,
+    onEscape: () => {
+      input.current?.blur();
+      onClose();
+    },
+  });
+
+  const editor = (value: string, label: string, onChange: (text: string) => void) => (
+    <textarea
+      ref={input}
+      autoFocus
+      className="sb-note-inspector-input"
+      aria-label={label}
+      placeholder={noteKind === 'judgment' ? 'Write your take, trade-off, or next test...' : 'Add commentary...'}
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={() => { composing.current = false; }}
+      onBlur={() => { composing.current = false; }}
+    />
+  );
+
+  return (
+    <aside
+      ref={dialog}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={labelId}
+      className="sb-note-inspector"
+      data-note-inspector
+      data-note-kind={noteKind}
+      style={{ '--sb-inspector-zoom': zoom } as CSSProperties}
+    >
+      <span id={labelId} className="sb-sr-only">
+        {noteKind === 'judgment' ? 'My note' : 'Collaborator read'}
+      </span>
+      <header className="sb-note-inspector-head">
+        <div className="sb-fan-tab-left">
+          <span className="sb-note-badge">{noteKind === 'judgment' ? 'MY NOTE' : 'COLLABORATOR READ'}</span>
+          {linkedSource && (
+            <button
+              type="button" className="sb-note-link"
+              aria-label="Open linked card" title="Open linked card"
+              onClick={() => onJumpToSource(linkedSource)}
+            >Linked card →</button>
+          )}
+        </div>
+        <div className="sb-note-head-actions">
+          {editable && onDelete && (
+            <button
+              type="button" className="sb-source-remove-btn" data-note-remove
+              aria-label="Remove from board (⌘Z to undo)" title="Remove from board (⌘Z to undo)"
+              onClick={onDelete}
+            >
+              <span className="sb-source-remove-glyph" aria-hidden="true">×</span>
+              <span>Remove from Board</span>
+            </button>
+          )}
+          <InspectorClose label="Close note inspector" onClose={onClose} />
+        </div>
+      </header>
+      <div className="sb-note-inspector-body">
+        {'text' in note ? (
+          editable && onChangeText
+            ? editor(note.text, 'Edit note text', onChangeText)
+            : <p className="sb-note-inspector-prose">{note.text}</p>
+        ) : (
+          <>
+            <div className="sb-note-ai-heading">
+              {note.title && <h2>{note.title}</h2>}
+              {editable && onUpdateAINoteCommentary && (
+                draft === null ? (
+                  <button
+                    type="button" className="sb-fan-tab-btn"
+                    aria-label="Edit AI commentary" title="Edit AI commentary"
+                    onClick={() => setDraft(note.commentary ?? '')}
+                  >Edit</button>
+                ) : (
+                  <>
+                    <button
+                      type="button" className="sb-fan-tab-btn"
+                      aria-label="Cancel editing" title="Cancel editing" onClick={() => setDraft(null)}
+                    >Cancel</button>
+                    <button
+                      type="button" className="sb-fan-tab-btn is-front"
+                      aria-label="Save AI commentary" title="Save AI commentary"
+                      onClick={() => {
+                        onUpdateAINoteCommentary(draft);
+                        setDraft(null);
+                      }}
+                    >Save</button>
+                  </>
+                )
+              )}
+            </div>
+            {editingAI ? editor(draft, 'Edit AI commentary', setDraft) : (
+              <>
+                {commentaryParagraphs(note.commentary).map((p, i) => (
+                  <p className="sb-note-inspector-prose" key={i}>{p}</p>
+                ))}
+                <dl className="sb-note-breakdown">
+                  {breakdownRows(note.breakdown).filter(row => row.value.trim()).map(row => (
+                    <div key={row.label}>
+                      <dt>{row.label}</dt>
+                      <dd>{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
+            )}
+          </>
+        )}
+      </div>
+      <div className="sb-note-inspector-dock" role="toolbar" aria-labelledby={dockId}>
+        <span className="sb-sr-only" id={dockId}>Note controls</span>
+        <ZoomControls zoom={zoom} setZoom={setZoom} />
+        {onLocateOnBoard && (
+          <button
+            type="button" className="sb-note-locate"
+            aria-label="Locate on board" title="Locate on board" onClick={onLocateOnBoard}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="5" />
+              <path d="M8 1v3m0 8v3M1 8h3m8 0h3" />
+            </svg>
+            Locate on board
+          </button>
+        )}
+      </div>
+    </aside>
+  );
+}
