@@ -520,5 +520,6 @@ export function createObsidianVaultAdapter(
       const entry = entries.get(boardId);
       if (entry) host.onOpenAsMarkdown?.(entry.filePath);
     },
+    supportsPublishToggle: false,
   };
 }

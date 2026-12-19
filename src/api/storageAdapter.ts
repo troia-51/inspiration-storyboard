@@ -29,6 +29,8 @@ export interface WorkspaceAdapter {
   promoteInbox(id: string, boardId: string, x: number, y: number): Promise<{ board: BoardDocument; inbox: InboxItem[] }>;
   resolveAssetUrl?(assetPath: string): string;
   openAsMarkdown?(boardId: string): void;
+  /** Whether to show public/draft publishing controls (web static export only; false in local Obsidian vaults). */
+  supportsPublishToggle?: boolean;
 }
 
 function webAssetUrl(path: string) {

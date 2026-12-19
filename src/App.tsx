@@ -197,6 +197,7 @@ export const App: React.FC<AppProps> = ({
 }) => {
   const adapterRef = useRef<WorkspaceAdapter | undefined>(adapter);
   adapterRef.current = adapter;
+  const showPublishState = adapter?.supportsPublishToggle !== false;
   const resolveInitialBoardIdRef = useRef(resolveInitialBoardId);
   resolveInitialBoardIdRef.current = resolveInitialBoardId;
   const onActiveBoardChangeRef = useRef(onActiveBoardChange);
@@ -1753,7 +1754,7 @@ export const App: React.FC<AppProps> = ({
         }
         dispatchInteraction({ type: 'SWITCH_BOARD', boardId: created.id });
       }
-      popToast('New draft board created!');
+      popToast(showPublishState ? 'New draft board created!' : 'New board created!');
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Could not create board');
     } finally {
@@ -2195,7 +2196,7 @@ export const App: React.FC<AppProps> = ({
                     </svg>
                   )}
                   <span>{b.title}</span>
-                  {editable && !b.published && <em className="sb-draft-tag">draft</em>}
+                  {editable && showPublishState && !b.published && <em className="sb-draft-tag">draft</em>}
                 </button>
               );
             })}
@@ -2214,28 +2215,30 @@ export const App: React.FC<AppProps> = ({
           {editable && activeBoard && (
             <>
               <span className="sb-ws-divider" aria-hidden="true" />
-              <button
-                type="button"
-                className={`sb-pub-toggle ${activeBoard.published ? 'is-public' : 'is-draft'}`}
-                aria-label={
-                  activeBoard.published
-                    ? 'Published in static build (click to make draft)'
-                    : 'Private draft (click to include in public build)'
-                }
-                title={
-                  activeBoard.published
-                    ? 'Published in static build (click to make draft)'
-                    : 'Private draft (click to include in public build)'
-                }
-                aria-pressed={activeBoard.published}
-                onClick={() => {
-                  const nextPub = !activeBoard.published;
-                  mutateActiveBoard(b => setBoardPublished(b, nextPub), true, 'Changed visibility');
-                  popToast(nextPub ? 'Published to Public!' : 'Moved to Draft');
-                }}
-              >
-                {activeBoard.published ? 'public' : 'draft'}
-              </button>
+              {showPublishState && (
+                <button
+                  type="button"
+                  className={`sb-pub-toggle ${activeBoard.published ? 'is-public' : 'is-draft'}`}
+                  aria-label={
+                    activeBoard.published
+                      ? 'Published in static build (click to make draft)'
+                      : 'Private draft (click to include in public build)'
+                  }
+                  title={
+                    activeBoard.published
+                      ? 'Published in static build (click to make draft)'
+                      : 'Private draft (click to include in public build)'
+                  }
+                  aria-pressed={activeBoard.published}
+                  onClick={() => {
+                    const nextPub = !activeBoard.published;
+                    mutateActiveBoard(b => setBoardPublished(b, nextPub), true, 'Changed visibility');
+                    popToast(nextPub ? 'Published to Public!' : 'Moved to Draft');
+                  }}
+                >
+                  {activeBoard.published ? 'public' : 'draft'}
+                </button>
+              )}
               {adapter?.openAsMarkdown && (
                 <button
                   type="button"
@@ -2448,7 +2451,7 @@ export const App: React.FC<AppProps> = ({
         />
       ) : (
         <div className="sb-boot-screen">
-          <h1>No published boards yet</h1>
+          <h1>{editable ? 'No boards yet' : 'No published boards yet'}</h1>
           <p>{editable ? 'Click "+" in the top bar to start a new board.' : 'No public boards are published yet.'}</p>
         </div>
       )}
@@ -2474,8 +2477,13 @@ export const App: React.FC<AppProps> = ({
             autoFocus
             onChange={e => setNewBoardTitle(e.target.value)}
           />
-          <button type="submit" className="sb-btn-primary" aria-label="Create draft board" disabled={busy || !newBoardTitle.trim()}>
-            Create draft
+          <button
+            type="submit"
+            className="sb-btn-primary"
+            aria-label={showPublishState ? 'Create draft board' : 'Create board'}
+            disabled={busy || !newBoardTitle.trim()}
+          >
+            {showPublishState ? 'Create draft' : 'Create board'}
           </button>
         </form>
       )}

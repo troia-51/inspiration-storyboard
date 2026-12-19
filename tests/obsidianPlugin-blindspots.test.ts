@@ -1111,7 +1111,7 @@ describe('StoryboardView • file identity and concurrent saves', () => {
     expect(pane.querySelectorAll('.sb-board-del-btn').length).toBe(0);
   });
 
-  it('does not erase another pane’s committed text when a stale pane changes only visibility', async () => {
+  it('does not erase another pane’s committed text when a stale pane changes another card verdict', async () => {
     const v = vault();
     const a = await openView(v);
     const b = await openView(v);
@@ -1119,8 +1119,24 @@ describe('StoryboardView • file identity and concurrent saves', () => {
     await input(a.pane.one('.sb-cutout-input'), 'Committed in A');
     await advance(500);
     expect(v.saved('alpha').judgmentNotes[0].text).toBe('Committed in A');
-    await click(b.pane.one('[title="Published in static build (click to make draft)"]'));
+    await drawer(b.pane, 'repo');
+    const keepBtn = b.pane.querySelectorAll('button').find(btn => btn.text.trim() === 'Keep');
+    expect(keepBtn).toBeDefined();
+    await click(keepBtn!);
     expect(v.saved('alpha').judgmentNotes[0].text).toBe('Committed in A');
+  });
+
+  it('hides web-only public/draft controls and badges in Obsidian mode', async () => {
+    const v = vault([
+      { ...board('alpha'), published: true },
+      { ...board('beta'), published: false },
+    ]);
+    const { pane } = await openView(v);
+    expect(pane.querySelectorAll('.sb-draft-tag').length).toBe(0);
+    expect(pane.querySelectorAll('button').filter(b => b.getAttribute('aria-pressed') !== null && b.getAttribute('class')?.includes('sb-pub-toggle')).length).toBe(0);
+    expect(pane.querySelectorAll('[aria-label="Open as Markdown"]').length).toBe(1);
+    await click(pane.one('.add-tab'));
+    expect(pane.one('.sb-new-board-pop').one('button').text.trim()).toBe('Create board');
   });
 
   it('does not revive an older snapshot when another pane saved before delete and undo', async () => {
