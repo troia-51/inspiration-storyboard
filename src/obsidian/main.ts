@@ -12,9 +12,13 @@ import {
   normalizePath,
   requestUrl,
 } from 'obsidian';
+import {
+  allocateUniqueStoryboardPath,
+  formatStoryboardTimestampName,
+  normalizeVaultFolder,
+} from '../core/projects';
 import { createBoard } from '../core/store';
 import {
-  STORYBOARD_MD_SUFFIX,
   hasStoryboardFrontmatter,
   isStoryboardMarkdownPath,
   parseBoardFromMarkdown,
@@ -106,9 +110,11 @@ function mergeSettings(raw: unknown): ObsidianStoryboardSettings {
 export default class InspirationStoryboardPlugin extends Plugin {
   public settings: ObsidianStoryboardSettings = structuredClone(DEFAULT_OBSIDIAN_SETTINGS);
   private readonly markdownOverrideByLeaf = new WeakMap<WorkspaceLeaf, string>();
-  private readonly leafInterceptGen = new WeakMap<WorkspaceLeaf, number>();
-  private readonly leafInFlightFile = new WeakMap<WorkspaceLeaf, string>();
+  private readonly interceptions = new WeakMap<WorkspaceLeaf, { file: TFile }>();
+  private readonly pendingOpens = new Map<TFile | null, Promise<void>>();
   private readonly vaultRenameListeners = new Set<(oldPath: string, newPath: string) => void>();
+  private createStoryboardQueue: Promise<void> = Promise.resolve();
+  private creationSequence = 0;
   private unloaded = false;
 
   async onload(): Promise<void> {
@@ -130,16 +136,8 @@ export default class InspirationStoryboardPlugin extends Plugin {
         new StoryboardView(leaf, host, rubberHoseBasePath, resolveRubberHoseUrl),
     );
 
-    this.addRibbonIcon('layout-grid', 'Open Inspiration Storyboard', () => {
-      void this.openWorkspaceLeaf();
-    });
-
-    this.addCommand({
-      id: 'open-storyboard-workspace',
-      name: 'Open Inspiration Storyboard',
-      callback: () => {
-        void this.openWorkspaceLeaf();
-      },
+    this.addRibbonIcon('layout-grid', 'Create new Storyboard', () => {
+      void this.createAndOpenNewStoryboard();
     });
 
     this.addCommand({
@@ -147,6 +145,24 @@ export default class InspirationStoryboardPlugin extends Plugin {
       name: 'Create new storyboard (.storyboard.md)',
       callback: () => {
         void this.createAndOpenNewStoryboard();
+      },
+    });
+
+    this.addCommand({
+      id: 'create-new-storyboard-in-current-folder',
+      name: 'Create new storyboard in current folder',
+      callback: () => {
+        const activeFile = this.app.workspace.getActiveFile?.();
+        const folder = activeFile?.parent?.path ?? this.settings.boardsFolder;
+        void this.createAndOpenNewStoryboard(folder);
+      },
+    });
+
+    this.addCommand({
+      id: 'open-storyboard-workspace',
+      name: 'Open Inspiration Storyboard',
+      callback: () => {
+        void this.openLatestOrCreateStoryboard();
       },
     });
 
@@ -159,6 +175,39 @@ export default class InspirationStoryboardPlugin extends Plugin {
     });
 
     this.addSettingTab(new InspirationStoryboardSettingTab(this.app, this));
+
+    // Excalidraw-style File Explorer context menu: right-click any folder -> New Storyboard
+    this.registerEvent(
+      this.app.workspace.on('file-menu', (menu, file) => {
+        if (file instanceof TFolder) {
+          menu.addItem(item =>
+            item
+              .setTitle('New Storyboard')
+              .setIcon('layout-grid')
+              .onClick(() => {
+                void this.createAndOpenNewStoryboard(file.path);
+              }),
+          );
+        } else if (file instanceof TFile && isStoryboardMarkdownPath(file.path)) {
+          menu.addItem(item =>
+            item
+              .setTitle('Open as Storyboard')
+              .setIcon('layout-grid')
+              .onClick(() => {
+                void this.openFileInStoryboardView(file);
+              }),
+          );
+          menu.addItem(item =>
+            item
+              .setTitle('Open as Markdown')
+              .setIcon('file-text')
+              .onClick(() => {
+                void this.openFileAsMarkdown(file.path);
+              }),
+          );
+        }
+      }),
+    );
 
     this.registerEvent(
       this.app.workspace.on('file-open', file => {
@@ -185,6 +234,14 @@ export default class InspirationStoryboardPlugin extends Plugin {
         this.app.vault.on('rename', (file, oldPath) => {
           const nextPath = normalizePath(file.path);
           const prevPath = normalizePath(oldPath);
+          this.app.workspace.iterateAllLeaves?.(leaf => {
+            const override = this.markdownOverrideByLeaf.get(leaf);
+            if (override === prevPath) {
+              this.markdownOverrideByLeaf.set(leaf, nextPath);
+            } else if (override && override.startsWith(prevPath + '/')) {
+              this.markdownOverrideByLeaf.set(leaf, nextPath + override.slice(prevPath.length));
+            }
+          });
           for (const listener of this.vaultRenameListeners) {
             try {
               listener(prevPath, nextPath);
@@ -378,6 +435,9 @@ export default class InspirationStoryboardPlugin extends Plugin {
       onOpenAsMarkdown: (filePath: string) => {
         void this.openFileAsMarkdown(filePath);
       },
+      onOpenLeafAsMarkdown: (filePath: string, leaf: unknown) => {
+        void this.openFileAsMarkdown(filePath, leaf as WorkspaceLeaf);
+      },
     };
   }
 
@@ -393,33 +453,31 @@ export default class InspirationStoryboardPlugin extends Plugin {
   private async maybeInterceptStoryboardFile(file: TFile, leaf: WorkspaceLeaf): Promise<void> {
     if (this.unloaded || !this.settings.autoOpenStoryboardMarkdown) return;
     if (this.markdownOverrideByLeaf.get(leaf) === file.path) return;
-    if (this.leafInFlightFile.get(leaf) === file.path) return;
+    if (this.interceptions.get(leaf)?.file === file) return;
 
-    const gen = (this.leafInterceptGen.get(leaf) ?? 0) + 1;
-    this.leafInterceptGen.set(leaf, gen);
-    this.leafInFlightFile.set(leaf, file.path);
+    // A rename mutates TFile.path. Track the operation and the TFile by identity.
+    const request = { file };
+    this.interceptions.set(leaf, request);
+    const current = () => !this.unloaded && this.settings.autoOpenStoryboardMarkdown &&
+      this.interceptions.get(leaf) === request && this.markdownOverrideByLeaf.get(leaf) !== file.path &&
+      leaf.view instanceof MarkdownView && leaf.view.file === file;
 
     try {
-      if (!(await this.isStoryboardFile(file))) return;
-      if (this.unloaded || this.leafInterceptGen.get(leaf) !== gen) return;
-      if (!(leaf.view instanceof MarkdownView) || leaf.view.file?.path !== file.path) return;
-
+      if (!(await this.isStoryboardFile(file)) || !current()) return;
       const raw = await this.app.vault.cachedRead(file);
-      if (this.unloaded || this.leafInterceptGen.get(leaf) !== gen) return;
-      if (!(leaf.view instanceof MarkdownView) || leaf.view.file?.path !== file.path) return;
-      if (this.markdownOverrideByLeaf.get(leaf) === file.path) return;
+      if (!current()) return;
 
       const parsed = parseBoardFromMarkdown(raw);
       const boardId = parsed.ok ? parsed.board.id : undefined;
       await leaf.setViewState({
         type: VIEW_TYPE_STORYBOARD,
-        active: true,
-        state: { filePath: file.path, ...(boardId ? { boardId } : {}) },
+        active: this.app.workspace.getActiveViewOfType(MarkdownView)?.leaf === leaf,
+        state: { file: file.path, filePath: file.path, ...(boardId ? { boardId } : {}) },
       });
+    } catch (error) {
+      if (current()) this.reportError('open storyboard', error);
     } finally {
-      if (this.leafInFlightFile.get(leaf) === file.path) {
-        this.leafInFlightFile.delete(leaf);
-      }
+      if (this.interceptions.get(leaf) === request) this.interceptions.delete(leaf);
     }
   }
 
@@ -443,50 +501,120 @@ export default class InspirationStoryboardPlugin extends Plugin {
     const btn = view.addAction('layout-grid', 'Open as Storyboard View', () => {
       const currentFile = view.file;
       if (!currentFile) return;
-      this.markdownOverrideByLeaf.delete(leaf);
       void this.openFileInStoryboardView(currentFile, leaf);
     });
     btn.setAttribute('data-sb-open-storyboard', 'true');
   }
 
   public async openWorkspaceLeaf(filePath?: string, boardId?: string): Promise<void> {
+    if (filePath) {
+      const found = this.app.vault.getAbstractFileByPath(normalizePath(filePath));
+      if (found instanceof TFile) return this.openFileInStoryboardView(found);
+      new Notice(`Storyboard file not found: ${filePath}`);
+      return;
+    }
     const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_STORYBOARD);
     const leaf = existing[0] ?? this.app.workspace.getLeaf('tab');
     await leaf.setViewState({
       type: VIEW_TYPE_STORYBOARD,
       active: true,
-      state: {
-        ...(filePath ? { filePath } : {}),
-        ...(boardId ? { boardId } : {}),
-      },
+      state: boardId ? { boardId } : {},
     });
     this.app.workspace.revealLeaf(leaf);
   }
 
-  private async openFileInStoryboardView(file: TFile, leaf?: WorkspaceLeaf): Promise<void> {
-    const raw = await this.app.vault.cachedRead(file);
-    if (this.unloaded) return;
-    const parsed = parseBoardFromMarkdown(raw);
-    const boardId = parsed.ok ? parsed.board.id : undefined;
-    const targetLeaf = leaf ?? this.app.workspace.getLeaf('tab');
-    await targetLeaf.setViewState({
-      type: VIEW_TYPE_STORYBOARD,
-      active: true,
-      state: { filePath: file.path, ...(boardId ? { boardId } : {}) },
-    });
-    this.app.workspace.revealLeaf(targetLeaf);
+  private reportError(action: string, error: unknown): void {
+    if (!this.unloaded) new Notice(`Could not ${action}: ${error instanceof Error ? error.message : String(error)}`);
   }
 
-  private async openFileAsMarkdown(filePath: string): Promise<void> {
+  // A null key represents the workspace command, including its empty-Vault fallback.
+  // Explicit creation requests still queue independently, one file per click.
+  private openOnce(key: TFile | null, open: () => Promise<void>): Promise<void> {
+    const pending = this.pendingOpens.get(key);
+    if (pending) return pending;
+    const next = open()
+      .catch(error => this.reportError('open storyboard', error))
+      .finally(() => this.pendingOpens.delete(key));
+    this.pendingOpens.set(key, next);
+    return next;
+  }
+
+  private async focusStoryboard(leaf: WorkspaceLeaf): Promise<void> {
+    await this.app.workspace.revealLeaf(leaf);
+    if (!this.unloaded) this.app.workspace.setActiveLeaf(leaf, { focus: true });
+  }
+
+  private openLatestOrCreateStoryboard(): Promise<void> {
+    return this.openOnce(null, async () => {
+      const [existing] = this.app.workspace.getLeavesOfType(VIEW_TYPE_STORYBOARD);
+      if (existing) return this.focusStoryboard(existing);
+      const [latest] = this.app.vault.getMarkdownFiles()
+        .filter(f => isStoryboardMarkdownPath(f.path))
+        .sort((a, b) => (b.stat?.mtime ?? 0) - (a.stat?.mtime ?? 0));
+      if (latest) return this.openFileInStoryboardView(latest);
+      await this.createAndOpenNewStoryboard();
+    });
+  }
+
+  private findStoryboardLeaf(file: TFile): WorkspaceLeaf | undefined {
+    return this.app.workspace.getLeavesOfType(VIEW_TYPE_STORYBOARD).find(candidate => {
+      if (candidate.view instanceof StoryboardView) return candidate.view.getCurrentFilePath() === file.path;
+      if (!candidate.isDeferred) return false;
+      const state = candidate.getViewState().state;
+      return (state?.file ?? state?.filePath) === file.path;
+    });
+  }
+
+  private openFileInStoryboardView(file: TFile, leaf?: WorkspaceLeaf): Promise<void> {
+    return this.openOnce(file, async () => {
+      const existing = this.findStoryboardLeaf(file);
+      if (existing) return this.focusStoryboard(existing);
+      const raw = await this.app.vault.cachedRead(file);
+      if (this.unloaded) return;
+      const openedDuringRead = this.findStoryboardLeaf(file);
+      if (openedDuringRead) return this.focusStoryboard(openedDuringRead);
+      if (leaf) {
+        if (!(leaf.view instanceof MarkdownView) || leaf.view.file !== file) return;
+        this.markdownOverrideByLeaf.delete(leaf);
+        this.interceptions.delete(leaf);
+      }
+      const parsed = parseBoardFromMarkdown(raw);
+      const boardId = parsed.ok ? parsed.board.id : undefined;
+      const targetLeaf = leaf ?? this.app.workspace.getLeaf('tab');
+      await targetLeaf.setViewState({
+        type: VIEW_TYPE_STORYBOARD,
+        active: true,
+        state: { file: file.path, filePath: file.path, ...(boardId ? { boardId } : {}) },
+      });
+      if (!this.unloaded) await this.app.workspace.revealLeaf(targetLeaf);
+    });
+  }
+
+  private async openFileAsMarkdown(filePath: string, preferredLeaf?: WorkspaceLeaf): Promise<void> {
     const found = this.app.vault.getAbstractFileByPath(normalizePath(filePath));
     if (!(found instanceof TFile)) {
       new Notice(`Storyboard file not found: ${filePath}`);
       return;
     }
-    const leaf = this.app.workspace.getLeaf(false);
+    const workspace = this.app.workspace;
+    // getLeaf(false) may return an unrelated split when the active leaf is pinned.
+    const source = preferredLeaf ?? workspace.getMostRecentLeaf?.() ?? workspace.activeLeaf;
+    const leaf = source?.getViewState?.().pinned
+      ? workspace.getLeaf('tab')
+      : preferredLeaf ?? workspace.getLeaf(false);
+    const previous = this.markdownOverrideByLeaf.get(leaf);
     this.markdownOverrideByLeaf.set(leaf, found.path);
-    await leaf.openFile(found, { active: true });
-    this.attachMarkdownToggleAction(leaf);
+    try {
+      await leaf.openFile(found, { active: true });
+    } catch (error) {
+      if (this.markdownOverrideByLeaf.get(leaf) === found.path) {
+        if (previous) this.markdownOverrideByLeaf.set(leaf, previous);
+        else this.markdownOverrideByLeaf.delete(leaf);
+      }
+      this.reportError('open as Markdown', error);
+      return;
+    }
+    if (!this.unloaded) this.attachMarkdownToggleAction(leaf);
   }
 
   private async toggleActiveLeafView(): Promise<void> {
@@ -494,7 +622,7 @@ export default class InspirationStoryboardPlugin extends Plugin {
     if (activeStoryboard) {
       const fp = activeStoryboard.getCurrentFilePath();
       if (fp) {
-        await this.openFileAsMarkdown(fp);
+        await this.openFileAsMarkdown(fp, activeStoryboard.leaf);
       } else {
         new Notice('Click the MD button in the Storyboard bar to open the current board as Markdown.');
       }
@@ -502,35 +630,68 @@ export default class InspirationStoryboardPlugin extends Plugin {
     }
     const activeMd = this.app.workspace.getActiveViewOfType(MarkdownView);
     if (activeMd?.file && activeMd.leaf) {
-      if (await this.isStoryboardFile(activeMd.file)) {
-        this.markdownOverrideByLeaf.delete(activeMd.leaf);
-        await this.openFileInStoryboardView(activeMd.file, activeMd.leaf);
+      const { file, leaf } = activeMd;
+      try {
+        if (await this.isStoryboardFile(file) && !this.unloaded && leaf.view === activeMd && activeMd.file === file) {
+          await this.openFileInStoryboardView(file, leaf);
+        }
+      } catch (error) {
+        this.reportError('open storyboard', error);
       }
     }
   }
 
-  private async createAndOpenNewStoryboard(): Promise<void> {
-    const folder = normalizePath(this.settings.boardsFolder || 'Storyboard');
-    const host = this.createVaultHost();
-    await host.ensureFolder(folder);
-
-    const stamp = new Date().toISOString().slice(0, 10);
-    let idx = 1;
-    let filePath = normalizePath(`${folder}/Storyboard ${stamp}${STORYBOARD_MD_SUFFIX}`);
-    while (await this.app.vault.adapter.exists(filePath)) {
-      idx += 1;
-      filePath = normalizePath(`${folder}/Storyboard ${stamp} ${idx}${STORYBOARD_MD_SUFFIX}`);
+  private async createTimestampedStoryboard(folder: string, now: Date): Promise<TFile | undefined> {
+    const baseName = formatStoryboardTimestampName(now);
+    const suffix = Math.random().toString(36).slice(2, 10) || '0';
+    const slug = `storyboard-${now.getTime().toString(36)}-${++this.creationSequence}-${suffix}`;
+    const vault = this.app.vault;
+    const occupied = (path: string) => Boolean(vault.getAbstractFileByPath(path)) || vault.adapter.exists(path);
+    while (!this.unloaded) {
+      const path = await allocateUniqueStoryboardPath(folder, baseName, occupied);
+      if (this.unloaded) return;
+      const title = (path.split('/').pop() ?? baseName).replace(/\.storyboard\.md$/i, '');
+      const board = createBoard({ id: slug, slug, title, published: false, updatedAt: now.toISOString() });
+      try {
+        return await vault.create(normalizePath(path), serializeBoardToMarkdown(board));
+      } catch (error) {
+        // Another writer can claim the path between exists and create. Only retry a confirmed collision.
+        if (!/already exists|EEXIST/i.test(String(error)) || !await occupied(path)) throw error;
+      }
     }
-    const slug = `storyboard-${stamp}-${idx}-${Date.now().toString(36)}`;
-    const board = createBoard({
-      id: slug,
-      slug,
-      title: idx === 1 ? `Storyboard ${stamp}` : `Storyboard ${stamp} (${idx})`,
-      published: false,
-      updatedAt: new Date().toISOString(),
-    });
-    const created = await this.app.vault.create(filePath, serializeBoardToMarkdown(board));
-    await this.openFileInStoryboardView(created);
+  }
+
+  private async createAndOpenNewStoryboard(targetFolder = this.settings.boardsFolder): Promise<void> {
+    const clickedAt = new Date();
+    const run = async () => {
+      if (this.unloaded) return;
+      let created: TFile | undefined;
+      try {
+        const folder = normalizeVaultFolder(targetFolder);
+        if (folder === null) throw new Error('Invalid storyboard folder');
+        const host = this.createVaultHost();
+        if (folder) await host.ensureFolder(folder);
+        created = await this.createTimestampedStoryboard(folder, clickedAt);
+      } catch (error) {
+        this.reportError('create storyboard', error);
+        return;
+      }
+      if (!created || this.unloaded) return;
+      await this.openFileInStoryboardView(created);
+      if (this.unloaded) return;
+      try {
+        const [explorerLeaf] = this.app.workspace.getLeavesOfType('file-explorer');
+        if (explorerLeaf?.isDeferred) await explorerLeaf.loadIfDeferred();
+        if (this.unloaded) return;
+        const explorer = explorerLeaf?.view as unknown as { revealInFolder?: (f: TFile) => void } | undefined;
+        await explorer?.revealInFolder?.(created);
+      } catch (error) {
+        this.reportError('reveal storyboard in File Explorer', error);
+      }
+    };
+    const next = this.createStoryboardQueue.then(run, run);
+    this.createStoryboardQueue = next.catch(() => {});
+    return next;
   }
 }
 

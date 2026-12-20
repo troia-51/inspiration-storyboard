@@ -3,12 +3,12 @@ import { assetFilename } from '../core/sourceFetchCore';
 import { orderBoards } from '../core/boardOrder';
 import {
   isValidProjectKey,
-  isWindowsReservedStem,
   normalizeVaultFolder,
   fileBasename,
   projectFolderPath,
   projectKeyFromBoardPath,
   projectKeyFromName,
+  storyboardFilenameStem,
   type ProjectKey,
 } from '../core/projects';
 import { createBoard, demoteBoardItemToInbox, detachNotesFromSources, nodeIds, promoteInboxItemToBoard, renameBoard, rewriteVaultLinkPath } from '../core/store';
@@ -16,7 +16,7 @@ import {
   isStoryboardMarkdownPath, parseBoardFromMarkdown, serializeAndValidateBoardToMarkdown, STORYBOARD_MD_SUFFIX,
 } from '../core/storyboardMarkdown';
 import { isBoardOrder, isRecord, isValidBoardSlug, normalizeSiteTitle } from '../core/types';
-import type { BoardDocument, InboxItem, SiteConfig } from '../core/types';
+import type { BoardDocument, InboxItem, SiteConfig, WorkspaceState } from '../core/types';
 import { reconcileDeletedPositions, type DeletedPositions } from '../core/undoHistory';
 import { captureImageInObsidian, captureUrlInObsidian, type ObsidianFetcherDeps } from './obsidianFetchers';
 
@@ -55,6 +55,7 @@ export interface ObsidianVaultHost {
   getSettings(): ObsidianStoryboardSettings;
   saveSettings(next: ObsidianStoryboardSettings): Promise<void>;
   onOpenAsMarkdown?(filePath: string): void;
+  onOpenLeafAsMarkdown?(filePath: string, leaf: unknown): void;
   renameFile?(file: VaultFileLike, newPath: string): Promise<VaultFileLike>;
   listProjectFolders?(boardsFolder: string): string[];
   revealFile?(filePath: string): Promise<boolean>;
@@ -79,6 +80,15 @@ interface LinkRename {
 function applyLinkRenames(board: BoardDocument, renames: readonly LinkRename[]): BoardDocument {
   for (const { oldPath, newPath, itemIds } of renames) board = rewriteVaultLinkPath(board, oldPath, newPath, itemIds);
   return board;
+}
+
+function recordLinkRename(board: BoardDocument, renames: LinkRename[], oldPath: string, newPath: string) {
+  const updated = rewriteVaultLinkPath(board, oldPath, newPath);
+  if (updated !== board) {
+    const itemIds = new Set(updated.items.filter((item, i) => item !== board.items[i]).map(item => item.id));
+    renames.push({ oldPath, newPath, itemIds });
+  }
+  return updated;
 }
 
 interface BoardEntry {
@@ -114,11 +124,7 @@ function parentFolder(path: string) {
 }
 
 function filenameStem({ title, slug }: BoardDocument) {
-  // Keep Unicode titles intact and leave room for a collision suffix and extension.
-  const clean = title.replace(/[\x00-\x1f\x7f<>:"/\\|?*#^[\]]+/g, ' ')
-    .replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '');
-  const stem = clean && new TextEncoder().encode(clean).length <= 220 ? clean : slug;
-  return isWindowsReservedStem(stem) ? '_' + stem : stem;
+  return storyboardFilenameStem(title, slug);
 }
 
 function isJsonNull(value: unknown) {
@@ -233,7 +239,11 @@ function mergeBoard(base: BoardDocument, local: BoardDocument, disk: BoardDocume
 
 export function createObsidianVaultAdapter(
   host: ObsidianVaultHost,
-  options: { extraFilePath?: string; onCorruptBoards?: (notices: CorruptBoardNotice[]) => void } = {},
+  options: {
+    extraFilePath?: string;
+    singleFilePath?: string;
+    onCorruptBoards?: (notices: CorruptBoardNotice[]) => void;
+  } = {},
 ): WorkspaceAdapter &
   Required<
     Pick<
@@ -256,7 +266,9 @@ export function createObsidianVaultAdapter(
     getBoardIdForFilePath(filePath: string): string | null;
     getLastDeletedBoard(boardId: string): BoardDocument | null;
     getCorruptBoards(): CorruptBoardNotice[];
+    setSingleFilePath?(nextPath: string): void;
   } {
+  let activeSingleFilePath = options.singleFilePath === undefined ? undefined : folderPath(options.singleFilePath);
   let entries = new Map<string, BoardEntry>();
   let protectedPaths = new Map<string, CorruptBoardNotice>();
   const extraProjects = new Set<ProjectKey>();
@@ -264,6 +276,7 @@ export function createObsidianVaultAdapter(
   const pending = hostQueues.get(host) ?? new Map<string, Promise<unknown>>();
   hostQueues.set(host, pending);
   let loaded = false;
+  const initialRenames: Pick<LinkRename, 'oldPath' | 'newPath'>[] = [];
 
   // A failed operation rejects its own caller but does not block the next operation.
   function enqueue<T>(key: string, operation: () => Promise<T>): Promise<T> {
@@ -279,17 +292,25 @@ export function createObsidianVaultAdapter(
     return Array.from(protectedPaths.values(), notice => ({ ...notice }));
   }
 
-  async function scanWorkspace() {
-    const { boardsFolder, site, inbox } = structuredClone(host.getSettings());
+  function workspaceFiles(boardsFolder: string) {
+    if (activeSingleFilePath !== undefined) {
+      const file = host.getFileByPath(activeSingleFilePath);
+      return file ? [file] : [];
+    }
     const files = host.getMarkdownFiles().filter(({ path }) =>
       isStoryboardMarkdownPath(path) && projectKeyFromBoardPath(path, boardsFolder) !== null);
     const extra = options.extraFilePath && host.getFileByPath(folderPath(options.extraFilePath));
     if (extra && !files.some(file => file.path === extra.path)) files.push(extra);
+    return files;
+  }
 
+  async function scanWorkspace(): Promise<WorkspaceState> {
+    const { boardsFolder, site, inbox } = structuredClone(host.getSettings());
+    const pathAtStart = activeSingleFilePath;
     const boards: BoardDocument[] = [];
     const index = new Map<string, BoardEntry>();
     const notices = new Map<string, CorruptBoardNotice>();
-    for (const file of files) {
+    for (const file of workspaceFiles(boardsFolder)) {
       const filePath = file.path;
       try {
         const raw = await host.readFile(file);
@@ -300,7 +321,10 @@ export function createObsidianVaultAdapter(
         }
         const { userNotes, customFrontmatter } = parsed;
         const linkRenames = entries.get(parsed.board.id)?.linkRenames ?? [];
-        const board = applyLinkRenames(parsed.board, linkRenames);
+        let board = applyLinkRenames(parsed.board, linkRenames);
+        for (const { oldPath, newPath } of initialRenames) {
+          board = recordLinkRename(board, linkRenames, oldPath, newPath);
+        }
         if (index.has(board.id)) throw new Error('Duplicate storyboard ID: ' + board.id);
         index.set(board.id, {
           filePath, userNotes, customFrontmatterLines: customFrontmatter,
@@ -311,6 +335,9 @@ export function createObsidianVaultAdapter(
         notices.set(filePath, { filePath, error: String(error), conflictDetected: false });
       }
     }
+    // FileView.onRename can arrive while readFile is pending.
+    if (activeSingleFilePath !== pathAtStart) return scanWorkspace();
+    initialRenames.length = 0;
     entries = index;
     protectedPaths = notices;
     loaded = true;
@@ -367,12 +394,18 @@ export function createObsidianVaultAdapter(
   ) {
     // Check and allocate together so different board IDs can safely share a title.
     return enqueue('index', async () => {
-      await checkBoardIdentity(board);
+      if (activeSingleFilePath === undefined) {
+        await checkBoardIdentity(board);
+      } else if (!deleted) {
+        // A stale save must never create a sibling of a missing or damaged file.
+        throw new Error('Cannot create another board in a single-file view');
+      }
       const { userNotes = '', customFrontmatterLines } = deleted ?? {};
       const raw = serializeAndValidateBoardToMarkdown(board, { userNotes, customFrontmatterLines });
       const lastKnownBoard = structuredClone(board);
-      let path = originalPath;
+      let path = activeSingleFilePath ?? originalPath;
       if (!path || protectedPaths.has(path) || await host.exists(path)) {
+        if (activeSingleFilePath !== undefined) throw new Error('Cannot restore storyboard at ' + activeSingleFilePath);
         const targetDir = originalPath
           ? parentFolder(originalPath)
           : projectFolderPath(projectKey, host.getSettings().boardsFolder);
@@ -384,6 +417,7 @@ export function createObsidianVaultAdapter(
       }
       const folder = parentFolder(path);
       if (folder) await host.ensureFolder(folder);
+      if (activeSingleFilePath !== undefined && path !== activeSingleFilePath) throw new Error('Storyboard moved during restore');
       const file = await host.createFile(path, raw);
       entries.set(board.id, { filePath: file.path, userNotes, customFrontmatterLines, lastKnownBoard, lastWrittenRaw: raw, linkRenames: [] });
       deletedEntries.delete(board.id);
@@ -395,6 +429,14 @@ export function createObsidianVaultAdapter(
     const file = host.getFileByPath(entry.filePath);
     if (!file) throw new Error('Storyboard file not found: ' + entry.filePath);
     return file;
+  }
+
+  async function renameDestination(base: string, current: string, suffix = STORYBOARD_MD_SUFFIX) {
+    for (let i = 1; ; i++) {
+      const candidate = base + (i === 1 ? '' : ' ' + i) + suffix;
+      if (candidate.toLowerCase() === current.toLowerCase()) return current;
+      if (!protectedPaths.has(candidate) && !await host.exists(candidate)) return candidate;
+    }
   }
 
   // Run both plain saves and inbox promotions against the text supplied by Vault.process.
@@ -486,7 +528,49 @@ export function createObsidianVaultAdapter(
     });
   }
 
+  function applyVaultRename(oldPath: string, newPath: string) {
+    const rewritePath = (candidate: string): string => {
+      if (candidate === oldPath) return newPath;
+      if (candidate.startsWith(oldPath + '/')) return newPath + candidate.slice(oldPath.length);
+      return candidate;
+    };
+    if (activeSingleFilePath !== undefined) {
+      // Until the first read finishes there are no indexed card IDs to update.
+      // Keep events across a re-read if the board's own folder moved as well.
+      if (!loaded) initialRenames.push({ oldPath, newPath });
+      activeSingleFilePath = rewritePath(activeSingleFilePath);
+    }
+    // Preserve the merge baseline. A subscriber may immediately save an older snapshot;
+    // the disk board, its base and the submitted edits all need the same file-identity update.
+    function recordRename(entry: BoardEntry, board: BoardDocument) {
+      entry.filePath = rewritePath(entry.filePath);
+      const current = applyLinkRenames(board, entry.linkRenames);
+      recordLinkRename(current, entry.linkRenames, oldPath, newPath);
+    }
+    for (const entry of entries.values()) recordRename(entry, entry.lastKnownBoard);
+    for (const entry of deletedEntries.values()) recordRename(entry, entry.deletedBoard);
+    const movedNotices: Array<[string, CorruptBoardNotice]> = [];
+    for (const [key, notice] of protectedPaths.entries()) {
+      const nextPath = rewritePath(key);
+      if (nextPath !== key) {
+        protectedPaths.delete(key);
+        movedNotices.push([nextPath, { ...notice, filePath: nextPath }]);
+      }
+    }
+    for (const [nextPath, notice] of movedNotices) {
+      protectedPaths.set(nextPath, notice);
+    }
+    if (activeSingleFilePath !== undefined && movedNotices.length) options.onCorruptBoards?.(getCorruptBoards());
+  }
+
+  function setSingleFilePath(nextPath: string) {
+    if (activeSingleFilePath === undefined) return;
+    const normalized = folderPath(nextPath);
+    if (normalized !== activeSingleFilePath) applyVaultRename(activeSingleFilePath, normalized);
+  }
+
   return {
+    setSingleFilePath: activeSingleFilePath === undefined ? undefined : setSingleFilePath,
     getBoardFilePath: id => entries.get(id)?.filePath ?? null,
     getBoardIdForFilePath(filePath) {
       const normalized = normalizeVaultFolder(filePath);
@@ -636,7 +720,8 @@ export function createObsidianVaultAdapter(
         const key = projectKeyFromBoardPath(entry.filePath, boardsFolder);
         if (key) keys.add(key);
       }
-      for (const name of host.listProjectFolders?.(boardsFolder) ?? []) {
+      const folders = activeSingleFilePath === undefined ? host.listProjectFolders?.(boardsFolder) : undefined;
+      for (const name of folders ?? []) {
         const key = projectKeyFromName(name);
         if (key) keys.add(key);
       }
@@ -663,12 +748,10 @@ export function createObsidianVaultAdapter(
           const file = lookup(latest);
           const dir = parentFolder(latest.filePath);
           const base = inFolder(dir, filenameStem(updated));
-          let destPath = base + STORYBOARD_MD_SUFFIX;
-          if (destPath.toLowerCase() !== latest.filePath.toLowerCase()) {
-            for (let i = 2; protectedPaths.has(destPath) || await host.exists(destPath); i++) {
-              destPath = base + ' ' + i + STORYBOARD_MD_SUFFIX;
-            }
+          const destPath = await renameDestination(base, latest.filePath);
+          if (destPath !== latest.filePath) {
             const renamed = await host.renameFile!(file, destPath);
+            setSingleFilePath(renamed.path);
             latest.filePath = renamed.path;
             entries.set(boardId, latest);
           }
@@ -686,17 +769,14 @@ export function createObsidianVaultAdapter(
           const file = lookup(latest);
           const targetDir = projectFolderPath(targetProject, host.getSettings().boardsFolder);
           if (targetDir) await host.ensureFolder(targetDir);
-          const currentName = latest.filePath.split('/').pop() || (filenameStem(latest.lastKnownBoard) + STORYBOARD_MD_SUFFIX);
-          const stem = currentName.endsWith(STORYBOARD_MD_SUFFIX)
-            ? currentName.slice(0, -STORYBOARD_MD_SUFFIX.length)
-            : filenameStem(latest.lastKnownBoard);
-          const base = inFolder(targetDir, stem);
-          let destPath = base + STORYBOARD_MD_SUFFIX;
-          if (destPath.toLowerCase() !== latest.filePath.toLowerCase()) {
-            for (let i = 2; protectedPaths.has(destPath) || await host.exists(destPath); i++) {
-              destPath = base + ' ' + i + STORYBOARD_MD_SUFFIX;
-            }
+          const name = isStoryboardMarkdownPath(latest.filePath)
+            ? fileBasename(latest.filePath)
+            : filenameStem(latest.lastKnownBoard) + STORYBOARD_MD_SUFFIX;
+          const base = inFolder(targetDir, name.slice(0, -STORYBOARD_MD_SUFFIX.length));
+          const destPath = await renameDestination(base, latest.filePath, name.slice(-STORYBOARD_MD_SUFFIX.length));
+          if (destPath !== latest.filePath) {
             const moved = await host.renameFile!(file, destPath);
+            setSingleFilePath(moved.path);
             latest.filePath = moved.path;
             entries.set(boardId, latest);
           }
@@ -719,34 +799,7 @@ export function createObsidianVaultAdapter(
     vaultFileExists: path => Boolean(host.getFileByPath(path)),
     subscribeVaultRename: host.subscribeVaultRename
       ? listener => host.subscribeVaultRename!((oldPath, newPath) => {
-          const rewritePath = (candidate: string): string => {
-            if (candidate === oldPath) return newPath;
-            if (candidate.startsWith(oldPath + '/')) return newPath + candidate.slice(oldPath.length);
-            return candidate;
-          };
-          // Preserve the merge baseline. A subscriber may immediately save an older snapshot;
-          // the disk board, its base and the submitted edits all need the same file-identity update.
-          function recordRename(entry: BoardEntry, board: BoardDocument) {
-            entry.filePath = rewritePath(entry.filePath);
-            const current = applyLinkRenames(board, entry.linkRenames);
-            const updated = rewriteVaultLinkPath(current, oldPath, newPath);
-            if (updated === current) return;
-            const itemIds = new Set(updated.items.filter((item, i) => item !== current.items[i]).map(item => item.id));
-            entry.linkRenames.push({ oldPath, newPath, itemIds });
-          }
-          for (const entry of entries.values()) recordRename(entry, entry.lastKnownBoard);
-          for (const entry of deletedEntries.values()) recordRename(entry, entry.deletedBoard);
-          const movedNotices: Array<[string, CorruptBoardNotice]> = [];
-          for (const [key, notice] of protectedPaths.entries()) {
-            const nextPath = rewritePath(key);
-            if (nextPath !== key) {
-              protectedPaths.delete(key);
-              movedNotices.push([nextPath, { ...notice, filePath: nextPath }]);
-            }
-          }
-          for (const [nextPath, notice] of movedNotices) {
-            protectedPaths.set(nextPath, notice);
-          }
+          applyVaultRename(oldPath, newPath);
           listener(oldPath, newPath);
         })
       : undefined,

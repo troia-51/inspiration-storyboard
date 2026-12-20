@@ -1,5 +1,5 @@
 import { createRoot, type Root } from 'react-dom/client';
-import { ItemView, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
+import { FileView, TFile, normalizePath, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import { App } from '../App';
 import {
   createObsidianVaultAdapter,
@@ -10,11 +10,13 @@ import {
 export const VIEW_TYPE_STORYBOARD = 'inspiration-storyboard-view';
 
 export interface StoryboardViewState extends Record<string, unknown> {
+  file?: string;
   filePath?: string;
   boardId?: string;
 }
 
-export class StoryboardView extends ItemView {
+export class StoryboardView extends FileView {
+  public allowNoFile = true;
   private root: Root | null = null;
   private filePath: string | undefined;
   private boardId: string | undefined;
@@ -25,6 +27,8 @@ export class StoryboardView extends ItemView {
   private readonly resolveRubberHoseUrl?: (name: string) => string;
   private adapter: ReturnType<typeof createObsidianVaultAdapter> | null = null;
   private mountedKey: string | null = null;
+  private markdownActionAdded = false;
+  private setStateGen = 0;
   private closed = false;
 
   constructor(
@@ -34,6 +38,7 @@ export class StoryboardView extends ItemView {
     resolveRubberHoseUrl?: (name: string) => string,
   ) {
     super(leaf);
+    this.allowNoFile = true;
     this.host = host;
     this.rubberHoseBasePath = rubberHoseBasePath;
     this.resolveRubberHoseUrl = resolveRubberHoseUrl;
@@ -43,12 +48,18 @@ export class StoryboardView extends ItemView {
     return VIEW_TYPE_STORYBOARD;
   }
 
+  canAcceptExtension(_extension: string): boolean {
+    // `.md` is shared with MarkdownView; main.ts routes `.storyboard.md` files explicitly.
+    return false;
+  }
+
   getDisplayText(): string {
-    if (this.filePath) {
-      const base = this.filePath.split('/').pop() ?? 'Storyboard';
-      return base.replace(/\.storyboard\.md$/i, '') || 'Storyboard';
+    const activePath = this.file?.path ?? this.filePath;
+    if (activePath) {
+      const base = activePath.split('/').pop() ?? 'Storyboard';
+      return base.replace(/(?:\.storyboard\.md|\.md)$/i, '') || 'Storyboard';
     }
-    return this.host.getSettings().site.title || 'Inspiration Storyboard';
+    return this.host.getSettings().site.title || 'Storyboard';
   }
 
   getIcon(): string {
@@ -56,21 +67,95 @@ export class StoryboardView extends ItemView {
   }
 
   getState(): Record<string, unknown> {
+    const activePath = this.file?.path ?? this.filePath;
     return {
-      ...(this.filePath ? { filePath: this.filePath } : {}),
+      ...(activePath ? { file: activePath, filePath: activePath } : {}),
       ...(this.boardId ? { boardId: this.boardId } : {}),
     };
   }
 
   async setState(state: StoryboardViewState, result: ViewStateResult): Promise<void> {
-    const nextFilePath = typeof state?.filePath === 'string' ? state.filePath : undefined;
-    const nextBoardId = typeof state?.boardId === 'string' ? state.boardId : undefined;
+    const gen = ++this.setStateGen;
+    const explicitFile =
+      typeof state?.file === 'string' && state.file.trim()
+        ? (typeof normalizePath === 'function' ? normalizePath(state.file.trim()) : state.file.trim())
+        : undefined;
+    const legacyFilePath =
+      typeof state?.filePath === 'string' && state.filePath.trim()
+        ? (typeof normalizePath === 'function' ? normalizePath(state.filePath.trim()) : state.filePath.trim())
+        : undefined;
+    const nextFilePath = explicitFile ?? legacyFilePath;
+    const nativeFileReplaced = Boolean(
+      explicitFile && legacyFilePath && explicitFile !== legacyFilePath,
+    );
+    const nextBoardId =
+      !nativeFileReplaced && typeof state?.boardId === 'string'
+        ? state.boardId
+        : undefined;
     const changed = nextFilePath !== this.filePath || nextBoardId !== this.boardId;
     this.filePath = nextFilePath;
     this.boardId = nextBoardId;
-    await super.setState(state, result);
-    if (!this.closed && (changed || !this.adapter)) {
+
+    // Let Obsidian's native FileView.setState run BEFORE touching `this.file` so Obsidian
+    // detects file transitions, triggers onUnloadFile/onLoadFile, updates File Explorer highlight,
+    // backlinks, history, and tab title.
+    const normalizedState = nextFilePath ? { ...state, file: nextFilePath } : state;
+    await super.setState(normalizedState, result);
+    if (this.closed || this.setStateGen !== gen) return;
+
+    if (!nextFilePath) {
+      this.file = null;
+    } else if (this.file?.path !== nextFilePath && this.app?.vault?.getAbstractFileByPath) {
+      const found = this.app.vault.getAbstractFileByPath(nextFilePath);
+      this.file = found instanceof TFile ? found : null;
+    }
+
+    if (!this.closed && this.setStateGen === gen && (changed || !this.adapter)) {
       this.mountApp();
+    }
+  }
+
+  async onLoadFile(file: TFile): Promise<void> {
+    const switchingFile = Boolean(this.filePath && this.filePath !== file.path);
+    this.file = file;
+    this.filePath = file.path;
+    if (switchingFile) {
+      this.boardId = undefined;
+    }
+    if (!this.closed) {
+      this.mountApp();
+    }
+  }
+
+  async onUnloadFile(_file: TFile): Promise<void> {
+    this.requestedFileCorrupt = null;
+    this.corruptNotice = null;
+  }
+
+  async onRename(file: TFile): Promise<void> {
+    if (typeof super.onRename === 'function') {
+      await super.onRename(file);
+    }
+    this.file = file;
+    this.filePath = file.path;
+    this.adapter?.setSingleFilePath?.(file.path);
+    if (this.mountedKey !== null) {
+      this.mountedKey = `${this.filePath ?? ''}\0${this.boardId ?? ''}`;
+    }
+    if (this.requestedFileCorrupt) {
+      this.requestedFileCorrupt = { ...this.requestedFileCorrupt, filePath: file.path };
+      this.corruptNotice = this.formatCorruptNotice([this.requestedFileCorrupt]);
+      this.renderRoot();
+    }
+    const leafWithHeader = this.leaf as WorkspaceLeaf & { updateHeader?: () => void };
+    leafWithHeader?.updateHeader?.();
+  }
+
+  private openTargetAsMarkdown(filePath: string): void {
+    if (this.host.onOpenLeafAsMarkdown) {
+      this.host.onOpenLeafAsMarkdown(filePath, this.leaf);
+    } else {
+      this.host.onOpenAsMarkdown?.(filePath);
     }
   }
 
@@ -79,11 +164,21 @@ export class StoryboardView extends ItemView {
     this.contentEl.empty();
     this.contentEl.style.padding = '0';
     this.contentEl.style.overflow = 'hidden';
-    this.mountApp();
+    if (!this.markdownActionAdded && typeof this.addAction === 'function') {
+      this.markdownActionAdded = true;
+      const btn = this.addAction('file-text', 'Open as Markdown', () => {
+        const targetPath = this.getCurrentFilePath();
+        if (targetPath) {
+          this.openTargetAsMarkdown(targetPath);
+        }
+      });
+      btn?.setAttribute?.('data-sb-open-markdown', 'true');
+    }
   }
 
   async onClose(): Promise<void> {
     this.closed = true;
+    this.setStateGen += 1;
     if (this.root) {
       this.root.unmount();
       this.root = null;
@@ -92,11 +187,12 @@ export class StoryboardView extends ItemView {
     this.mountedKey = null;
     this.requestedFileCorrupt = null;
     this.corruptNotice = null;
+    this.file = null;
     this.contentEl.empty();
   }
 
   public getCurrentFilePath(): string | undefined {
-    return this.filePath;
+    return this.file?.path ?? this.filePath;
   }
 
   public refresh(): void {
@@ -123,7 +219,9 @@ export class StoryboardView extends ItemView {
   private mountApp(): void {
     if (!this.contentEl || this.closed) return;
 
-    const mountKey = `${this.filePath ?? ''}\0${this.boardId ?? ''}`;
+    const requestedPath = this.file?.path ?? this.filePath;
+    const isSingleFile = Boolean(requestedPath);
+    const mountKey = `${requestedPath ?? ''}\0${this.boardId ?? ''}`;
     if (this.adapter && this.mountedKey === mountKey) {
       this.renderRoot();
       return;
@@ -132,12 +230,13 @@ export class StoryboardView extends ItemView {
     this.corruptNotice = null;
     this.requestedFileCorrupt = null;
 
-    const requestedPath = this.filePath;
     const adapter = createObsidianVaultAdapter(this.host, {
-      extraFilePath: requestedPath,
+      ...(isSingleFile ? { singleFilePath: requestedPath } : {}),
       onCorruptBoards: notices => {
-        const matchedRequested = requestedPath
-          ? notices.find(n => n.filePath === requestedPath) ?? null
+        if (this.closed || this.adapter !== adapter) return;
+        const currentPath = this.getCurrentFilePath();
+        const matchedRequested = currentPath
+          ? notices.find(n => n.filePath === currentPath) ?? null
           : null;
         this.requestedFileCorrupt = matchedRequested;
         const nextNotice = this.formatCorruptNotice(matchedRequested ? [matchedRequested] : notices);
@@ -164,6 +263,9 @@ export class StoryboardView extends ItemView {
   private renderRoot(): void {
     if (!this.root || !this.adapter || this.closed) return;
 
+    const requestedPath = this.file?.path ?? this.filePath;
+    const isSingleFile = Boolean(requestedPath);
+
     if (this.requestedFileCorrupt) {
       const target = this.requestedFileCorrupt;
       this.root.render(
@@ -175,12 +277,12 @@ export class StoryboardView extends ItemView {
             <h1>Read-only recovery mode</h1>
             <p>{target.filePath} contains unresolved conflict markers or invalid board data.</p>
             <p>Open it as Markdown to resolve the conflict safely without losing your notes.</p>
-            {this.host.onOpenAsMarkdown && (
+            {(this.host.onOpenLeafAsMarkdown || this.host.onOpenAsMarkdown) && (
               <button
                 type="button"
                 className="sb-btn-primary"
                 aria-label="Open as Markdown"
-                onClick={() => this.host.onOpenAsMarkdown?.(target.filePath)}
+                onClick={() => this.openTargetAsMarkdown(target.filePath)}
               >
                 Open as Markdown
               </button>
@@ -193,11 +295,11 @@ export class StoryboardView extends ItemView {
 
     const resolveInitialBoardId = () => {
       if (this.boardId) return this.boardId;
-      if (this.filePath) {
+      if (requestedPath) {
         const adapterWithLookup = this.adapter as ReturnType<typeof createObsidianVaultAdapter> & {
           getBoardIdForFilePath?: (filePath: string) => string | null;
         };
-        const byPath = adapterWithLookup.getBoardIdForFilePath?.(this.filePath);
+        const byPath = adapterWithLookup.getBoardIdForFilePath?.(requestedPath);
         if (byPath) return byPath;
       }
       return undefined;
@@ -208,13 +310,14 @@ export class StoryboardView extends ItemView {
         key={this.mountedKey ?? 'workspace'}
         adapter={this.adapter}
         initialBoardId={resolveInitialBoardId()}
-        initialFilePath={this.filePath}
+        initialFilePath={requestedPath}
         resolveInitialBoardId={resolveInitialBoardId}
         onActiveBoardChange={this.handleActiveBoardChange}
         rubberHoseBasePath={this.rubberHoseBasePath}
         resolveRubberHoseUrl={this.resolveRubberHoseUrl}
         disableHashSync
         externalNotice={this.corruptNotice}
+        singleFileMode={isSingleFile}
       />,
     );
   }

@@ -20,15 +20,47 @@ export function isWindowsReservedStem(name: string): boolean {
 
 /**
  * Normalize a vault-relative POSIX folder path (e.g. 'Storyboard', '' for root '/').
- * Returns null if the path attempts traversal or contains control characters.
+ * Reject drive-qualified paths, traversal segments and control characters.
  */
 export function normalizeVaultFolder(raw: string): string | null {
   if (typeof raw !== 'string' || /[\x00-\x1f\x7f-\x9f]/.test(raw)) return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed === '/' || trimmed === '.') return '';
   const parts = trimmed.split(/[/\\]+/).filter(part => part && part !== '.');
-  if (parts.includes('..')) return null;
+  if (/^[a-z]:/i.test(parts[0] ?? '') || parts.some(part => part.trim() === '..')) return null;
   return parts.join('/');
+}
+
+export function formatStoryboardTimestampName(date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const year = String(date.getFullYear()).padStart(4, '0');
+  const time = [date.getHours(), date.getMinutes(), date.getSeconds()].map(pad).join('.');
+  return `Storyboard ${year}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${time}`;
+}
+
+export function storyboardFilenameStem(title: string, fallback = 'Storyboard'): string {
+  // Keep Unicode titles intact and leave room for a collision suffix and extension.
+  const clean = title.replace(/[\x00-\x1f\x7f<>:"/\\|?*#^[\]]+/g, ' ')
+    .replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '');
+  const stem = clean && new TextEncoder().encode(clean).length <= 220 ? clean : fallback;
+  return isWindowsReservedStem(stem) ? '_' + stem : stem;
+}
+
+export async function allocateUniqueStoryboardPath(
+  folder: string,
+  stem: string,
+  exists: (path: string) => Promise<boolean> | boolean,
+): Promise<string> {
+  const dir = normalizeVaultFolder(folder);
+  if (dir === null || stem.split(/[/\\]/).some(part => part.trim() === '..')) {
+    throw new Error('Invalid vault folder or storyboard filename');
+  }
+  const name = storyboardFilenameStem(stem.replace(/[\x80-\x9f]/g, ' '));
+  const base = dir ? `${dir}/${name}` : name;
+  for (let i = 1; ; i++) {
+    const path = `${base}${i === 1 ? '' : ' ' + i}.storyboard.md`;
+    if (!await exists(path)) return path;
+  }
 }
 
 /**

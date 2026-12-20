@@ -227,6 +227,12 @@
   left: min(194px, max(12px, calc(100cqw - 456px)));
 }
 
+/* Excalidraw-style single-file mode has no left hose rail: dock Inbox cleanly at top-left */
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-app-shell.is-single-file .sb-inbox-panel.sb-manila-folder {
+  top: 52px;
+  left: 16px;
+}
+
 @container (max-width: 740px) {
   .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-hose-nav-overlay {
     width: 152px;

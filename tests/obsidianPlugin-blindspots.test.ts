@@ -6,7 +6,7 @@ import { compileFunction } from 'node:vm';
 import { createRequire } from 'node:module';
 import { buildSync } from 'esbuild';
 import { act, createElement } from 'react';
-import type { WorkspaceLeaf, ViewStateResult } from 'obsidian';
+import type { MenuItem, TFile, WorkspaceLeaf, ViewStateResult } from 'obsidian';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { createBoard } from '../src/core/store';
@@ -132,7 +132,7 @@ const cleanups = new Set<() => void | Promise<void>>();
 const replaceState = vi.fn((_: unknown, _title: string, next: string) => { url.href = new URL(next, url).href; });
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   doc = makeDocument();
   external = doc.body.createDiv({ cls: 'markdown-preview-view' });
   external.setAttribute('tabindex', '0');
@@ -170,7 +170,8 @@ function dispatch(target: ElementHost | Window, type: string, init = {}) {
   Object.defineProperty(event, 'target', { value: target });
   if (target instanceof ElementHost) {
     const root = target.closest('.sb-obsidian-root');
-    root?.dispatchEvent(event);
+    if (root) root.dispatchEvent(event);
+    else target.dispatchEvent(event);
   }
   if (!event.cancelBubble) window.dispatchEvent(event);
   return event;
@@ -515,6 +516,8 @@ describe('Obsidian • URLs and host navigation', () => {
 
 // The npm Obsidian package only ships declarations. Supply its Electron-facing
 // primitives, leaving main.ts, StoryboardView and every application component real.
+const notices = vi.fn();
+type ShellVault = { getAbstractFileByPath(path: string): VaultFileLike | null };
 const obsidian = {
   Plugin: class {
     manifest = { id: 'inspiration-storyboard' };
@@ -531,12 +534,40 @@ const obsidian = {
     constructor(readonly leaf: { contentEl: ElementHost }) { this.contentEl = leaf.contentEl; }
     async setState() {}
   },
+  FileView: class {
+    contentEl: ElementHost;
+    headerEl: ElementHost;
+    file: VaultFileLike | null = null;
+    app?: { vault: ShellVault };
+    constructor(readonly leaf: { contentEl: ElementHost; headerEl?: ElementHost; app?: { vault: ShellVault } }) {
+      this.contentEl = leaf.contentEl;
+      this.headerEl = leaf.headerEl ?? new ElementHost('div');
+      this.app = leaf.app;
+    }
+    async setState(state: { file?: string }) {
+      const found = state.file ? this.app?.vault.getAbstractFileByPath(state.file) ?? null : null;
+      // Obsidian compares TFile identity before dispatching lifecycle callbacks.
+      if (this.file === found) return;
+      if (this.file) await this.onUnloadFile(this.file);
+      this.file = found;
+      if (found) await this.onLoadFile(found);
+    }
+    async onUnloadFile(_file: VaultFileLike) {}
+    async onLoadFile(_file: VaultFileLike) {}
+    async onRename() {}
+    addAction(_icon: string, _title: string, cb: () => void) {
+      const btn = this.headerEl.createDiv({ cls: 'view-action' });
+      btn.setAttribute('aria-label', _title);
+      btn.addEventListener('click', cb);
+      return btn;
+    }
+  },
   MarkdownView: class {},
   TFile: class {},
   TFolder: class {},
   PluginSettingTab: class {},
   Setting: class {},
-  Notice: class {},
+  Notice: class { constructor(message: string) { notices(message); } },
   normalizePath: (s: string) => s.replace(/^\/+/, ''),
   requestUrl: vi.fn(),
 };
@@ -568,18 +599,34 @@ function loadShell() {
 }
 let shell: ReturnType<typeof loadShell>;
 
-async function openView(v: Vault, state: { filePath?: string; boardId?: string } = {}) {
+function shellFile(path: string, mtime = 0) {
+  const parent = path.slice(0, Math.max(0, path.lastIndexOf('/'))) || '/';
+  return Object.assign(new obsidian.TFile(), {
+    path, extension: 'md', stat: { mtime }, parent: Object.assign(new obsidian.TFolder(), { path: parent }),
+  });
+}
+
+async function openView(v: Vault, state: import('../src/obsidian/StoryboardView').StoryboardViewState | null = {}) {
   const { StoryboardView } = shell ??= loadShell();
   const pane = doc.body.createDiv({ cls: 'workspace-leaf-content' });
-  const view = new StoryboardView({ contentEl: pane } as unknown as WorkspaceLeaf, v.host, 'app://local/hose');
+  const header = new ElementHost('div');
+  header.setAttribute('class', 'view-header');
+  const files = new Map<string, ReturnType<typeof shellFile>>();
+  const getAbstractFileByPath = (p: string) => {
+    if (!v.files.has(p)) return null;
+    if (!files.has(p)) files.set(p, shellFile(p));
+    return files.get(p)!;
+  };
+  const leaf = { contentEl: pane, headerEl: header, app: { vault: { getAbstractFileByPath } }, updateHeader: vi.fn() };
+  const view = new StoryboardView(leaf as unknown as WorkspaceLeaf, v.host, 'app://local/hose');
   const close = async () => { await view.onClose(); cleanups.delete(close); };
   cleanups.add(close);
   await act(async () => {
     await view.onOpen();
-    await view.setState(state, {} as ViewStateResult);
+    if (state) await view.setState(state, {} as ViewStateResult);
   });
-  pane.one('.sb-app-shell');
-  return { pane, view, close: () => act(close) };
+  if (state) pane.one('.sb-app-shell');
+  return { pane, header, view, leaf, close: () => act(close) };
 }
 
 describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
@@ -1066,46 +1113,246 @@ describe('Round 13 • lost edits and in-flight failures', () => {
   });
 });
 
+describe('Round 25 • StoryboardView FileView lifecycle', () => {
+  const a = pathFor('alpha');
+  const b = pathFor('beta');
+  const conflict = '<<<<<<< HEAD\nlocal\n=======\nremote\n>>>>>>> sync\n';
+
+  it('waits for native file state before mounting or reading anything', async () => {
+    const v = vault();
+    const scan = vi.spyOn(v.host, 'getMarkdownFiles');
+    const { pane, view } = await openView(v, null);
+    expect(pane.children).toHaveLength(0);
+    expect(v.host.readFile).not.toHaveBeenCalled();
+    expect(scan).not.toHaveBeenCalled();
+    await act(() => view.setState({ file: b }, {} as ViewStateResult));
+    expect(scan).not.toHaveBeenCalled();
+    expect(v.host.readFile.mock.calls.map(([f]) => f.path)).toEqual([b]);
+    pane.one('.is-single-file');
+    pane.one('.sb-canvas-stage');
+    expect(tabs(pane)).toEqual([]);
+  });
+
+  it('lets super.setState unload the old TFile before loading the new one exactly once', async () => {
+    const { view, leaf } = await openView(vault(), null);
+    const transitions: string[] = [];
+    const load = view.onLoadFile.bind(view);
+    const unload = view.onUnloadFile.bind(view);
+    vi.spyOn(view, 'onLoadFile').mockImplementation(async file => {
+      expect(view.file).toBe(file);
+      transitions.push('load ' + file.path);
+      await load(file);
+    });
+    vi.spyOn(view, 'onUnloadFile').mockImplementation(async file => {
+      expect(view.file).toBe(file);
+      transitions.push('unload ' + file.path);
+      await unload(file);
+    });
+    for (const file of [a, a, b]) {
+      await act(() => view.setState({ file }, {} as ViewStateResult));
+      expect(view.file).toBe(leaf.app.vault.getAbstractFileByPath(file));
+    }
+    expect(transitions).toEqual(['load ' + a, 'unload ' + a, 'load ' + b]);
+  });
+
+  it.each([['invalid JSON', 'Could not parse'], [conflict, 'Sync conflict detected']])(
+    'keeps recovery, title, saved state and both Markdown actions on the renamed file (%s)', async (raw, reason) => {
+      const v = vault();
+      v.files.set(a, raw);
+      const { view, leaf, pane, header } = await openView(v, { file: a });
+      expect(pane.one('h1').text).toBe('Read-only recovery mode');
+      expect(pane.one('[role="alert"]').text).toContain(a);
+      const next = 'Marxism/Act 0/重畫 🚒.storyboard.md';
+      v.rename('alpha', next);
+      const renamed = Object.assign(view.file!, { path: next });
+      await act(() => view.onRename(renamed));
+      expect(leaf.updateHeader).toHaveBeenCalled();
+      expect(view.getDisplayText()).toBe('重畫 🚒');
+      expect(view.getCurrentFilePath()).toBe(next);
+      expect(view.getState()).toEqual({ file: next, filePath: next });
+      expect(pane.one('h1').text).toBe('Read-only recovery mode');
+      expect(pane.one('[role="alert"]').text).toContain(reason);
+      expect(pane.one('[role="alert"]').text).toContain(next);
+      expect(pane.text).not.toContain(a);
+      expect(pane.querySelector('.sb-canvas-stage')).toBeNull();
+      await click(pane.one('[aria-label="Open as Markdown"]'));
+      await click(header.one('[data-sb-open-markdown]'));
+      expect(v.host.onOpenAsMarkdown.mock.calls).toEqual([[next], [next]]);
+      expect(v.host.processFile).not.toHaveBeenCalled();
+      expect(v.read(next)).toBe(raw);
+    },
+  );
+
+  it.each(['onLoadFile', 'setState'])('drops the previous board ID and recovery notice via %s', async method => {
+    const v = vault();
+    v.files.set(b, conflict);
+    const { view, pane, header } = await openView(v, { file: a, boardId: 'id-alpha' });
+    const switchTo = (file: string) => act(() => method === 'onLoadFile'
+      ? view.onLoadFile(shellFile(file) as TFile)
+      : view.setState({ file }, {} as ViewStateResult));
+    expect(view.getState().boardId).toBe('id-alpha');
+    await switchTo(b);
+    expect(view.getState()).toEqual({ file: b, filePath: b });
+    expect(pane.one('[role="alert"]').text).toContain(b);
+    const c = pathFor('charlie');
+    await switchTo(c);
+    expect(view.getState()).toEqual({ file: c, filePath: c, boardId: 'id-charlie' });
+    expect(pane.querySelector('[role="alert"]')).toBeNull();
+    expect(pane.text).not.toContain('Read-only recovery mode');
+    pane.one('.sb-canvas-stage');
+    await click(header.one('[data-sb-open-markdown]'));
+    expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(c);
+  });
+
+  it('discards the previous board ID when native navigation replaces only state.file with a conflicted file', async () => {
+    const v = vault();
+    v.files.set(b, conflict);
+    const { view, pane } = await openView(v, { file: a });
+    expect(view.getState().boardId).toBe('id-alpha');
+    await act(() => view.setState({ ...view.getState(), file: b }, {} as ViewStateResult));
+    expect(pane.one('[role="alert"]').text).toContain(b);
+    expect(view.getState()).toEqual({ file: b, filePath: b });
+  });
+
+  it('ignores a late conflict from the previous file after the next canvas has loaded', async () => {
+    const v = vault();
+    const { view, pane } = await openView(v, { file: a });
+    const gate = deferred();
+    const process = v.host.processFile.getMockImplementation()!;
+    v.host.processFile.mockImplementationOnce(async (file, update) => {
+      await gate.promise;
+      return process(file, update);
+    });
+    await cuts(pane);
+    await input(pane.one('.sb-cutout-input'), 'Pending edit on A');
+    await act(() => view.setState({ file: b, boardId: 'id-beta' }, {} as ViewStateResult));
+    expect(v.host.processFile).toHaveBeenCalledWith(expect.objectContaining({ path: a }), expect.any(Function));
+    expect(view.getState().boardId).toBe('id-beta');
+    v.files.set(a, conflict);
+    await act(async () => { gate.resolve(); await settle(); });
+    expect(v.read(a)).toBe(conflict);
+    expect(v.saved('beta').judgmentNotes[0].text).toBe('Original take');
+    pane.one('.sb-canvas-stage');
+    expect(pane.querySelector('[role="alert"]')?.text).toBeUndefined();
+  });
+
+  it('keeps the newer file when an older native setState resolves last', async () => {
+    const v = vault();
+    const { view, header } = await openView(v, null);
+    const gate = deferred();
+    const load = view.onLoadFile.bind(view);
+    vi.spyOn(view, 'onLoadFile').mockImplementationOnce(async file => {
+      await load(file);
+      await gate.promise;
+    });
+    let older!: Promise<void>;
+    await act(async () => {
+      older = view.setState({ file: a }, {} as ViewStateResult);
+      await settle();
+    });
+    await act(() => view.setState({ file: b }, {} as ViewStateResult));
+    expect(view.getCurrentFilePath()).toBe(b);
+    await act(async () => { gate.resolve(); await older; });
+    expect(view.getState()).toEqual({ file: b, filePath: b, boardId: 'id-beta' });
+    await click(header.one('[data-sb-open-markdown]'));
+    expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(b);
+  });
+
+  it('keeps pending edits and the Markdown target on a live renamed file', async () => {
+    const v = vault();
+    const { view, header, pane } = await openView(v, { file: a });
+    await cuts(pane);
+    await input(pane.one('.sb-cutout-input'), 'Rename while typing');
+    const next = '分鏡 🎞️/改名.storyboard.md';
+    v.rename('alpha', next);
+    await act(() => view.onRename(Object.assign(view.file!, { path: next })));
+    await advance(600);
+    expect(parse(v.read(next)).board.judgmentNotes[0].text).toBe('Rename while typing');
+    expect(v.files.has(a)).toBe(false);
+    expect(overlay(pane)).toBe('evidence');
+    expect(view.getState()).toEqual({ file: next, filePath: next, boardId: 'id-alpha' });
+    await click(header.one('[data-sb-open-markdown]'));
+    expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(next);
+  });
+
+  it('keeps a literal .md at the end of a storyboard title after rename', async () => {
+    const v = vault();
+    const { view } = await openView(v, { file: a });
+    const next = 'Cut.md.storyboard.md';
+    v.rename('alpha', next);
+    await act(() => view.onRename(Object.assign(view.file!, { path: next })));
+    expect(view.getDisplayText()).toBe('Cut.md');
+  });
+
+  it('addresses the recovery action to its own split when another Markdown leaf is active', async () => {
+    const f = await pluginFixture();
+    f.v.files.set(b, conflict);
+    Object.assign(f.v.host, {
+      onOpenAsMarkdown: f.host.onOpenAsMarkdown, onOpenLeafAsMarkdown: f.host.onOpenLeafAsMarkdown,
+    });
+    const { pane, leaf } = await openView(f.v, { file: b });
+    const openFile = vi.fn();
+    Object.assign(leaf, { openFile, getViewState: () => ({ pinned: false }) });
+    await click(pane.one('[aria-label="Open as Markdown"]'));
+    expect(f.first.openFile).not.toHaveBeenCalled();
+    expect(openFile).toHaveBeenCalledWith(f.file('beta'), { active: true });
+  });
+
+  it('never mounts a sibling or creates a replacement for a missing native file', async () => {
+    const v = vault();
+    const scan = vi.spyOn(v.host, 'getMarkdownFiles');
+    const { pane, view } = await openView(v, { file: 'Missing.storyboard.md' });
+    expect(pane.one('h1').text).toBe('Storyboard file unavailable');
+    expect(pane.querySelector('.sb-canvas-stage')).toBeNull();
+    expect(view.getCurrentFilePath()).toBe('Missing.storyboard.md');
+    expect(scan).not.toHaveBeenCalled();
+    expect(v.host.createFile).not.toHaveBeenCalled();
+  });
+});
+
 describe('StoryboardView • file identity and concurrent saves', () => {
   it.each([
     'Storyboard/靈感 收集.storyboard.md',
     'Storyboard/Different Title.storyboard.md',
     'Archive/alpha.storyboard.md',
     'Archive/Plain note.md',
-  ])('selects the actual board in filePath-only state for %s', async dest => {
+  ])('opens %s in Excalidraw single-file mode with zero multi-board rail', async dest => {
     const v = vault();
     v.rename('beta', dest);
-    const { pane } = await openView(v, { filePath: dest });
-    expect(tabs(pane)).toContain('beta');
-    await openAsMarkdownFromMenu(pane);
-    expect([active(pane), v.host.onOpenAsMarkdown.mock.calls[0][0]]).toEqual(['beta', dest]);
+    const { pane, header, view } = await openView(v, { filePath: dest });
+    // Single-file mode omits the multi-board left rail and binds exclusively to this file
+    expect(pane.querySelectorAll('.sb-hose-nav-overlay').length).toBe(0);
+    expect(view.getCurrentFilePath()).toBe(dest);
+    await click(header.one('[data-sb-open-markdown]'));
+    expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(dest);
   });
 
-  it('opens a Unicode title with the parsed ID supplied by the normal file-open path', async () => {
+  it('opens a Unicode title with the parsed ID in single-file mode and preserves Markdown toggle', async () => {
     const v = vault();
     const dest = 'Storyboard/靈感 收集.storyboard.md';
     v.rename('beta', dest);
-    const { pane } = await openView(v, { filePath: dest, boardId: 'id-beta' });
-    expect(active(pane)).toBe('beta');
-    await openAsMarkdownFromMenu(pane);
+    const { pane, header, view } = await openView(v, { filePath: dest, boardId: 'id-beta' });
+    expect(pane.querySelectorAll('.sb-hose-nav-overlay').length).toBe(0);
+    expect(view.getDisplayText()).toBe('靈感 收集');
+    await click(header.one('[data-sb-open-markdown]'));
     expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(dest);
   });
 
   it('an exact board ID outranks an earlier board’s matching slug', async () => {
     const v = vault([board('id-beta'), board('beta')]);
-    const { pane } = await openView(v, { filePath: pathFor('beta'), boardId: 'id-beta' });
+    const { pane } = await openView(v, { boardId: 'id-beta' });
     expect(active(pane)).toBe('beta');
   });
 
   it('keeps the plugin toggle command and serialized leaf state on the visible board after switching tabs', async () => {
     const v = vault();
-    const { pane, view } = await openView(v, { filePath: pathFor('alpha'), boardId: 'id-alpha' });
+    const { pane, view } = await openView(v, { boardId: 'id-alpha' });
     await click(tab(pane, 'beta'));
     expect(active(pane)).toBe('beta');
     await openAsMarkdownFromMenu(pane);
     expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(pathFor('beta'));
     expect({ togglePath: view.getCurrentFilePath(), state: view.getState() }).toMatchObject({
-      togglePath: pathFor('beta'), state: { filePath: pathFor('beta'), boardId: 'id-beta' },
+      togglePath: pathFor('beta'), state: { file: pathFor('beta'), filePath: pathFor('beta'), boardId: 'id-beta' },
     });
   });
 
@@ -1190,15 +1437,16 @@ describe('StoryboardView • file identity and concurrent saves', () => {
 // drain the resulting promise jobs before inspecting leaf transitions.
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-async function pluginFixture() {
+async function pluginFixture(v = vault()) {
   const { Plugin } = shell ??= loadShell();
   const plugin = new Plugin({} as never, {} as never);
-  const v = vault();
-  const files = new Map([...v.files.keys()].map(path =>
-    [path, Object.assign(new obsidian.TFile(), { path, extension: 'md' })]));
+  const commands = vi.spyOn(plugin, 'addCommand');
+  const ribbon = vi.spyOn(plugin, 'addRibbonIcon');
+  const files = new Map([...v.files.keys()].map(path => [path, shellFile(path)]));
   const file = (slug: string) => files.get(pathFor(slug))!;
-  const events = new Map<string, (arg: unknown) => void>();
-  const emit = (name: string, arg: unknown) => events.get(name)?.(arg);
+  const events = new Map<string, (...args: unknown[]) => void>();
+  const emit = (name: string, ...args: unknown[]) => events.get(name)?.(...args);
+  const leaves = new Set<ReturnType<typeof leafFor>>();
   function leafFor(slug: string) {
     const containerEl = new ElementHost('section');
     const view = Object.assign(new obsidian.MarkdownView(), {
@@ -1207,43 +1455,593 @@ async function pluginFixture() {
         Object.assign(containerEl.appendChild(new ElementHost('button')), { callback })),
     });
     const leaf = {
-      view,
-      setViewState: vi.fn(async (_state: unknown) => {}),
-      openFile: vi.fn(async (f: typeof view.file) => { view.file = f; emit('file-open', f); }),
+      view, pinned: false,
+      getViewState() { return { pinned: this.pinned, type: 'markdown', state: { file: view.file?.path } }; },
+      setViewState: vi.fn(async (_state: { type: string; active: boolean; state: { file: string; boardId?: string } }) => {}),
+      openFile: vi.fn(async (f: typeof view.file): Promise<void> => {
+        view.file = f;
+        workspace.activeLeaf = leaf;
+        emit('file-open', f);
+      }),
     };
     Object.assign(view, { leaf });
+    leaves.add(leaf);
     return leaf;
   }
   const first = leafFor('alpha');
+  const newTabs: ReturnType<typeof leafFor>[] = [];
+  const storyboards: { view: unknown; getViewState?(): unknown }[] = [];
+  const explorer = { view: { revealInFolder: vi.fn() } };
   const workspace = {
     activeLeaf: first,
-    on: (name: string, handler: (arg: unknown) => void) => events.set(name, handler),
-    getActiveViewOfType: () => workspace.activeLeaf?.view,
-    getLeaf: () => workspace.activeLeaf,
-    getLeavesOfType: () => [workspace.activeLeaf],
-    revealLeaf: vi.fn(),
+    on: (name: string, handler: (...args: unknown[]) => void) => events.set(name, handler),
+    getActiveViewOfType: (type: typeof obsidian.MarkdownView) =>
+      workspace.activeLeaf.view instanceof type ? workspace.activeLeaf.view : null,
+    getActiveFile: vi.fn((): ReturnType<typeof shellFile> | null => workspace.activeLeaf.view.file ?? null),
+    getMostRecentLeaf: () => workspace.activeLeaf,
+    iterateAllLeaves: (visit: (leaf: unknown) => void) => [...leaves, ...storyboards].forEach(visit),
+    getLeaf: vi.fn((mode: false | 'tab'): typeof first => {
+      if (mode === false) return workspace.activeLeaf;
+      const tab = leafFor('');
+      newTabs.push(tab);
+      return tab;
+    }),
+    getLeavesOfType: vi.fn((type: string) => type === shell.VIEW_TYPE_STORYBOARD ? storyboards :
+      type === 'file-explorer' ? [explorer] : []),
+    revealLeaf: vi.fn(async (_leaf: unknown) => {}),
+    setActiveLeaf: vi.fn(),
   };
   const cachedRead = vi.fn(async (f: VaultFileLike) => v.read(f.path));
-  const folders = new Set<string>();
+  const folders = new Set(['/', ...[...files.values()].map(f => f.parent.path)]);
+  const create = vi.fn(async (p: string, raw: string) => {
+    const created = shellFile(p);
+    if (!folders.has(created.parent.path)) throw new Error('Missing parent ' + created.parent.path);
+    if (files.has(p)) throw new Error('File already exists');
+    await v.host.createFile(p, raw);
+    files.set(p, created);
+    return created;
+  });
+  const renames = new Set<(file: VaultFileLike, oldPath: string) => void>();
+  function rename(from: string, to: string) {
+    const target = files.get(from) ?? Object.assign(new obsidian.TFolder(), { path: to });
+    for (const [p, f] of [...files]) {
+      if (p !== from && !p.startsWith(from + '/')) continue;
+      const next = to + p.slice(from.length);
+      files.delete(p);
+      files.set(next, Object.assign(f, shellFile(next)));
+      v.files.set(next, v.read(p));
+      v.files.delete(p);
+    }
+    for (const listener of renames) listener(target, from);
+  }
   const app = {
     workspace,
     metadataCache: { getFileCache: () => null },
     vault: {
-      configDir: '.obsidian', adapter: { getResourcePath: resource, exists: v.host.exists },
+      on: (_event: 'rename', handler: (file: VaultFileLike, oldPath: string) => void) => renames.add(handler),
+      configDir: '.obsidian', adapter: { getResourcePath: resource, exists: vi.fn(v.host.exists) },
       getAbstractFileByPath: (p: string) => files.get(p) ?? (folders.has(p) ? new obsidian.TFolder() : null),
-      getMarkdownFiles: () => [...files.values()],
-      cachedRead, read: v.host.readFile, process: v.host.processFile,
-      createFolder: async (p: string) => { folders.add(p); },
+      getMarkdownFiles: vi.fn(() => [...files.values()]),
+      create, cachedRead, read: v.host.readFile, process: v.host.processFile,
+      createFolder: vi.fn(async (p: string) => { folders.add(p); }),
       createBinary: v.host.createBinary,
     },
   };
   Object.assign(plugin, { app });
   obsidian.requestUrl.mockReset();
+  notices.mockClear();
   await plugin.onload();
   cleanups.add(() => plugin.onunload());
   const host = (plugin as unknown as { createVaultHost(): ObsidianVaultHost }).createVaultHost();
-  return { plugin, workspace, first, leafFor, file, host, emit, cachedRead, v };
+  const clickRibbon = () => ribbon.mock.calls[0][2]({} as MouseEvent);
+  const command = (id: string) => commands.mock.calls.find(([cmd]) => cmd.id === id)![0].callback!();
+  function menuFor(target: VaultFileLike) {
+    const actions = new Map<string, () => void>();
+    emit('file-menu', {
+      addItem(build: (item: MenuItem) => void) {
+        let title = '';
+        const item = {
+          setTitle(text: string) { title = text; return this; },
+          setIcon() { return this; },
+          onClick(callback: () => void) { actions.set(title, callback); return this; },
+        };
+        build(item as unknown as MenuItem);
+      },
+    }, target);
+    return actions;
+  }
+  return { plugin, workspace, first, leafFor, file, host, emit, cachedRead, v, files, newTabs, storyboards,
+    explorer, clickRibbon, command, menuFor, rename, vault: app.vault };
 }
+
+describe('Round 25 • Ribbon, Explorer and commands', () => {
+  const timestamp = 'Storyboard 2026-01-02 03.04.05';
+  const name = timestamp + '.storyboard.md';
+  const numbered = timestamp + ' 2.storyboard.md';
+  beforeEach(() => { vi.setSystemTime(new Date(2026, 0, 2, 3, 4, 5, 123)); });
+
+  it('creates one timestamped draft in boardsFolder, mounts only that file and reveals its TFile', async () => {
+    const f = await pluginFixture();
+    f.plugin.settings.boardsFolder = '工作室 🎬/草稿';
+    const p = f.plugin.settings.boardsFolder + '/' + name;
+    const before = [...f.v.files];
+    f.clickRibbon();
+    await settle();
+    expect(notices).not.toHaveBeenCalled();
+    expect(f.vault.createFolder.mock.calls).toEqual([['工作室 🎬'], ['工作室 🎬/草稿']]);
+    expect(f.vault.create.mock.calls).toEqual([[p, expect.any(String)]]);
+    expect([...f.v.files]).toEqual([...before, [p, f.v.read(p)]]);
+    const { board } = parse(f.v.read(p));
+    expect(board).toMatchObject({ title: timestamp, published: false, items: [], updatedAt: new Date().toISOString() });
+    expect(f.newTabs).toHaveLength(1);
+    const tab = f.newTabs[0];
+    expect(tab.setViewState.mock.calls).toEqual([[{
+      type: shell.VIEW_TYPE_STORYBOARD, active: true, state: { file: p, filePath: p, boardId: board.id },
+    }]]);
+    expect(f.workspace.revealLeaf).toHaveBeenCalledWith(tab);
+    expect(f.explorer.view.revealInFolder.mock.calls).toEqual([[f.files.get(p)]]);
+    expect(f.vault.getMarkdownFiles).not.toHaveBeenCalled();
+    const { pane } = await openView(f.v, tab.setViewState.mock.calls[0][0].state);
+    pane.one('.is-single-file');
+    pane.one('.sb-canvas-stage');
+    expect(f.v.host.readFile.mock.calls.map(([file]) => file.path)).toEqual([p]);
+  });
+
+  it.each([0, 2])('serializes same-second Ribbon clicks when the first write takes %i seconds', async seconds => {
+    const f = await pluginFixture();
+    const gate = deferred();
+    const create = f.vault.create.getMockImplementation()!;
+    f.vault.create.mockImplementationOnce(async (p, raw) => { await gate.promise; return create(p, raw); });
+    f.clickRibbon();
+    f.clickRibbon();
+    await settle();
+    const pending = f.vault.create.mock.calls.length;
+    vi.setSystemTime(new Date(Date.now() + seconds * 1000));
+    gate.resolve();
+    await settle();
+    const paths = ['Storyboard/' + name, 'Storyboard/' + numbered];
+    expect(pending).toBe(1);
+    expect(notices).not.toHaveBeenCalled();
+    expect(f.vault.create.mock.calls.map(([p]) => p)).toEqual(paths);
+    expect(paths.map(p => parse(f.v.read(p)).board.title)).toEqual([timestamp, timestamp + ' 2']);
+    expect(f.newTabs.map(tab => tab.setViewState.mock.calls[0][0].state.file)).toEqual(paths);
+    expect(f.explorer.view.revealInFolder.mock.calls).toEqual(paths.map(p => [f.files.get(p)]));
+  });
+
+  it.each([0, 0.125])('assigns valid distinct IDs even if the clock and random value %s repeat', async random => {
+    const f = await pluginFixture();
+    vi.spyOn(Math, 'random').mockReturnValue(random);
+    f.clickRibbon();
+    f.command('create-new-storyboard');
+    await settle();
+    expect(notices).not.toHaveBeenCalled();
+    const boards = [name, numbered].map(file => parse(f.v.read('Storyboard/' + file)).board);
+    expect(boards[0].id).not.toBe(boards[1].id);
+    expect(boards[0].slug).not.toBe(boards[1].slug);
+  });
+
+  it('protects a file created by sync between the existence check and Vault.create', async () => {
+    const f = await pluginFixture();
+    const base = 'Storyboard/' + name;
+    const next = 'Storyboard/' + numbered;
+    f.vault.adapter.exists.mockImplementationOnce(async p => {
+      expect(p).toBe(base);
+      f.files.set(p, shellFile(p));
+      f.v.files.set(p, 'External draft');
+      return false;
+    });
+    f.clickRibbon();
+    await settle();
+    expect(f.v.read(base)).toBe('External draft');
+    expect(notices).not.toHaveBeenCalled();
+    expect(f.newTabs).toHaveLength(1);
+    expect(f.newTabs[0].setViewState.mock.calls[0][0].state.file).toBe(next);
+    expect(parse(f.v.read(next)).board.title).toBe(timestamp + ' 2');
+  });
+
+  it('reports a failed write once and allows the next queued click to succeed', async () => {
+    const f = await pluginFixture();
+    f.vault.create.mockRejectedValueOnce(new Error('No space'));
+    f.clickRibbon();
+    f.clickRibbon();
+    await settle();
+    expect(notices.mock.calls).toEqual([['Could not create storyboard: No space']]);
+    expect(f.vault.create).toHaveBeenCalledTimes(2);
+    expect(f.newTabs).toHaveLength(1);
+    expect(f.explorer.view.revealInFolder.mock.calls).toEqual([[f.files.get('Storyboard/' + name)]]);
+  });
+
+  it.each(['../Outside', 'C:\\Notes'])('does not silently write elsewhere for invalid boardsFolder %j', async folder => {
+    const f = await pluginFixture();
+    f.plugin.settings.boardsFolder = folder;
+    f.clickRibbon();
+    await settle();
+    expect(f.vault.createFolder).not.toHaveBeenCalled();
+    expect(f.vault.create).not.toHaveBeenCalled();
+    expect(f.newTabs).toHaveLength(0);
+    expect(notices).toHaveBeenCalledWith(expect.stringMatching(/invalid.*folder/i));
+  });
+
+  it('does not reveal a newly created file after the plugin unloads during cachedRead', async () => {
+    const f = await pluginFixture();
+    const gate = deferred();
+    f.cachedRead.mockImplementationOnce(async file => { await gate.promise; return f.v.read(file.path); });
+    f.clickRibbon();
+    await settle();
+    expect(f.cachedRead).toHaveBeenCalledOnce();
+    f.plugin.onunload();
+    gate.resolve();
+    await settle();
+    expect(f.newTabs).toHaveLength(0);
+    expect(f.explorer.view.revealInFolder).not.toHaveBeenCalled();
+    expect(notices).not.toHaveBeenCalled();
+  });
+
+  it('does not report a failed creation if only File Explorer reveal failed', async () => {
+    const f = await pluginFixture();
+    f.explorer.view.revealInFolder.mockImplementationOnce(() => { throw new Error('Explorer detached'); });
+    f.clickRibbon();
+    await settle();
+    expect(f.vault.create).toHaveBeenCalledOnce();
+    expect(f.newTabs[0].setViewState.mock.calls[0][0].state.file).toBe('Storyboard/' + name);
+    expect(notices).not.toHaveBeenCalledWith(expect.stringContaining('Could not create'));
+  });
+
+  it('loads a deferred File Explorer before revealing the created TFile', async () => {
+    const f = await pluginFixture();
+    const explorer = {
+      view: {} as unknown, isDeferred: true,
+      loadIfDeferred: vi.fn(async () => { explorer.view = f.explorer.view; explorer.isDeferred = false; }),
+    };
+    f.workspace.getLeavesOfType.mockImplementation(type => type === 'file-explorer' ? [explorer] : []);
+    f.clickRibbon();
+    await settle();
+    expect(explorer.loadIfDeferred).toHaveBeenCalledOnce();
+    expect(f.explorer.view.revealInFolder.mock.calls).toEqual([[f.files.get('Storyboard/' + name)]]);
+    expect(f.newTabs).toHaveLength(1);
+  });
+
+  it.each(['/', 'Marxism/Act 0'])('creates directly inside the right-clicked folder %s', async folder => {
+    const f = await pluginFixture();
+    const menu = f.menuFor(Object.assign(new obsidian.TFolder(), { path: folder }));
+    expect([...menu.keys()]).toEqual(['New Storyboard']);
+    menu.get('New Storyboard')!();
+    await settle();
+    const p = folder === '/' ? name : folder + '/' + name;
+    expect(f.vault.create.mock.calls).toEqual([[p, expect.any(String)]]);
+    expect(f.newTabs[0].setViewState.mock.calls[0][0].state.file).toBe(p);
+    expect(f.explorer.view.revealInFolder).toHaveBeenCalledWith(f.files.get(p));
+    if (folder === '/') expect(f.vault.createFolder).not.toHaveBeenCalled();
+  });
+
+  it('offers both explicit views for a storyboard, neither for an ordinary Markdown note', async () => {
+    const f = await pluginFixture();
+    expect(f.menuFor(shellFile('Daily.md')).size).toBe(0);
+    const file = f.file('beta');
+    const menu = f.menuFor(file);
+    expect([...menu.keys()].sort()).toEqual(['Open as Markdown', 'Open as Storyboard']);
+    menu.get('Open as Markdown')!();
+    await settle();
+    expect(f.first.openFile).toHaveBeenCalledWith(file, { active: true });
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+    menu.get('Open as Storyboard')!();
+    await settle();
+    expect(f.newTabs[0].setViewState.mock.calls[0][0].state).toEqual({
+      file: file.path, filePath: file.path, boardId: 'id-beta',
+    });
+  });
+
+  it.each([
+    ['At root.md', ''], ['Marxism/Act 0/📝.md', 'Marxism/Act 0/'], [null, 'Storyboard/'],
+  ])('uses the active parent or configured fallback for current-folder creation with %j', async (p, prefix) => {
+    const f = await pluginFixture();
+    f.workspace.getActiveFile.mockReturnValue(p ? shellFile(p) : null);
+    f.command('create-new-storyboard-in-current-folder');
+    await settle();
+    expect(f.vault.create.mock.calls).toEqual([[prefix + name, expect.any(String)]]);
+  });
+
+  it('opens the most recently modified storyboard anywhere, ignoring a newer ordinary note', async () => {
+    const v = vault();
+    const p = '剪接 🎞️/鏡頭 2.STORYBOARD.md';
+    v.rename('beta', p);
+    v.files.set('Daily.md', 'Today');
+    const f = await pluginFixture(v);
+    f.files.get(p)!.stat.mtime = 20;
+    f.files.get('Daily.md')!.stat.mtime = 30;
+    f.command('open-storyboard-workspace');
+    await settle();
+    expect(f.newTabs[0].setViewState.mock.calls[0][0].state).toEqual({ file: p, filePath: p, boardId: 'id-beta' });
+    expect(f.vault.create).not.toHaveBeenCalled();
+  });
+
+  it('focuses an existing workspace without scanning the Vault or creating files', async () => {
+    const f = await pluginFixture();
+    const existing = await openView(f.v, { file: pathFor('beta') });
+    f.storyboards.push(existing);
+    f.command('open-storyboard-workspace');
+    await settle();
+    expect(f.workspace.revealLeaf).toHaveBeenCalledWith(existing);
+    expect(f.workspace.setActiveLeaf).toHaveBeenCalledWith(existing, { focus: true });
+    expect(f.vault.getMarkdownFiles).not.toHaveBeenCalled();
+    expect(f.vault.create).not.toHaveBeenCalled();
+  });
+
+  it('opens the newest damaged file in recovery without creating a substitute', async () => {
+    const f = await pluginFixture();
+    const file = f.file('beta');
+    file.stat.mtime = 10;
+    f.v.files.set(file.path, 'Broken board');
+    f.command('open-storyboard-workspace');
+    await settle();
+    const state = f.newTabs[0].setViewState.mock.calls[0][0].state;
+    expect(state).toEqual({ file: file.path, filePath: file.path });
+    const { pane } = await openView(f.v, state);
+    expect(pane.one('h1').text).toBe('Read-only recovery mode');
+    expect(f.vault.create).not.toHaveBeenCalled();
+    expect(f.v.read(file.path)).toBe('Broken board');
+  });
+
+  it.each([1, 2])('creates only one first board for %i concurrent open-workspace requests', async count => {
+    const f = await pluginFixture(vault([]));
+    for (let i = 0; i < count; i++) f.command('open-storyboard-workspace');
+    await settle();
+    expect([...f.v.files.keys()]).toEqual(['Storyboard/' + name]);
+    expect(f.newTabs).toHaveLength(1);
+  });
+});
+
+describe('Round 25 • duplicate tabs, pinned leaves and Markdown overrides', () => {
+  it('reveals and focuses the matching StoryboardView among splits without reopening it', async () => {
+    const f = await pluginFixture();
+    const other = await openView(f.v, { file: pathFor('alpha') });
+    const existing = await openView(f.v, { file: pathFor('beta') });
+    f.storyboards.push(other, existing);
+    f.menuFor(f.file('beta')).get('Open as Storyboard')!();
+    await settle();
+    expect(f.workspace.revealLeaf.mock.calls).toEqual([[existing]]);
+    expect(f.workspace.setActiveLeaf.mock.calls).toEqual([[existing, { focus: true }]]);
+    expect(f.workspace.getLeaf).not.toHaveBeenCalled();
+    expect(f.cachedRead).not.toHaveBeenCalled();
+    expect(other.view.getCurrentFilePath()).toBe(pathFor('alpha'));
+  });
+
+  it('reuses a deferred background tab by its serialized native file state', async () => {
+    const f = await pluginFixture();
+    const file = f.file('beta');
+    const deferredLeaf = {
+      isDeferred: true, view: {},
+      getViewState: () => ({ type: shell.VIEW_TYPE_STORYBOARD, state: { file: file.path } }),
+    };
+    f.storyboards.push(deferredLeaf);
+    await f.plugin.openWorkspaceLeaf(file.path);
+    expect(f.workspace.revealLeaf).toHaveBeenCalledWith(deferredLeaf);
+    expect(f.workspace.setActiveLeaf).toHaveBeenCalledWith(deferredLeaf, { focus: true });
+    expect(f.newTabs).toHaveLength(0);
+  });
+
+  it('focuses the already open canvas from the Markdown header without converting the other split', async () => {
+    const f = await pluginFixture();
+    const existing = await openView(f.v, { file: pathFor('alpha') });
+    f.storyboards.push(existing);
+    f.host.onOpenAsMarkdown!(pathFor('alpha'));
+    await settle();
+    f.first.view.addAction.mock.results[0].value.callback();
+    await settle();
+    expect(f.workspace.setActiveLeaf).toHaveBeenCalledWith(existing, { focus: true });
+    f.emit('file-open', f.first.view.file);
+    await settle();
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+  });
+
+  it('coalesces simultaneous opens of one file without suppressing an independent file', async () => {
+    const f = await pluginFixture();
+    const gate = deferred();
+    f.cachedRead.mockImplementationOnce(async file => { await gate.promise; return f.v.read(file.path); });
+    const requests = ['alpha', 'alpha', 'beta'].map(slug => f.plugin.openWorkspaceLeaf(pathFor(slug)));
+    await settle();
+    gate.resolve();
+    await Promise.all(requests);
+    expect(f.newTabs.map(tab => tab.setViewState.mock.calls[0][0].state.file).sort()).toEqual([
+      pathFor('alpha'), pathFor('beta'),
+    ]);
+  });
+
+  it('finds a matching split opened by Obsidian while an explicit cachedRead is pending', async () => {
+    const f = await pluginFixture();
+    const gate = deferred();
+    f.cachedRead.mockImplementationOnce(async file => { await gate.promise; return f.v.read(file.path); });
+    const opening = f.plugin.openWorkspaceLeaf(pathFor('alpha'));
+    await settle();
+    const existing = await openView(f.v, { file: pathFor('alpha') });
+    f.storyboards.push(existing);
+    gate.resolve();
+    await opening;
+    expect(f.newTabs).toHaveLength(0);
+    expect(f.workspace.setActiveLeaf).toHaveBeenCalledWith(existing, { focus: true });
+  });
+
+  it('does not replace an unrelated open canvas when the requested file no longer exists', async () => {
+    const f = await pluginFixture();
+    const existing = { ...await openView(f.v, { file: pathFor('alpha') }), setViewState: vi.fn() };
+    f.storyboards.push(existing);
+    await f.plugin.openWorkspaceLeaf('Removed.storyboard.md');
+    expect(existing.setViewState).not.toHaveBeenCalled();
+    expect(notices).toHaveBeenCalledWith(expect.stringContaining('Removed.storyboard.md'));
+  });
+
+  it.each(['Explorer', 'header', 'another navigable split'])(
+    'opens Markdown from %s in a new tab when pinned, overriding only the new leaf', async source => {
+      const f = await pluginFixture();
+      const target = f.file('alpha');
+      f.first.pinned = true;
+      const other = f.leafFor('beta');
+      if (source === 'another navigable split') {
+        // getLeaf(false) can skip the pinned active leaf and return a different split.
+        const getLeaf = f.workspace.getLeaf.getMockImplementation()!;
+        f.workspace.getLeaf.mockImplementation(mode => mode === false ? other : getLeaf(mode));
+      }
+      if (source === 'header') f.host.onOpenLeafAsMarkdown!(target.path, f.first);
+      else f.menuFor(target).get('Open as Markdown')!();
+      await settle();
+      expect(f.first.openFile).not.toHaveBeenCalled();
+      expect(other.openFile).not.toHaveBeenCalled();
+      expect(f.newTabs).toHaveLength(1);
+      const tab = f.newTabs[0];
+      expect(tab.openFile).toHaveBeenCalledWith(target, { active: true });
+      expect(f.workspace.activeLeaf).toBe(tab);
+      f.emit('file-open', target);
+      await settle();
+      expect(tab.setViewState).not.toHaveBeenCalled();
+      expect(f.cachedRead).not.toHaveBeenCalled();
+      f.workspace.activeLeaf = f.first;
+      f.emit('file-open', target);
+      await settle();
+      expect(f.first.setViewState).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('targets the requested unpinned split even when another leaf has focus', async () => {
+    const f = await pluginFixture();
+    const split = f.leafFor('beta');
+    f.host.onOpenLeafAsMarkdown!(pathFor('beta'), split);
+    await settle();
+    expect(split.openFile).toHaveBeenCalledWith(f.file('beta'), { active: true });
+    expect(split.setViewState).not.toHaveBeenCalled();
+    expect(f.first.openFile).not.toHaveBeenCalled();
+    expect(f.newTabs).toHaveLength(0);
+  });
+
+  it('respects the most recent pinned editor when the File Explorer owns focus', async () => {
+    const f = await pluginFixture();
+    f.first.pinned = true;
+    const other = f.leafFor('beta');
+    Object.assign(f.workspace, { activeLeaf: f.explorer, getMostRecentLeaf: () => f.first });
+    const getLeaf = f.workspace.getLeaf.getMockImplementation()!;
+    f.workspace.getLeaf.mockImplementation(mode => mode === false ? other : getLeaf(mode));
+    f.menuFor(f.file('alpha')).get('Open as Markdown')!();
+    await settle();
+    expect(other.openFile).not.toHaveBeenCalled();
+    expect(f.newTabs).toHaveLength(1);
+    expect(f.newTabs[0].setViewState).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed explicit open without leaving a duplicate or a stuck pending request', async () => {
+    const f = await pluginFixture();
+    f.cachedRead.mockRejectedValueOnce(new Error('Offline'));
+    const open = f.menuFor(f.file('alpha')).get('Open as Storyboard')!;
+    open();
+    await settle();
+    expect(notices).toHaveBeenCalledWith(expect.stringContaining('Offline'));
+    expect(f.newTabs).toHaveLength(0);
+    open();
+    await settle();
+    expect(f.newTabs).toHaveLength(1);
+    expect(f.newTabs[0].setViewState.mock.calls[0][0].state.file).toBe(pathFor('alpha'));
+  });
+
+  it.each(['file', 'parent folder'])('preserves an inactive Markdown override through a %s rename', async kind => {
+    const f = await pluginFixture();
+    const file = f.file('alpha');
+    f.host.onOpenAsMarkdown!(file.path);
+    await settle();
+    const other = f.leafFor('alpha');
+    f.workspace.activeLeaf = other;
+    f.rename('Story', 'Unrelated');
+    if (kind === 'file') f.rename(file.path, 'Storyboard/剪片 ✨.storyboard.md');
+    else f.rename('Storyboard', '搬遷 🚒/Part 1');
+    expect(file.path).toBe(kind === 'file' ? 'Storyboard/剪片 ✨.storyboard.md' : '搬遷 🚒/Part 1/alpha.storyboard.md');
+    f.workspace.activeLeaf = f.first;
+    f.emit('file-open', file);
+    await settle();
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+    expect(f.cachedRead).not.toHaveBeenCalled();
+    f.workspace.activeLeaf = other;
+    f.emit('file-open', file);
+    await settle();
+    expect(other.setViewState.mock.calls[0][0].state.file).toBe(file.path);
+  });
+
+  it('does not steal focus back when a background Markdown interception finishes', async () => {
+    const f = await pluginFixture();
+    const gate = deferred();
+    f.cachedRead.mockImplementationOnce(async file => { await gate.promise; return f.v.read(file.path); });
+    f.emit('file-open', f.file('alpha'));
+    await settle();
+    f.workspace.activeLeaf = f.leafFor('beta');
+    gate.resolve();
+    await settle();
+    expect(f.first.setViewState.mock.calls.some(([state]) => state.active)).toBe(false);
+  });
+
+  it.each(['header', 'command'])('never converts a different note after a delayed %s toggle', async source => {
+    const f = await pluginFixture();
+    const gate = deferred();
+    f.cachedRead.mockImplementationOnce(async file => { await gate.promise; return f.v.read(file.path); });
+    f.emit('active-leaf-change', f.first);
+    if (source === 'header') f.first.view.addAction.mock.results[0].value.callback();
+    else f.command('toggle-storyboard-markdown-view');
+    await settle();
+    expect(f.cachedRead).toHaveBeenCalledOnce();
+    f.first.view.file = shellFile('Today.md');
+    f.v.files.set('Today.md', 'Ordinary note');
+    f.emit('file-open', f.first.view.file);
+    gate.resolve();
+    await settle();
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+  });
+
+  it('checks the original file again after asynchronous command detection', async () => {
+    const f = await pluginFixture();
+    f.command('toggle-storyboard-markdown-view');
+    f.first.view.file = shellFile('Today.md');
+    f.v.files.set('Today.md', 'Ordinary note');
+    await settle();
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+  });
+
+  it('clears a failed Markdown override so the next file-open still auto-detects', async () => {
+    const f = await pluginFixture();
+    f.first.openFile.mockRejectedValueOnce(new Error('Tab detached'));
+    f.menuFor(f.file('alpha')).get('Open as Markdown')!();
+    await settle();
+    f.emit('file-open', f.file('alpha'));
+    await settle();
+    expect(f.first.setViewState).toHaveBeenCalledOnce();
+    expect(notices).toHaveBeenCalledWith(expect.stringContaining('Tab detached'));
+  });
+
+  it('leaves Markdown intact after a failed auto-open read and allows retry', async () => {
+    const f = await pluginFixture();
+    f.cachedRead.mockRejectedValueOnce(new Error('Sync interrupted'));
+    f.emit('file-open', f.file('alpha'));
+    await settle();
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+    f.emit('file-open', f.file('alpha'));
+    await settle();
+    expect(f.first.setViewState).toHaveBeenCalledOnce();
+    expect(notices).toHaveBeenCalledWith(expect.stringContaining('Sync interrupted'));
+  });
+
+  it('releases a pending interception after rename so the old path can be reused', async () => {
+    const f = await pluginFixture();
+    const original = f.file('alpha');
+    const oldPath = original.path;
+    const gate = deferred();
+    f.cachedRead.mockImplementationOnce(async file => { await gate.promise; return f.v.read(file.path); });
+    f.emit('file-open', original);
+    await settle();
+    f.rename(oldPath, 'New.storyboard.md');
+    gate.resolve();
+    await settle();
+    f.first.setViewState.mockClear();
+    f.v.files.set(oldPath, serializeBoardToMarkdown(board('replacement')));
+    f.first.view.file = shellFile(oldPath);
+    f.emit('file-open', f.first.view.file);
+    await settle();
+    expect(f.first.setViewState.mock.calls.map(([s]) => s.state.boardId)).toEqual(['id-replacement']);
+  });
+});
 
 describe('Obsidian main • Markdown lifecycle', () => {
   it('auto-opens with the parsed board ID and honors the auto-open setting', async () => {
@@ -1256,7 +2054,7 @@ describe('Obsidian main • Markdown lifecycle', () => {
     emit('file-open', file('alpha'));
     await settle();
     expect(first.setViewState).toHaveBeenCalledWith({
-      type: shell.VIEW_TYPE_STORYBOARD, active: true, state: { filePath: pathFor('alpha'), boardId: 'id-alpha' },
+      type: shell.VIEW_TYPE_STORYBOARD, active: true, state: { file: pathFor('alpha'), filePath: pathFor('alpha'), boardId: 'id-alpha' },
     });
   });
 
@@ -1294,7 +2092,7 @@ describe('Obsidian main • Markdown lifecycle', () => {
     emit('file-open', file('alpha'));
     await settle();
     expect(reopened.setViewState).toHaveBeenCalledWith(expect.objectContaining({
-      type: shell.VIEW_TYPE_STORYBOARD, state: { filePath: pathFor('alpha'), boardId: 'id-alpha' },
+      type: shell.VIEW_TYPE_STORYBOARD, state: { file: pathFor('alpha'), filePath: pathFor('alpha'), boardId: 'id-alpha' },
     }));
   });
 
@@ -1315,7 +2113,7 @@ describe('Obsidian main • Markdown lifecycle', () => {
     emit('file-open', file('alpha'));
     await settle();
     expect(cachedRead).toHaveBeenCalledOnce();
-    first.view.file = Object.assign(new obsidian.TFile(), { path: 'Notes/Daily.md', extension: 'md' });
+    first.view.file = shellFile('Notes/Daily.md');
     v.files.set(first.view.file.path, '# Daily');
     emit('file-open', first.view.file);
     read.resolve();
@@ -1367,7 +2165,7 @@ describe('Obsidian main • Markdown lifecycle', () => {
     first.view.addAction.mock.results.at(-1)!.value.callback();
     await settle();
     expect(first.setViewState).toHaveBeenCalledWith(expect.objectContaining({
-      state: { filePath: pathFor('beta'), boardId: 'id-beta' },
+      state: { file: pathFor('beta'), filePath: pathFor('beta'), boardId: 'id-beta' },
     }));
   });
 });

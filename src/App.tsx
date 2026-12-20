@@ -193,6 +193,7 @@ export interface AppProps {
   resolveRubberHoseUrl?: (name: string) => string;
   disableHashSync?: boolean;
   externalNotice?: string | null;
+  singleFileMode?: boolean;
 }
 
 export const App: React.FC<AppProps> = ({
@@ -204,6 +205,7 @@ export const App: React.FC<AppProps> = ({
   resolveRubberHoseUrl,
   disableHashSync = false,
   externalNotice = null,
+  singleFileMode = false,
 }) => {
   const adapterRef = useRef<WorkspaceAdapter | undefined>(adapter);
   adapterRef.current = adapter;
@@ -2295,11 +2297,12 @@ export const App: React.FC<AppProps> = ({
       <div
         ref={appShellRef}
         tabIndex={-1}
-        className="sb-app-shell"
+        className={singleFileMode ? 'sb-app-shell is-single-file' : 'sb-app-shell'}
         data-overlay={overlayKind}
         data-inbox-dragging={inboxDrag ? 'true' : undefined}
       >
-      {/* Left-Center 120fps Wavy Rubber Hose Navigation (Zero Top Bar, Zero Sidebar, Zero Dates) */}
+      {/* Left-Center 120fps Wavy Rubber Hose Navigation (omitted in Excalidraw single-file Obsidian mode) */}
+      {!singleFileMode && (
       <WavyHoseNav
         projects={projectGroups}
         activeProjectKey={activeProjectKey}
@@ -2381,6 +2384,7 @@ export const App: React.FC<AppProps> = ({
         onDeleteBoard={handleDeleteBoard}
         getBoardFilePath={adapter?.getBoardFilePath ? id => adapter.getBoardFilePath?.(id) ?? null : undefined}
       />
+      )}
 
       {(externalNotice || siteError || (statusMsg && overlayKind !== 'inbox')) && (
         <div className="sb-toast-error" role="alert" aria-live="assertive">
@@ -2545,8 +2549,14 @@ export const App: React.FC<AppProps> = ({
         />
       ) : (
         <div className="sb-boot-screen">
-          <h1>{editable ? 'No boards yet' : 'No published boards yet'}</h1>
-          <p>{editable ? 'Click "+" in the top bar to start a new board.' : 'No public boards are published yet.'}</p>
+          <h1>{singleFileMode ? 'Storyboard file unavailable' : editable ? 'No boards yet' : 'No published boards yet'}</h1>
+          <p>
+            {singleFileMode
+              ? 'This storyboard file could not be loaded. Reopen it from File Explorer or create a new storyboard from the ribbon.'
+              : editable
+                ? 'Click "+" in the top bar to start a new board.'
+                : 'No public boards are published yet.'}
+          </p>
         </div>
       )}
 
@@ -2560,7 +2570,7 @@ export const App: React.FC<AppProps> = ({
         />
       )}
 
-      {editable && overlayKind === 'new-board' && (
+      {!singleFileMode && editable && overlayKind === 'new-board' && (
         <form className="sb-new-board-pop sb-newboard-popover" onSubmit={handleCreateBoard}>
           <input
             type="text"

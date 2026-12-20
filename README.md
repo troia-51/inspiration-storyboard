@@ -6,17 +6,18 @@
 
 ## 核心功能
 
-### 1. 左中懸浮 120fps 手繪橡膠管導航（`WavyHoseNav`）與多專案資料夾
-- 徹底取消頂部狀態欄同傳統厚重 Sidebar，改為左中懸浮嘅纖幼手繪橡膠管時間線（桌面寬 `176px`、窄屏 `158px`，以縱向高度換取畫布寬度，唔會擋住左上角 Inbox 或筆記卡片）。
-- 統一採用 `Shantell Sans` 圓潤手繪無襯線字體，去掉無意義日期小字；專案大標題支援本機即時點擊重命名，站點支援拖曳排序或 `Alt+←`／`Alt+→`（同專案內相鄰換位，就算全域排序夾住其他專案都唔會跳空）。
-- 原生瀏覽器 compositor 橫向滑動（`scroll-snap-type: x mandatory` + 被動捲動監聽 + `resolveEagerProjectIndex` 滯後中點切換 + 底部連續變形圓點），支援多專案資料夾（每個 Vault 子資料夾即一個 Project），亦支援滑鼠拖曳與點圓點平滑跳轉。
-- 每個畫板站點支援右鍵或 `⋯` 呼出選單：**Rename board**（同步重命名 `.storyboard.md` 檔）、**Open as Markdown**、**Reveal in Vault**、**Move to Project**（將檔案移去另一專案資料夾）同兩步確認 **Move board to Trash**（`⌘Z` 可即時還原返原專案資料夾，原路徑被佔用時自動加編號避開覆寫）。
+### 1. Obsidian Excalidraw 式單檔本地插件（`FileView`）與雙向 Vault 連結
+- **一檔一畫布（1 `.storyboard.md` = 1 Canvas）**：`StoryboardView` 繼承 Obsidian 原生 `FileView`。喺 Vault 任何資料夾（包括根目錄、`Storyboard/`、`Journal/`、`Projects/`）打開任何 `.storyboard.md` 檔案，都只載入該單一檔案（零全庫掃描），Obsidian 左側檔案總管會原生高亮該檔案、分頁列顯示精準檔名，並且完全隱藏左側多畫板導航，呈現純淨無邊框畫布；右上角提供原生 **Open as Markdown** 切換掣。
+- **一鍵開新畫布**：撳左側 Ribbon 圖示即刻喺設定資料夾建立一份獨立時間戳檔案（`Storyboard YYYY-MM-DD HH.mm.ss.storyboard.md`），自動於 File Explorer 定位並直接開新分頁；喺 File Explorer 右鍵任何資料夾可選 **New Storyboard** 即地建立，右鍵 `.storyboard.md` 可選 **Open as Storyboard** 或 **Open as Markdown**。同秒連按會自動串列分配 ` 2.storyboard.md` 避免撞檔，重開已開啟嘅 `.storyboard.md` 會直接聚焦原有分頁而唔會開重複分頁。
+- **純本地雙向 Markdown 格式**：每份 `.storyboard.md` 頂部保留 YAML frontmatter（`storyboard-plugin: parsed`）、人類可讀大綱與 `## Linked Files` 雙向 `[[wikilink]]` 區塊，底部附資料塊；Obsidian 圖譜同反向連結可直接識別。所有畫板與圖片均完全存放於本機 Vault，唔依賴任何外部資料庫或帳號登入。
+- **拖放本地檔案與實時改名追蹤**：支援從 Obsidian 檔案列表直接拖入本地 `.md`／PDF／圖片，或經工具列快速揀選器關聯筆記到畫布；點擊卡片上嘅 `[[筆記名]]` 會重用已開分頁或喺右側分欄打開。喺 Obsidian 檔案總管改名或移動 `.storyboard.md` 或所屬資料夾時，`StoryboardView`（`onRename`）與 `VaultAdapter`（`setSingleFilePath`）會即時同步路徑、分頁標題、還原佇列與卡面連結，就算處於損壞／衝突只讀復原模式都唔會流失目標檔案。
+- **無縫融入與熱重載**：透過 `obsidianLeafChrome.css` 與 CSS scope 隔離將 Obsidian 原生頂欄透明融入暖紙點陣畫布；配合 `pjeby/hot-reload` 與插件目錄內嘅 `.hotreload` 標記，每次執行部署腳本後 Obsidian 會自動熱重載插件。
 
-### 2. Obsidian Excalidraw 式本地插件與雙向 Vault 連結
-- 每塊畫板對應一個獨立 `.storyboard.md` 檔案，頂部保留 YAML frontmatter（`storyboard-plugin: parsed`）、人類可讀大綱與 `## Linked Files` 雙向 `[[wikilink]]` 區塊，底部附可壓縮或純 JSON 資料塊；Obsidian 圖譜同反向連結可直接識別。
-- 所有畫板與圖片均完全存放於本機 Vault，唔依賴任何外部資料庫或帳號登入，徹底杜絕跨人資料衝突。
-- 支援從 Obsidian 檔案列表直接拖入本地 `.md`／PDF／圖片，或經工具列快速揀選器關聯筆記到畫布；點擊卡片上嘅 `[[筆記名]]` 會重用已開分頁或喺右側分欄打開，喺 Obsidian 檔案總管改名或移動檔案時，`VaultAdapter` 會即時更新畫板路徑與卡面連結，唔會斷鏈或出現 `Storyboard file not found`。
-- 透過 `obsidianLeafChrome.css` 與 CSS scope 隔離，將 Obsidian 原生頂欄透明融入暖紙點陣畫布，避免暗色主題變數滲色，並保留原生前後導航與分頁按鈕。
+### 2. Web 版左中懸浮 120fps 手繪橡膠管導航（`WavyHoseNav`）與多專案資料夾
+- 喺 Web 編輯器與公開靜態站（`singleFileMode=false`）保留左中懸浮纖幼手繪橡膠管時間線（桌面寬 `176px`、窄屏 `158px`，以縱向高度換取畫布寬度，唔會擋住左上角 Inbox 或筆記卡片）。
+- 統一採用 `Shantell Sans` 圓潤手繪無襯線字體，去掉無意義日期小字；專案大標題支援本機即時點擊重命名，站點支援拖曳排序或 `Alt+←`／`Alt+→`（同專案內相鄰換位，就算全域排序夾住其他專案都唔會跳空）。
+- 原生瀏覽器 compositor 橫向滑動（`scroll-snap-type: x mandatory` + 被動捲動監聽 + `resolveEagerProjectIndex` 滯後中點切換 + 底部連續變形圓點），支援滑鼠拖曳與點圓點平滑跳轉。
+- 每個畫板站點支援右鍵或 `⋯` 呼出選單：**Rename board**、**Open as Markdown**、**Reveal in Vault**、**Move to Project** 同兩步確認 **Move board to Trash**（`⌘Z` 可即時還原返原專案資料夾，原路徑被佔用時自動加編號避開覆寫）。
 
 ### 3. 零卡頓切板與 120fps 無限點陣畫布（`StoryboardCanvas` + `boardSwitchCache`）
 - 採用 `#EDEAE7` 暖紙點陣背景、獨立 GPU 合成層與單幀 rAF 鏡頭管道（平移 `H`／長按 `Space`、縮放 `+`/`-`/`⌘0`、無小地圖）。
@@ -56,7 +57,9 @@ npm run dev      # 啟動本機編輯器（預設 http://127.0.0.1:5174）
 |---|---|
 | `npm run dev` | 啟動本機 Storyboard 編輯器（啟用 `/__local/*` API 同 Inbox） |
 | `npm run typecheck` | 執行 `tsc --noEmit` 嚴格型別檢查 |
-| `npm test` | 執行全套 Vitest 單元、整合、屬性與盲點回歸測試（34 檔案，1,472 條測試） |
+| `npm test` | 執行全套 Vitest 單元、整合、屬性與盲點回歸測試（37 檔案，1,626 條測試） |
+| `npm test -- tests/single-file-excalidraw-mode.test.ts` | 驗證 Excalidraw 單檔命名、零全庫掃描載入、檔案／資料夾改名與損壞復原 |
+| `npm test -- tests/obsidianPlugin-blindspots.test.ts` | 驗證 `FileView` 生命週期、Ribbon 防並發建檔、右鍵選單、釘選分頁與多面板隔離 |
 | `npm test -- tests/round23-blindspots.test.ts` | 驗證切板高度／鏡頭快取隔離、捲動同步、專案換位與 Vault 改名還原 |
 | `npm test -- tests/boardSwitchCache.test.ts` | 驗證 `HeightCache`、`ViewportCache`、`shouldCommitHeightPatch` 與 rAF 合併器 |
 | `npm run build` | 執行 `tsc --noEmit` 同 Vite 靜態建置，產出只含已發佈內容嘅 `dist/` |
@@ -93,9 +96,9 @@ npm run dev      # 啟動本機編輯器（預設 http://127.0.0.1:5174）
 │   └── seed-real-x.mjs              # 真實 X 種子資料擷取腳本
 ├── src/
 │   ├── obsidian/
-│   │   ├── main.ts                  # Obsidian 插件入口、命令、Vault 檔案監聽、設定頁與分頁開啟
-│   │   ├── StoryboardView.tsx       # Obsidian ItemView 掛載容器與損壞檔案只讀復原介面
-│   │   ├── vaultAdapter.ts          # `.storyboard.md` 併發安全讀寫、三方合併、專案資料夾與改名追蹤
+│   │   ├── main.ts                  # Obsidian 插件入口、Ribbon 建檔、資料夾右鍵選單、分頁重用與設定頁
+│   │   ├── StoryboardView.tsx       # Obsidian 原生 FileView 單檔畫布容器、改名同步與只讀復原介面
+│   │   ├── vaultAdapter.ts          # `.storyboard.md` 單檔零掃描／多檔讀寫、三方合併與改名追蹤
 │   │   ├── vaultDrop.ts             # 解析從 Obsidian File Explorer 拖入畫布嘅本地檔案與 URI
 │   │   ├── obsidianFetchers.ts      # 經 Obsidian `requestUrl` 離線擷取 X / GitHub / Pinterest 與圖片
 │   │   ├── obsidianLeafChrome.css   # 無縫融入 Obsidian 頂欄與暗色模式隔離樣式
@@ -142,7 +145,7 @@ npm run dev      # 啟動本機編輯器（預設 http://127.0.0.1:5174）
 │   │   └── workspaceEvents.ts       # 多分頁事件歸屬（`isEventOwnedByShell`）與輸入欄判斷
 │   ├── App.tsx                      # 工作區狀態機、多專案協調、撤回堆疊與序列化防抖儲存
 │   └── styles/app.css               # 點陣工作枱、纖幼橡膠管導航、暖色紙張光影與開卡樣式
-├── tests/                           # 34 個 Vitest 測試檔（共 1,472 條單元／整合／盲點測試）
+├── tests/                           # 37 個 Vitest 測試檔（共 1,626 條單元／整合／屬性／盲點測試）
 ├── AGENTS.md                        # 自動化守護規則與驗證對應表
 ├── DESIGN.md                        # 去 AI 味審美準則與用戶已確認設計決策
 ├── PLAN.md                          # 專案架構計劃
