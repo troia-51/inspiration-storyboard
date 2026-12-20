@@ -46,6 +46,9 @@ function InitialAvatar({ name }: { name: string }) {
 }
 
 function captionFor(item: CanvasItem, shortDate: string): string {
+  if (item.vaultLink) {
+    return item.vaultLink.path;
+  }
   if (item.xData?.article?.title) {
     return `${item.xData.article.title} (@${item.xData.handle})`;
   }
@@ -69,6 +72,8 @@ interface SourceCardProps {
   onDelete?: () => void;
   onPeelToInbox?: () => void;
   onSetVerdict?: (verdict: Verdict) => void;
+  onOpenVaultFile?: (vaultPath: string) => void;
+  vaultFileMissing?: boolean;
 }
 
 export const SourceCard: React.FC<SourceCardProps> = ({
@@ -82,12 +87,14 @@ export const SourceCard: React.FC<SourceCardProps> = ({
   onDelete,
   onPeelToInbox,
   onSetVerdict,
+  onOpenVaultFile,
+  vaultFileMissing = false,
 }) => {
   const assetSrc = useAssetResolver();
   const createdAt = item.xData?.createdAt;
   const shortDate = React.useMemo(() => formatShortDate(createdAt ?? ''), [createdAt]);
   const cardRef = React.useRef<HTMLElement | null>(null);
-  const peelAction = onPeelToInbox ?? onDelete;
+  const peelAction = item.vaultLink ? onDelete : (onPeelToInbox ?? onDelete);
   const [peelState, setPeelState] = React.useState<{ progress: number; arcY: number; releasing?: boolean } | null>(null);
   const peelTimerRef = React.useRef<number | null>(null);
 
@@ -292,6 +299,33 @@ export const SourceCard: React.FC<SourceCardProps> = ({
               <div className="visual-card-empty">NO IMAGE CAPTURED</div>
             )}
           </div>
+        ) : item.vaultLink ? (
+          <div className={`vault-note-shell ${vaultFileMissing ? 'is-missing' : ''}`}>
+            <div className="vault-note-kicker">
+              <span>VAULT NOTE · {item.vaultLink.path.split('.').pop()?.toLowerCase() || 'md'}</span>
+              {vaultFileMissing && <span className="vault-note-missing-badge">Missing file</span>}
+            </div>
+            <div className="vault-note-title-row">
+              {onOpenVaultFile ? (
+                <button
+                  type="button"
+                  className="vault-note-link-btn"
+                  aria-label={`Open ${item.vaultLink.path} in Obsidian`}
+                  title={`Open ${item.vaultLink.path} in split pane`}
+                  onClick={e => {
+                    e.stopPropagation();
+                    onOpenVaultFile(item.vaultLink!.path);
+                  }}
+                >
+                  [[{item.title}]]
+                </button>
+              ) : (
+                <h3 className="vault-note-title">[[{item.title}]]</h3>
+              )}
+            </div>
+            <p className="vault-note-path">{item.vaultLink.path}</p>
+            {item.notes && <p className="generic-card-note">{item.notes}</p>}
+          </div>
         ) : (
           <div className="generic-card-shell">
             {assetSrc(item.thumbnailAsset) && (
@@ -307,7 +341,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
         )}
       </>
     ),
-    [item, assetSrc, compact, shortDate],
+    [item, assetSrc, compact, shortDate, onOpenVaultFile, vaultFileMissing],
   );
 
   const caption = React.useMemo(() => showCaption && (
@@ -326,7 +360,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
 
   const rootClass = [
     'sb-source-card',
-    `kind-${item.sourceKind}`,
+    item.vaultLink ? 'kind-vault-note' : `kind-${item.sourceKind}`,
     verdictClass,
     selected ? 'is-selected' : '',
     connectingFrom ? 'is-connect-source' : '',
@@ -382,8 +416,16 @@ export const SourceCard: React.FC<SourceCardProps> = ({
             type="button"
             className="sb-peel-corner"
             data-source-peel={item.id}
-            aria-label={`Peel ${item.title} left to return to Inbox`}
-            title="Drag left to peel back to Inbox (⌘Z to undo)"
+            aria-label={
+              item.vaultLink
+                ? `Peel ${item.title} left to remove from board`
+                : `Peel ${item.title} left to return to Inbox`
+            }
+            title={
+              item.vaultLink
+                ? 'Drag left to remove from board (⌘Z to undo)'
+                : 'Drag left to peel back to Inbox (⌘Z to undo)'
+            }
             onPointerDown={handlePeelPointerDown}
             onClick={e => {
               e.stopPropagation();

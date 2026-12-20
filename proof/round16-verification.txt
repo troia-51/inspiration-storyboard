@@ -1,0 +1,95 @@
+$ npx tsc --noEmit && npm test && npm run build && npm run build:obsidian
+
+> inspiration-storyboard@0.1.0 test
+> vitest run
+
+
+ RUN  v2.1.9 /Users/troia/.gemini/antigravity/scratch/inspiration-storyboard
+
+ ✓ tests/vaultAdapter.test.ts (33 tests) 51ms
+ ✓ tests/obsidianFetchers.test.ts (111 tests) 164ms
+ ✓ tests/storyboardMarkdown.test.ts (62 tests) 51ms
+ ✓ tests/store.test.ts (76 tests) 52ms
+ ✓ tests/fetchers.test.ts (47 tests) 376ms
+ ✓ tests/sketchGeometry.test.ts (57 tests) 37ms
+ ✓ tests/tactileEngine.test.ts (71 tests) 67ms
+ ✓ tests/localApiPlugin.test.ts (30 tests) 1179ms
+   ✓ seed script > requests the five specified posts, lays out a valid board, publishes and preserves edits across CLI reruns 356ms
+ ✓ tests/prototypeLab.test.ts (53 tests) 39ms
+ ✓ tests/workspaceOverlay.test.ts (66 tests) 19ms
+ ✓ tests/edgeRouting.test.ts (34 tests) 33ms
+ ✓ tests/reparenting.test.ts (28 tests) 17ms
+ ✓ tests/rubberHoseBridge.test.ts (16 tests) 99ms
+ ✓ tests/obsidianCssScope.test.ts (20 tests) 221ms
+ ✓ tests/publishFilter.test.ts (22 tests) 27ms
+ ✓ tests/risoPaper.test.ts (34 tests) 34ms
+ ✓ tests/boardOrder.test.ts (11 tests) 115ms
+ ✓ tests/characterCast.test.ts (9 tests) 22ms
+ ✓ tests/round11-blindspots.test.ts (40 tests) 3971ms
+   ✓ Round 11 · paragraph clicks and highlights > P8 clears a local highlight when its last cut is removed 689ms
+   ✓ Round 11 · ink burst lifetime > T1 replaces both timers on rapid clicks and expires each effect from the last click 721ms
+   ✓ Round 11 · torn paper and ruled pad > D1 renders a deterministic torn path through edits, item switches and a remount 360ms
+ ✓ tests/undoAndDelete.test.ts (3 tests) 5ms
+ ✓ tests/indexDeck.test.ts (25 tests) 15ms
+ ✓ tests/round16-noteInspector.test.ts (15 tests) 1712ms
+ ✓ tests/round12-blindspots.test.ts (121 tests) 8016ms
+   ✓ Round 12 · drop position and click ownership > accepts a complete new press and release before timers run after an outside drop 632ms
+   ✓ Round 12 · drop position and click ownership > suppresses a captured touch release click on the moved source, then accepts a new tap 913ms
+   ✓ Round 12 · pointer cancellation and cleanup > does not activate a cancelled drag on release back inside after Escape 319ms
+ ✓ tests/obsidianPlugin-blindspots.test.ts (100 tests) 8201ms
+   ✓ Obsidian • URLs and host navigation > resolves drawer, gallery and lightbox images without navigating to vault URLs 300ms
+   ✓ Obsidian • URLs and host navigation > ignores host hash and never claims title or history during load, switch, create, delete, restore and hashchange 761ms
+   ✓ Obsidian • same-window keyboard and clipboard boundaries > leaves I in a focused external Markdown reading pane 687ms
+   ✓ Round 13 • lost edits and in-flight failures > lets the user retry undo after a transient restore error 303ms
+   ✓ Round 13 • lost edits and in-flight failures > never applies a deleted board’s old snapshots to a replacement with the same slug and ID 332ms
+ ✓ tests/round16-blindspots.test.ts (31 tests) 4926ms
+   ✓ Two panes saving the same .storyboard.md > deletes the source first, then removes and undoes blue via the inspector 310ms
+   ✓ Two panes saving the same .storyboard.md > handles a source removed on disk between deleting a note and undoing it in a stale pane 318ms
+   ✓ Two panes saving the same .storyboard.md > preserves both edits when save #2 is debounced before #1 returns 336ms
+   ✓ NoteInspector edits and board controls > discards a cancelled AI draft and persists only an explicit Save with the original breakdown 645ms
+   ✓ NoteInspector edits and board controls > zooms blue, jumps to the linked card, then locates the note on the board 511ms
+ ✓ tests/neon-blindspots.test.ts (246 tests) 10605ms
+   ✓ stage gestures > renders no minimap and keeps zoom pill gestures isolated from the pen 549ms
+   ✓ canvas controls and node events > does not persist a cancelled drag as part of adding a note with Cmd+N 776ms
+   ✓ 03 Index Fan clipping and filing > keeps the shared field styles from boxing in the two paper inputs 403ms
+   ✓ Neon sketch tools > uses the final unsnapped release after letting go of Shift without another move 386ms
+ ✓ tests/round15-ux-polish.test.ts (44 tests) 5526ms
+   ✓ Round 15 · removal and undo > undoes successive removals separately, restoring shared connections only with both endpoints 336ms
+   ✓ Round 15 · Obsidian hover targets > keeps the verification badge local to its icon, including on a rejected X card 695ms
+   ✓ Round 15 · Obsidian hover targets > resolves canvas SVG paths, ink dots, edge controls and both note kinds to their own actions 483ms
+
+ Test Files  27 passed (27)
+      Tests  1405 passed (1405)
+   Start at  02:13:30
+   Duration  11.68s (transform 2.24s, setup 0ms, collect 7.27s, tests 45.58s, environment 1.04s, prepare 2.42s)
+
+
+> inspiration-storyboard@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v6.4.6 building for production...
+transforming...
+✓ 55 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   1.09 kB │ gzip:   0.60 kB
+dist/assets/index-CuXcjcvL.css   77.43 kB │ gzip:  14.79 kB
+dist/assets/index-9GUSK7q7.js   386.26 kB │ gzip: 121.82 kB
+✓ built in 617ms
+
+> inspiration-storyboard@0.1.0 build:obsidian
+> tsc --noEmit && node scripts/build-obsidian-plugin.mjs
+
+{
+  "status": "BUILT",
+  "outDir": "/Users/troia/.gemini/antigravity/scratch/inspiration-storyboard/dist-obsidian",
+  "mainSizeKB": 1069.2,
+  "stylesSizeKB": 478.5,
+  "externalImports": [
+    "obsidian",
+    "obsidian"
+  ],
+  "rubberHoseFiles": 10
+}
+
+Exit code 0

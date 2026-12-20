@@ -1,0 +1,35 @@
+# Canvas camera, cards, and connections
+
+Infinite dot-grid storyboard canvas: camera pan/zoom/focus, full-card dragging, drag-onto-parent auto-linking, manual curves, stamps, and margin notes.
+
+## Sub-features
+
+- camera-pan-zoom: pan via `H` tool or holding `Space`; zoom via `+`/`=`/`-`, bottom-right pill, or `⌘0` fit-to-board.
+- focus-stepping: `F` / `Shift+F` (or focus toolbar button) steps camera through board cards.
+- full-card-drag: in Select (`V`), drag any source, AI, or unfocused pink card from its text center without selecting text or opening overlays.
+- drag-onto-parent: drop any node onto another node to auto-link parent->child with cycle check, `84px` child placement, and shared-trunk fan-out.
+- manual-connections: Connect tool (`A`) clicks two nodes to draw a curved edge with deterministic hand-drawn open-wing chevron arrowhead; labels edit inline and delete with `⌘Z` undo.
+- verdict-stamp: Stamp tool (`K`) cycles a source card's `data-verdict` (`none` -> `keep` -> `reject` -> `none`).
+- margin-note-and-cast: `⌘N` / `Ctrl+N` (or toolbar button) spawns a staggered pink note and rotates 8 non-repeating Rubber Hose reactions at bottom-left.
+
+## How to get to it (user POV)
+
+Bottom centered `.sb-toolbar` exposes Select (`V`), Pan (`H`/hold `Space`), Stamp (`K`), Focus (`F`), Add margin note (`⌘N`), Connect (`A`), and Inbox (`I`). Bottom-right `.sb-zoom-pill` zooms and resets fit (`⌘0`). Hover a card/note for its delete button or click to open its reader/inspector.
+
+## Driving it with Playwright & Vitest
+
+```bash
+npm test -- tests/reparenting.test.ts tests/edgeRouting.test.ts tests/characterCast.test.ts tests/round15-ux-polish.test.ts
+npm run verify   # drives full-card drag, drag-onto-parent, hand-drawn arrowheads, Rubber Hose cast, text overflow
+```
+
+- Drag: use `page.mouse.move`/`down`/`move({ steps: 12 })`/`up` on `[data-node-wrapper="<id>"]`, wait for `.is-dragging` detach, assert `offsetLeft`/`offsetTop` changed, `window.getSelection()` is empty, and `[data-evidence-drawer]`/`[data-note-inspector]` stayed closed.
+- Arrowheads: assert zero `<marker>` or `marker-end`, and `.sb-edge-arrowhead` count equals `.sb-edge-path` count with `M ... Q ... M ... Q ...` open paths.
+- Reactions: after `Add margin note`, assert `.sb-judgment-note` count +1 and `.sb-hose-toast-dock` shows either `hose-toast` or a visible `.sb-hose-mascot-pop` with `actor.ready`.
+
+## Gotchas
+
+- Bare `N` is intentionally disabled to prevent accidental note creation; always test `Meta+n` / `Control+n`.
+- Unfocused pink note `<textarea>` passes pointer events through so dragging works; use a real mouse click at center rather than `.focus()` to open `NoteInspector`.
+- `Space`-hold pan is ignored when an overlay is open or an interactive control/input has focus.
+- Removed legacy controls (`.sb-minimap-box`, `.sb-corner-orb`, `.sb-studio-drawer`) must remain count `0`.

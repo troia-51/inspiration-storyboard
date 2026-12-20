@@ -1,5 +1,6 @@
 import { normalizeAssetPath } from '../core/types';
 import type { BoardDocument, InboxItem, SiteConfig, SitePatch, SourceKind, WorkspaceState } from '../core/types';
+import type { ProjectKey } from '../core/projects';
 import * as client from './client';
 
 export interface PasteImageInput {
@@ -19,6 +20,7 @@ export interface WorkspaceAdapter {
     title: string;
     description?: string;
     published?: boolean;
+    projectKey?: ProjectKey;
   }): Promise<BoardDocument>;
   deleteBoard(id: string): Promise<void>;
   restoreBoard(board: BoardDocument): Promise<BoardDocument>;
@@ -32,6 +34,19 @@ export interface WorkspaceAdapter {
   openAsMarkdown?(boardId: string): void;
   /** Whether to show public/draft publishing controls (web static export only; false in local Obsidian vaults). */
   supportsPublishToggle?: boolean;
+  /** Optional Obsidian / Project folder capabilities */
+  getBoardProjectKey?(boardId: string): ProjectKey | null;
+  getBoardFilePath?(boardId: string): string | null;
+  listProjects?(): ProjectKey[];
+  createProject?(name: string): Promise<ProjectKey>;
+  renameBoardFile?(boardId: string, nextTitle: string): Promise<BoardDocument>;
+  moveBoardToProject?(boardId: string, targetProject: ProjectKey): Promise<string>;
+  revealBoardInVault?(boardId: string): Promise<boolean>;
+  pickVaultFile?(): Promise<string | null>;
+  resolveDroppedVaultFiles?(dataTransfer: DataTransfer | null, activeBoardId?: string): string[];
+  openVaultFile?(vaultPath: string): Promise<void>;
+  vaultFileExists?(vaultPath: string): boolean;
+  subscribeVaultRename?(listener: (oldPath: string, newPath: string) => void): () => void;
 }
 
 function webAssetUrl(path: string) {

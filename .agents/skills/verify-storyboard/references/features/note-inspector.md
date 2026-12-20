@@ -1,0 +1,33 @@
+# Note inspector
+
+Dedicated reading and editing modal (`[data-note-inspector]`) for pink margin notes (`judgment`) and lavender collaborator AI reads (`ai`).
+
+## Sub-features
+
+- judgment-note-editor: clicking a pink note opens `[data-note-inspector][data-note-kind="judgment"]` with `.sb-note-inspector-input` auto-focused for live editing.
+- ai-read-viewer: clicking a lavender AI note opens `[data-note-inspector][data-note-kind="ai"]` in read-only mode (`.sb-note-breakdown`, zero `<textarea>`).
+- ai-commentary-edit: in editable desktop mode, `Edit` switches AI commentary to a draft `<textarea>` with explicit `Cancel` and `Save` actions.
+- linked-source-jump: when linked to a source card, `Linked card →` (`aria-label="Open linked card"`) transitions directly into `EvidenceDrawer`.
+- locate-and-zoom: desktop dock provides `Zoom out` / `Reset zoom to 100%` / `Zoom in` (`+`/`-`/`0`) and `Locate on board` to close and center the note.
+- remove-note: `[data-note-remove]` deletes the note, closes the inspector, focuses `.sb-app-shell`, and pushes a `⌘Z` undo snapshot.
+
+## How to get to it (user POV)
+
+Click any lavender AI card or pink margin note on the canvas (or in mobile stream). Edit pink note prose immediately; for AI notes, read structured breakdown or click `Edit` -> `Save` / `Cancel`. Press `Esc`, click `Close note inspector`, or click the frosted backdrop to dismiss.
+
+## Driving it with Playwright & Vitest
+
+```bash
+npm test -- tests/round16-noteInspector.test.ts tests/round16-blindspots.test.ts
+npm run verify   # opens guide-read (AI, 0 textareas, 115% zoom) and pink-poteto (auto-focused edit, Esc commit & blur)
+```
+
+- AI read: click `[data-node-id="guide-read"] .sb-ai-prose`, await `[data-note-inspector] .sb-note-breakdown`, assert `textarea` count is `0`, click `Zoom in` -> `.sb-zoom-reset` reads `115%`, press `Escape` -> inspector detaches.
+- Pink note: click center of `[data-node-id="pink-poteto"] .sb-judgment-input`, assert `.sb-note-inspector-input` is `document.activeElement`, type text, press `Escape`, verify inspector detaches, canvas note blurs, and typed text persists on reload.
+
+## Gotchas
+
+- `NoteInspector` intercepts `Esc`, `Tab` focus-trap, and `+`/`-`/`0` in capture phase (`useInspectorKeys`); `App` returns early on `overlay.kind === 'note'`.
+- `Editable` is forced `false` on mobile (`editable && !isMobile`), so mobile stream opens notes read-only with no `Locate on board` or `Remove from Board` buttons.
+- Pressing `Esc` during IME composition (`isComposing` / `keyCode === 229`) stops propagation without closing the inspector so the user can cancel the IME candidate first.
+- Deleting a note from the inspector must return focus to `.sb-app-shell` so an immediate `⌘Z` undo still hits the workspace shell.

@@ -146,7 +146,27 @@
   }
 }
 
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-hose-nav-overlay {
+  left: 12px;
+  z-index: 30;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-inbox-panel.sb-manila-folder {
+  top: 48px;
+  left: min(330px, max(12px, calc(100cqw - 456px)));
+}
+
 @container (max-width: 740px) {
+  .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-hose-nav-overlay {
+    width: 236px;
+    left: 6px;
+  }
+
+  .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-inbox-panel.sb-manila-folder {
+    left: 12px;
+    top: 48px;
+  }
+
   .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-workspace-bar,
   .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-toolbar {
     overflow-x: auto;

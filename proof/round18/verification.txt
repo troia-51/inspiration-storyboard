@@ -1,0 +1,81 @@
+$ npm run build:all && npm test
+
+> inspiration-storyboard@0.1.0 build:all
+> npm run typecheck && npm run build:web:only && npm run build:obsidian:only
+
+
+> inspiration-storyboard@0.1.0 typecheck
+> tsc --noEmit
+
+
+> inspiration-storyboard@0.1.0 build:web:only
+> vite build
+
+vite v6.4.6 building for production...
+transforming...
+✓ 56 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   1.09 kB │ gzip:   0.60 kB
+dist/assets/index-6JNuJIls.css   69.85 kB │ gzip:  13.69 kB
+dist/assets/index-Cl-OBhDU.js   394.03 kB │ gzip: 124.42 kB
+✓ built in 561ms
+
+> inspiration-storyboard@0.1.0 build:obsidian:only
+> node scripts/build-obsidian-plugin.mjs
+
+{
+  "status": "BUILT",
+  "outDir": "/Users/troia/.gemini/antigravity/scratch/inspiration-storyboard/dist-obsidian",
+  "mainSizeKB": 422.5,
+  "stylesSizeKB": 454.7,
+  "externalImports": [
+    "obsidian",
+    "obsidian"
+  ],
+  "rubberHoseFiles": 10
+}
+
+> inspiration-storyboard@0.1.0 test
+> vitest run
+
+
+ RUN  v2.1.9 /Users/troia/.gemini/antigravity/scratch/inspiration-storyboard
+
+ ✓ tests/vaultAdapter.test.ts (33 tests) 40ms
+ ✓ tests/obsidianFetchers.test.ts (111 tests) 185ms
+ ✓ tests/storyboardMarkdown.test.ts (62 tests) 51ms
+ ✓ tests/store.test.ts (76 tests) 59ms
+ ✓ tests/fetchers.test.ts (47 tests) 281ms
+ ✓ tests/sketchGeometry.test.ts (57 tests) 26ms
+ ✓ tests/workspaceOverlay.test.ts (66 tests) 24ms
+ ✓ tests/localApiPlugin.test.ts (30 tests) 1140ms
+ ✓ tests/edgeRouting.test.ts (34 tests) 38ms
+ ✓ tests/reparenting.test.ts (28 tests) 8ms
+ ✓ tests/publishFilter.test.ts (22 tests) 8ms
+ ✓ tests/rubberHoseBridge.test.ts (12 tests) 40ms
+ ✓ tests/obsidianCssScope.test.ts (20 tests) 185ms
+ ✓ tests/tactileEngine.test.ts (14 tests) 15ms
+ ✓ tests/boardOrder.test.ts (11 tests) 84ms
+ ✓ tests/round11-blindspots.test.ts (40 tests) 1519ms
+ ✓ tests/risoPaper.test.ts (27 tests) 24ms
+ ✓ tests/characterCast.test.ts (9 tests) 19ms
+ ✓ tests/undoAndDelete.test.ts (3 tests) 4ms
+ ✓ tests/indexDeck.test.ts (25 tests) 6ms
+ ✓ tests/perf-optimizations.test.ts (15 tests) 720ms
+   ✓ incremental routing versus the complete frame > matches every serialized field through seeded random graphs and successive drag frames 301ms
+ ✓ tests/round12-blindspots.test.ts (121 tests) 4447ms
+ ✓ tests/obsidianPlugin-blindspots.test.ts (100 tests) 4469ms
+ ✓ tests/round18-inbox-ux.test.ts (32 tests) 1813ms
+ ✓ tests/round16-noteInspector.test.ts (15 tests) 960ms
+ ✓ tests/round16-blindspots.test.ts (31 tests) 2647ms
+ ✓ tests/round17-obsidian-seamless-canvas.test.ts (18 tests) 247ms
+ ✓ tests/round15-ux-polish.test.ts (42 tests) 2951ms
+ ✓ tests/neon-blindspots.test.ts (246 tests) 5728ms
+
+ Test Files  29 passed (29)
+      Tests  1347 passed (1347)
+   Start at  03:38:52
+   Duration  6.63s (transform 1.90s, setup 0ms, collect 6.34s, tests 27.74s, environment 1.66s, prepare 1.39s)
+
+Exit code 0

@@ -1,3 +1,4 @@
+import { fileTitleFromVaultPath, normalizeVaultLinkPath } from './projects.ts';
 import { isVaultAssetPath, normalizeAssetPath, validateBoardDocument } from './types.ts';
 import type { AIBreakdown, BoardDocument, CanvasItem } from './types.ts';
 
@@ -6,6 +7,7 @@ export const STORYBOARD_SCHEMA_VERSION = 1;
 
 const notice = '==Switch to Storyboard View using the top-right toggle or ribbon icon.==';
 const indexHeading = '# Storyboard Data';
+const linkedHeading = '## Linked Files';
 const filesHeading = '## Embedded Files';
 const boardHeading = '## Board Data';
 const conflictError = 'Unresolved merge conflict in Storyboard Markdown.';
@@ -223,6 +225,9 @@ function writeMarkdown(board: BoardDocument, options: SerializeOptions, validate
     }
   }
   const links = paths.sort().map(path => `${keys.get(path)}: ![[${path}]]`);
+  const linkedFileLines = board.items
+    .filter((item): item is CanvasItem & { vaultLink: { path: string } } => Boolean(item.vaultLink?.path))
+    .map(item => `- link-${item.id}: [[${item.vaultLink.path}]]`);
   let length = 3;
   if (json.includes('```')) {
     for (const [run] of json.matchAll(/`{3,}/g)) length = Math.max(length, run.length + 1);
@@ -238,9 +243,32 @@ function writeMarkdown(board: BoardDocument, options: SerializeOptions, validate
       note.title, note.commentary, ...breakdownText(note.breakdown),
     ))),
     section('## Margin Notes', board.judgmentNotes.map(note => bullet(note.text))),
+    linkedFileLines.length > 0 ? section(linkedHeading, linkedFileLines) : '',
     section(filesHeading, links),
     ['%%', boardHeading, fence + 'json', json, fence, '%%', ''].join('\n'),
   ].filter(Boolean).join('\n\n');
+}
+
+function readLinkedFiles(lines: string[], knownIds: ReadonlySet<string>, warnings: string[]): Map<string, string> {
+  const seen = new Set<string>();
+  const links = new Map<string, string>();
+  for (const line of lines) {
+    if (line.startsWith('#')) break;
+    if (!line.trim()) continue;
+    const match = /^-\s*(?:link-)?([\w-]+):\s*\[\[([^\[\]|]+)(?:\|[^\[\]]*)?\]\]\s*$/.exec(line);
+    if (!match || !knownIds.has(match[1])) continue;
+    const [, itemId, rawPath] = match;
+    if (seen.has(itemId)) {
+      links.delete(itemId);
+      warnings.push(`Ignored duplicate linked file entry for ${itemId}.`);
+    } else {
+      const clean = normalizeVaultLinkPath(rawPath);
+      if (clean) links.set(itemId, clean);
+      else warnings.push(`Ignored unsafe linked file path for ${itemId}.`);
+    }
+    seen.add(itemId);
+  }
+  return links;
 }
 
 function readEmbeddedFiles(lines: string[], keys: Map<string, string>, warnings: string[]): Map<string, string> {
@@ -308,6 +336,12 @@ export function parseBoardFromMarkdown(markdown: string): ParseStoryboardResult 
   const userNotes = body.slice(start + 1, index < 0 ? body.length : index)
     .join('\n').trim();
 
+  const linkedIdx = body.lastIndexOf(linkedHeading);
+  const vaultItemIds = new Set(data.items.filter(item => item.vaultLink).map(item => item.id));
+  const wikilinkUpdates = index >= 0 && linkedIdx > index && vaultItemIds.size > 0
+    ? readLinkedFiles(body.slice(linkedIdx + 1), vaultItemIds, warnings)
+    : new Map<string, string>();
+
   const files = body.lastIndexOf(filesHeading);
   const keys = assetKeys(data);
   const links = readEmbeddedFiles(index >= 0 && files > index ? body.slice(files + 1) : [], keys, warnings);
@@ -319,7 +353,20 @@ export function parseBoardFromMarkdown(markdown: string): ParseStoryboardResult 
     }
     if (path && path !== oldPath) renames.set(oldPath, path);
   }
-  const board = renames.size ? rewriteBoardAssetPaths(data, path => renames.get(path) ?? path) : data;
+  let board = renames.size ? rewriteBoardAssetPaths(data, path => renames.get(path) ?? path) : data;
+  if (wikilinkUpdates.size > 0) {
+    let itemsChanged = false;
+    const nextItems = board.items.map(item => {
+      if (!item.vaultLink) return item;
+      const updatedPath = wikilinkUpdates.get(item.id);
+      if (!updatedPath || updatedPath === item.vaultLink.path) return item;
+      itemsChanged = true;
+      const prevAutoTitle = fileTitleFromVaultPath(item.vaultLink.path);
+      const nextTitle = item.title === prevAutoTitle ? fileTitleFromVaultPath(updatedPath) : item.title;
+      return { ...item, title: nextTitle, vaultLink: { path: updatedPath } };
+    });
+    if (itemsChanged) board = { ...board, items: nextItems };
+  }
   return { ok: true, board, userNotes, embeddedFiles: Object.fromEntries(links), warnings,
     ...(customFrontmatter.length ? { customFrontmatter } : {}) };
 }

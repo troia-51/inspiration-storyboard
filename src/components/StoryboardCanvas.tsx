@@ -92,6 +92,10 @@ interface StoryboardCanvasProps {
   canUndoStroke?: boolean;
   onCycleVerdict?: (itemId: string, next: Verdict) => void;
   onToggleInbox: () => void;
+  onPickVaultFile?: () => void;
+  onDropVaultFiles?: (dataTransfer: DataTransfer | null, worldPos: { x: number; y: number }) => void;
+  onOpenVaultFile?: (vaultPath: string) => void;
+  vaultFileExists?: (vaultPath: string) => boolean;
   viewportCenterRef: React.MutableRefObject<{ x: number; y: number }>;
   canvasActionsRef?: React.MutableRefObject<CanvasActions | null>;
 }
@@ -210,6 +214,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   canUndoStroke = false,
   onCycleVerdict,
   onToggleInbox,
+  onPickVaultFile,
+  onDropVaultFiles,
+  onOpenVaultFile,
+  vaultFileExists,
   viewportCenterRef,
   canvasActionsRef,
 }) => {
@@ -1920,6 +1928,24 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       onPointerUp={handleStagePointerUp}
       onPointerCancel={handleStagePointerCancel}
       onLostPointerCapture={handleStagePointerCancel}
+      onDragOver={e => {
+        if (!editable || !onDropVaultFiles) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'link';
+      }}
+      onDrop={e => {
+        if (!editable || !onDropVaultFiles) return;
+        const rect = containerRef.current?.getBoundingClientRect();
+        const cam = cameraRef.current;
+        const worldPos = rect
+          ? {
+              x: Math.round((e.clientX - rect.left - cam.x) / cam.scale),
+              y: Math.round((e.clientY - rect.top - cam.y) / cam.scale),
+            }
+          : { x: viewportCenterRef.current.x, y: viewportCenterRef.current.y };
+        e.preventDefault();
+        onDropVaultFiles(e.dataTransfer, worldPos);
+      }}
     >
       <span id={edgesLabelId} className="sb-sr-only">Node connections</span>
       <span id={strokesLabelId} className="sb-sr-only">Redline markup strokes</span>
@@ -2005,11 +2031,14 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               selected={selectedItemId === item.id}
               connectingFrom={connectFrom === item.id}
               onSetVerdict={canQuickEdit && onCycleVerdict ? next => onCycleVerdict(item.id, next) : undefined}
+              onDelete={canQuickEdit ? () => onDeleteNode(item.id) : undefined}
               onPeelToInbox={
-                canQuickEdit
+                canQuickEdit && !item.vaultLink
                   ? () => (onDemoteItem ? onDemoteItem(item.id) : onDeleteNode(item.id))
                   : undefined
               }
+              onOpenVaultFile={onOpenVaultFile}
+              vaultFileMissing={Boolean(item.vaultLink && vaultFileExists && !vaultFileExists(item.vaultLink.path))}
               onPointerDown={e => startNodeDrag(item, e)}
               onClick={e => {
                 e.stopPropagation();
@@ -2446,6 +2475,21 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M6 18L18 6M10 6h8v8" />
               </svg>
             </button>
+
+            {onPickVaultFile && (
+              <button
+                type="button"
+                className="sb-tool-btn sb-tool-vault-link"
+                data-tip="Link local Vault note (.md)"
+                aria-label="Link local Vault file"
+                onClick={onPickVaultFile}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M10 13a5 5 0 0 0 7.1.4l2.1-2.1a5 5 0 0 0-7.1-7.1L10.8 5.5" />
+                  <path d="M14 11a5 5 0 0 0-7.1-.4L4.8 12.7a5 5 0 0 0 7.1 7.1l1.3-1.3" />
+                </svg>
+              </button>
+            )}
 
             <button
               type="button"

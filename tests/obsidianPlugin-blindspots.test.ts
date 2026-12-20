@@ -351,8 +351,13 @@ async function addTake(p: ElementHost) {
   await click(add!);
 }
 async function deleteBoard(p: ElementHost) {
-  await click(p.one('.sb-board-del-btn'));
-  await click(p.one('.sb-board-del-confirm'));
+  await click(p.one('[data-active-board-more]'));
+  await click(p.one('.is-danger'));
+  await click(p.one('.is-armed'));
+}
+async function openAsMarkdownFromMenu(p: ElementHost) {
+  await click(p.one('[data-active-board-more]'));
+  await click(p.one('[aria-label="Open as Markdown"]'));
 }
 async function createDraft(p: ElementHost, title: string) {
   await click(p.one('.add-tab'));
@@ -856,32 +861,34 @@ describe('Round 13 • delete, undo and durable ordering', () => {
     expect(pane.one('.sb-cutout-input').value).toBe('Original take');
   });
 
-  it('disables deletion of the last board and disarms confirmation on cancel, timeout and switch', async () => {
+  it('disables deletion of the last board and disarms confirmation on cancel, escape and switch', async () => {
     const v = vault(order.slice(0, 2).map(board));
     const { pane } = await mount(v);
-    await click(pane.one('.sb-board-del-btn'));
-    await click(pane.one('.sb-board-del-cancel'));
-    await click(pane.one('.sb-board-del-btn'));
-    await advance(4001);
-    await click(pane.one('.sb-board-del-btn'));
+    await click(pane.one('[data-active-board-more]'));
+    await click(pane.one('.is-danger'));
+    expect(pane.one('.is-armed').text).toContain('confirm Trash');
+    await key(pane.one('.is-armed'), 'Escape');
+    expect(pane.querySelectorAll('.sb-hose-ctx-menu').length).toBe(0);
     await click(tab(pane, 'beta'));
     await click(tab(pane, 'alpha'));
     expect(v.host.trashFile).not.toHaveBeenCalled();
     await deleteBoard(pane);
-    expect(pane.one('.sb-board-del-btn').hasAttribute('disabled')).toBe(true);
+    await click(pane.one('[data-active-board-more]'));
+    expect(pane.one('.is-danger').hasAttribute('disabled')).toBe(true);
     expect(active(pane)).toBe('beta');
   });
 
-  it.each(['pen', 'inbox'])('Escape cancels Delete? first and preserves the underlying %s', async mode => {
+  it.each(['pen', 'inbox'])('Escape closes the armed Trash menu first and preserves the underlying %s', async mode => {
     const v = vault();
     const { pane } = await mount(v);
-    // Arm the confirmation first so no backdrop can block the initial click.
-    await click(pane.one('.sb-board-del-btn'));
     await key(activeTab(pane), mode === 'pen' ? 'p' : 'i');
     const before = [tool(pane), overlay(pane)];
     expect(before).toEqual(mode === 'pen' ? ['pen', 'none'] : ['select', 'inbox']);
-    await key(pane.one('.sb-board-del-confirm'), 'Escape');
-    expect([pane.querySelectorAll('.sb-board-del-confirm').length, tool(pane), overlay(pane)])
+    await click(pane.one('[data-active-board-more]'));
+    await click(pane.one('.is-danger'));
+    expect(pane.querySelectorAll('.is-armed').length).toBe(1);
+    await key(pane.one('.is-armed'), 'Escape');
+    expect([pane.querySelectorAll('.is-armed').length, tool(pane), overlay(pane)])
       .toEqual([0, ...before]);
     expect(v.host.trashFile).not.toHaveBeenCalled();
   });
@@ -1070,7 +1077,7 @@ describe('StoryboardView • file identity and concurrent saves', () => {
     v.rename('beta', dest);
     const { pane } = await openView(v, { filePath: dest });
     expect(tabs(pane)).toContain('beta');
-    await click(pane.one('[aria-label="Open as Markdown"]'));
+    await openAsMarkdownFromMenu(pane);
     expect([active(pane), v.host.onOpenAsMarkdown.mock.calls[0][0]]).toEqual(['beta', dest]);
   });
 
@@ -1080,7 +1087,7 @@ describe('StoryboardView • file identity and concurrent saves', () => {
     v.rename('beta', dest);
     const { pane } = await openView(v, { filePath: dest, boardId: 'id-beta' });
     expect(active(pane)).toBe('beta');
-    await click(pane.one('[aria-label="Open as Markdown"]'));
+    await openAsMarkdownFromMenu(pane);
     expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(dest);
   });
 
@@ -1095,7 +1102,7 @@ describe('StoryboardView • file identity and concurrent saves', () => {
     const { pane, view } = await openView(v, { filePath: pathFor('alpha'), boardId: 'id-alpha' });
     await click(tab(pane, 'beta'));
     expect(active(pane)).toBe('beta');
-    await click(pane.one('[aria-label="Open as Markdown"]'));
+    await openAsMarkdownFromMenu(pane);
     expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(pathFor('beta'));
     expect({ togglePath: view.getCurrentFilePath(), state: view.getState() }).toMatchObject({
       togglePath: pathFor('beta'), state: { filePath: pathFor('beta'), boardId: 'id-beta' },
@@ -1131,7 +1138,9 @@ describe('StoryboardView • file identity and concurrent saves', () => {
     ]);
     const { pane } = await openView(v);
     expect(pane.querySelectorAll('.sb-draft-tag').length).toBe(0);
-    expect(pane.querySelectorAll('button').filter(b => b.getAttribute('aria-pressed') !== null && b.getAttribute('class')?.includes('sb-pub-toggle')).length).toBe(0);
+    await click(pane.one('[data-active-board-more]'));
+    expect(pane.querySelectorAll('[aria-label="Move to Draft"]').length).toBe(0);
+    expect(pane.querySelectorAll('[aria-label="Mark Public"]').length).toBe(0);
     expect(pane.querySelectorAll('[aria-label="Open as Markdown"]').length).toBe(1);
     await click(pane.one('.add-tab'));
     expect(pane.one('.sb-new-board-pop').one('button').text.trim()).toBe('Create board');

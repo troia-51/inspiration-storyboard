@@ -131,6 +131,22 @@ function copyAsset(asset) {
   return link;
 }
 
+function collectExistingBoardPathsById(dir, out = new Map()) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectExistingBoardPathsById(full, out);
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith(STORYBOARD_MD_SUFFIX)) {
+      const parsed = parseBoardFromMarkdown(fs.readFileSync(full, 'utf8'));
+      if (parsed.ok) out.set(parsed.board.id, full);
+    }
+  }
+  return out;
+}
+
+const existingBoardsById = collectExistingBoardPathsById(boardsDir);
+
 function boardFilename(board) {
   const safeTitle = board.title
     .replace(/[\x00-\x1f\x7f<>:"/\\|?*#^[\]]+/g, ' ')
@@ -148,6 +164,13 @@ function boardFilename(board) {
 
 const boardOrder = [];
 for (const board of boards) {
+  // Never re-create a seed board at root if the user moved it into a Project subfolder!
+  const existingLocation = existingBoardsById.get(board.id);
+  if (existingLocation && !forceBoards) {
+    boardOrder.push(board.slug);
+    migratedBoards.push(`${path.relative(resolvedVault, existingLocation)} (kept existing)`);
+    continue;
+  }
   const mdName = boardFilename(board);
   const mdPath = path.join(boardsDir, mdName);
   if (!fs.existsSync(mdPath) || forceBoards) {

@@ -1,0 +1,73 @@
+$ npx tsc --noEmit && npm test && npm run build && npm run build:obsidian
+
+> inspiration-storyboard@0.1.0 test
+> vitest run
+
+
+ RUN  v2.1.9 /Users/troia/.gemini/antigravity/scratch/inspiration-storyboard
+
+ ✓ tests/vaultAdapter.test.ts (33 tests) 67ms
+ ✓ tests/obsidianFetchers.test.ts (111 tests) 193ms
+ ✓ tests/storyboardMarkdown.test.ts (62 tests) 112ms
+ ✓ tests/store.test.ts (76 tests) 33ms
+ ✓ tests/fetchers.test.ts (47 tests) 370ms
+ ✓ tests/sketchGeometry.test.ts (57 tests) 51ms
+ ✓ tests/tactileEngine.test.ts (71 tests) 100ms
+ ✓ tests/prototypeLab.test.ts (53 tests) 15ms
+ ✓ tests/workspaceOverlay.test.ts (66 tests) 21ms
+ ✓ tests/localApiPlugin.test.ts (30 tests) 1529ms
+   ✓ real Vite production output > ships only published JSON and bytes, even after unpublishing on a subsequent build 394ms
+   ✓ seed script > requests the five specified posts, lays out a valid board, publishes and preserves edits across CLI reruns 360ms
+ ✓ tests/edgeRouting.test.ts (34 tests) 38ms
+ ✓ tests/reparenting.test.ts (28 tests) 9ms
+ ✓ tests/publishFilter.test.ts (22 tests) 24ms
+ ✓ tests/rubberHoseBridge.test.ts (16 tests) 50ms
+ ✓ tests/obsidianCssScope.test.ts (20 tests) 234ms
+ ✓ tests/risoPaper.test.ts (34 tests) 20ms
+ ✓ tests/round11-blindspots.test.ts (40 tests) 2035ms
+ ✓ tests/characterCast.test.ts (9 tests) 16ms
+ ✓ tests/boardOrder.test.ts (11 tests) 141ms
+ ✓ tests/undoAndDelete.test.ts (3 tests) 5ms
+ ✓ tests/indexDeck.test.ts (25 tests) 8ms
+ ✓ tests/round17-obsidian-seamless-canvas.test.ts (18 tests) 549ms
+ ✓ tests/round16-noteInspector.test.ts (15 tests) 1113ms
+ ✓ tests/round12-blindspots.test.ts (121 tests) 4935ms
+ ✓ tests/obsidianPlugin-blindspots.test.ts (100 tests) 5193ms
+   ✓ Round 13 • Card 03 > focuses only the new MY TAKE at the end and saves the controlled value to canvas and Markdown 356ms
+ ✓ tests/round16-blindspots.test.ts (31 tests) 2364ms
+ ✓ tests/neon-blindspots.test.ts (246 tests) 5970ms
+ ✓ tests/round15-ux-polish.test.ts (44 tests) 2871ms
+
+ Test Files  28 passed (28)
+      Tests  1423 passed (1423)
+   Start at  02:34:41
+   Duration  6.93s (transform 1.71s, setup 0ms, collect 6.11s, tests 28.06s, environment 1.34s, prepare 1.60s)
+
+
+> inspiration-storyboard@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v6.4.6 building for production...
+transforming...
+✓ 55 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   1.09 kB │ gzip:   0.60 kB
+dist/assets/index-CuXcjcvL.css   77.43 kB │ gzip:  14.79 kB
+dist/assets/index-Do5I1kO-.js   386.32 kB │ gzip: 121.86 kB
+✓ built in 604ms
+
+> inspiration-storyboard@0.1.0 build:obsidian
+> tsc --noEmit && node scripts/build-obsidian-plugin.mjs
+
+{
+  "status": "BUILT",
+  "outDir": "/Users/troia/.gemini/antigravity/scratch/inspiration-storyboard/dist-obsidian",
+  "mainSizeKB": 1069.4,
+  "stylesSizeKB": 483.4,
+  "externalImports": [
+    "obsidian",
+    "obsidian"
+  ],
+  "rubberHoseFiles": 10
+}

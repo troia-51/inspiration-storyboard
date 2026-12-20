@@ -80,15 +80,32 @@ export function buildPublicSnapshot(site: SiteConfig, boards: BoardDocument[]): 
 
   const published = boards.filter(board => board.published === true).map(board => {
     const { id, slug, title, description, updatedAt } = board;
+    // Strip private local Vault note cards and any notes/connections attached to them.
+    const removedVaultIds = new Set(board.items.filter(item => Boolean(item.vaultLink)).map(item => item.id));
+    const items = board.items.filter(item => !item.vaultLink).map(publicItem);
+    const aiNotes = board.aiNotes
+      .filter(note => !note.sourceItemId || !removedVaultIds.has(note.sourceItemId))
+      .map(({ id, x, y, width, sourceItemId, title, commentary, breakdown }) =>
+        ({ id, x, y, width, sourceItemId, title, commentary, breakdown: publicBreakdown(breakdown) }));
+    const judgmentNotes = board.judgmentNotes
+      .filter(note => !note.sourceItemId || !removedVaultIds.has(note.sourceItemId))
+      .map(({ id, x, y, width, sourceItemId, text }) =>
+        ({ id, x, y, width, sourceItemId, text }));
+    const keptNodeIds = new Set([
+      ...items.map(n => n.id),
+      ...aiNotes.map(n => n.id),
+      ...judgmentNotes.map(n => n.id),
+    ]);
+    const connections = board.connections
+      .filter(edge => keptNodeIds.has(edge.fromId) && keptNodeIds.has(edge.toId))
+      .map(({ id, fromId, toId, label, style, bend }) =>
+        ({ id, fromId, toId, label, style, ...(bend ? { bend: [bend[0], bend[1]] as [number, number] } : {}) }));
     return {
       id, slug, title, description, updatedAt, published: true,
-      items: board.items.map(publicItem),
-      aiNotes: board.aiNotes.map(({ id, x, y, width, sourceItemId, title, commentary, breakdown }) =>
-        ({ id, x, y, width, sourceItemId, title, commentary, breakdown: publicBreakdown(breakdown) })),
-      judgmentNotes: board.judgmentNotes.map(({ id, x, y, width, sourceItemId, text }) =>
-        ({ id, x, y, width, sourceItemId, text })),
-      connections: board.connections.map(({ id, fromId, toId, label, style }) =>
-        ({ id, fromId, toId, label, style })),
+      items,
+      aiNotes,
+      judgmentNotes,
+      connections,
       ...(board.strokes === undefined ? {} : { strokes: board.strokes.map(publicStroke) }),
     };
   });

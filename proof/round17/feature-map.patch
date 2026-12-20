@@ -1,0 +1,51 @@
+--- a/.agents/skills/verify-storyboard/references/features/obsidian-view-and-commands.md
++++ b/.agents/skills/verify-storyboard/references/features/obsidian-view-and-commands.md
+@@ -8,7 +8,7 @@
+ - auto-intercept-markdown: opening any `*.storyboard.md` or note with `storyboard-plugin: parsed` frontmatter switches the leaf to `inspiration-storyboard-view` when enabled.
+ - markdown-view-toggle: `MD` button in top bar opens the underlying note in `MarkdownView` (setting per-leaf override); Markdown header adds `[data-sb-open-storyboard]` action to switch back.
+ - plugin-settings-tab: configures `Storyboards folder` (`Storyboard`), `Attachments subfolder` (`Attachment transfer🚒/Storyboard`), and `Auto-open .storyboard.md files in Storyboard View`.
+-- offline-bundle-and-css-scope: `npm run build:obsidian` outputs CJS `dist-obsidian/main.js` (zero Node built-ins), base64 `Shantell Sans`/`IBM Plex Mono` fonts, `rubber-hose-ui/`, and `styles.css` scoped strictly under `.sb-obsidian-root`.
++- offline-bundle-and-css-scope: `npm run build:obsidian` outputs CJS `dist-obsidian/main.js` (zero Node built-ins), base64 `Shantell Sans`/`IBM Plex Mono` fonts, `rubber-hose-ui/`, and `styles.css` with shared rules under `.sb-obsidian-root` and native header rules limited to `.workspace-leaf-content[data-type="inspiration-storyboard-view"]`.
+ - host-pane-isolation: keyboard/paste listeners check `isEventOwnedByShell`, and `disableHashSync` prevents mutating Obsidian's `window.location.hash` or `document.title`.
+ 
+ ## How to get to it (user POV)
+@@ -18,13 +18,13 @@
+ ## Driving it with Playwright & Vitest
+ 
+ ```bash
+-npm test -- tests/obsidianCssScope.test.ts tests/obsidianPlugin-blindspots.test.ts tests/round15-ux-polish.test.ts
++npm test -- tests/obsidianCssScope.test.ts tests/round17-obsidian-seamless-canvas.test.ts tests/obsidianPlugin-blindspots.test.ts tests/round15-ux-polish.test.ts
+ npm run build:obsidian
+ node scripts/install-obsidian-vault.mjs "<vaultPath>"   # then reload Obsidian and test live commands/view
+ ```
+ 
+ - Bundle checks: `npm run build:obsidian` fails automatically if any `node:*` / `fs` / `path` / `http` / `crypto` / `dns` import leaks into `dist-obsidian/main.js`.
+-- CSS scope: `obsidianCssScope.test.ts` asserts every rule in `styles.css` is confined to `.sb-obsidian-root` so Obsidian's native chrome is never altered.
++- Check the emitted CSS with the Round 17 suite. In light and dark themes, test native navigation on both sides of the centered workspace bar. Opening any overlay must hide and disable those controls until the last overlay closes. Check the neighboring Markdown header stays unchanged.
+ - Live host check (manual): after installing to a Vault and reloading Obsidian, verify ribbon open, `.storyboard.md` auto-open, `MD` round-trip, and non-leaking shortcuts in an adjacent Markdown pane.
+ 
+ ## Gotchas
+--- a/.agents/skills/verify-storyboard/references/features/canvas-camera-and-cards.md
++++ b/.agents/skills/verify-storyboard/references/features/canvas-camera-and-cards.md
+@@ -19,10 +19,11 @@
+ ## Driving it with Playwright & Vitest
+ 
+ ```bash
+-npm test -- tests/reparenting.test.ts tests/edgeRouting.test.ts tests/characterCast.test.ts tests/round15-ux-polish.test.ts
++npm test -- tests/round17-obsidian-seamless-canvas.test.ts tests/reparenting.test.ts tests/edgeRouting.test.ts tests/characterCast.test.ts tests/round15-ux-polish.test.ts
+ npm run verify   # drives full-card drag, drag-onto-parent, hand-drawn arrowheads, Rubber Hose cast, text overflow
+ ```
+ 
++- Open a board and press `⌘0` at 1440×900 and 1000×760. The topmost node should start at least 76px below the stage top. Locate a note to check centering between the 80px top and 96px bottom margins.
+ - Drag: use `page.mouse.move`/`down`/`move({ steps: 12 })`/`up` on `[data-node-wrapper="<id>"]`, wait for `.is-dragging` detach, assert `offsetLeft`/`offsetTop` changed, `window.getSelection()` is empty, and `[data-evidence-drawer]`/`[data-note-inspector]` stayed closed.
+ - Arrowheads: assert zero `<marker>` or `marker-end`, and `.sb-edge-arrowhead` count equals `.sb-edge-path` count with `M ... Q ... M ... Q ...` open paths.
+ - Reactions: after `Add margin note`, assert `.sb-judgment-note` count +1 and `.sb-hose-toast-dock` shows either `hose-toast` or a visible `.sb-hose-mascot-pop` with `actor.ready`.
+--- a/.agents/skills/verify-storyboard/references/features/workspace-topbar.md
++++ b/.agents/skills/verify-storyboard/references/features/workspace-topbar.md
+@@ -31,5 +31,6 @@
+ 
+ - IME composition guards `Enter`/`Esc`/blur on the title input; do not assert commit while `isComposing` is true.
+ - Tab drag suppresses the trailing `click` via `suppressedTabClickSlugRef`; drags shorter than 6px count as normal clicks.
++- Obsidian centers the workspace bar between the native controls. Check that `.sb-newboard-popover` stays inside a narrow split leaf and the mobile stream starts below the 44px header.
+ - In Obsidian (`embedded`), `<nav class="sb-board-tabs">` uses `aria-labelledby` instead of `aria-label` to suppress Obsidian's native hover tooltip.
+ - Board delete button is disabled (`Keep at least one board`) when only one board exists; confirm popover auto-clears on `Esc` or board switch.

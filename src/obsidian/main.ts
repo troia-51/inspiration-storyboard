@@ -1,4 +1,5 @@
 import {
+  FuzzySuggestModal,
   MarkdownView,
   Notice,
   Plugin,
@@ -25,6 +26,55 @@ import {
   type ObsidianVaultHost,
   type VaultFileLike,
 } from './vaultAdapter';
+import { resolveDroppedVaultFilesFromObsidian } from './vaultDrop';
+
+function openVaultFilePicker(app: Plugin['app']): Promise<string | null> {
+  if (typeof FuzzySuggestModal !== 'function') return Promise.resolve(null);
+  return new Promise(resolve => {
+    class VaultFilePickerModal extends FuzzySuggestModal<TFile> {
+      private readonly files: TFile[];
+      private resolved = false;
+
+      constructor() {
+        super(app);
+        const configPrefix = normalizePath(app.vault.configDir || '.obsidian') + '/';
+        this.files = app.vault
+          .getFiles()
+          .filter(file => !file.path.startsWith(configPrefix) && !isStoryboardMarkdownPath(file.path))
+          .sort((a, b) => (b.stat?.mtime ?? 0) - (a.stat?.mtime ?? 0));
+        this.setPlaceholder('Link a local Vault note or file (.md, .pdf, image)…');
+      }
+
+      getItems(): TFile[] {
+        return this.files;
+      }
+
+      getItemText(file: TFile): string {
+        return file.path;
+      }
+
+      renderSuggestion(match: { item: TFile }, el: HTMLElement): void {
+        const file = match.item;
+        el.createDiv({ text: file.basename + (file.extension === 'md' ? '' : `.${file.extension}`) });
+        el.createEl('small', { text: file.path, cls: 'sb-picker-subpath' });
+      }
+
+      onChooseItem(file: TFile): void {
+        this.resolved = true;
+        resolve(normalizePath(file.path));
+      }
+
+      onClose(): void {
+        super.onClose();
+        window.setTimeout(() => {
+          if (!this.resolved) resolve(null);
+        }, 0);
+      }
+    }
+
+    new VaultFilePickerModal().open();
+  });
+}
 
 function mergeSettings(raw: unknown): ObsidianStoryboardSettings {
   if (!raw || typeof raw !== 'object') {
@@ -57,6 +107,7 @@ export default class InspirationStoryboardPlugin extends Plugin {
   private readonly markdownOverrideByLeaf = new WeakMap<WorkspaceLeaf, string>();
   private readonly leafInterceptGen = new WeakMap<WorkspaceLeaf, number>();
   private readonly leafInFlightFile = new WeakMap<WorkspaceLeaf, string>();
+  private readonly vaultRenameListeners = new Set<(oldPath: string, newPath: string) => void>();
   private unloaded = false;
 
   async onload(): Promise<void> {
@@ -127,10 +178,27 @@ export default class InspirationStoryboardPlugin extends Plugin {
         this.attachMarkdownToggleAction(leaf);
       }),
     );
+
+    if (typeof this.app.vault.on === 'function') {
+      this.registerEvent(
+        this.app.vault.on('rename', (file, oldPath) => {
+          const nextPath = normalizePath(file.path);
+          const prevPath = normalizePath(oldPath);
+          for (const listener of this.vaultRenameListeners) {
+            try {
+              listener(prevPath, nextPath);
+            } catch {
+              // Isolate listener errors
+            }
+          }
+        }),
+      );
+    }
   }
 
   onunload(): void {
     this.unloaded = true;
+    this.vaultRenameListeners.clear();
   }
 
   public async persistSettings(next: ObsidianStoryboardSettings): Promise<void> {
@@ -166,7 +234,78 @@ export default class InspirationStoryboardPlugin extends Plugin {
       trashFile: async (file: VaultFileLike): Promise<void> => {
         const found = this.app.vault.getAbstractFileByPath(normalizePath(file.path));
         if (!(found instanceof TFile)) return;
-        await this.app.fileManager.trashFile(found);
+        const fm = this.app.fileManager as unknown as { trashFile?: (f: TFile) => Promise<void> };
+        if (typeof fm.trashFile === 'function') {
+          await fm.trashFile(found);
+        } else {
+          await this.app.vault.trash(found, false);
+        }
+      },
+      renameFile: async (file: VaultFileLike, newPath: string): Promise<VaultFileLike> => {
+        const found = this.app.vault.getAbstractFileByPath(normalizePath(file.path));
+        if (!(found instanceof TFile)) throw new Error(`File not found: ${file.path}`);
+        const cleanDest = normalizePath(newPath);
+        await this.app.fileManager.renameFile(found, cleanDest);
+        return found;
+      },
+      listProjectFolders: (boardsFolder: string): string[] => {
+        const clean = normalizePath(boardsFolder || 'Storyboard');
+        const root = clean === '/' || clean === '.'
+          ? this.app.vault.getRoot()
+          : this.app.vault.getAbstractFileByPath(clean);
+        if (!(root instanceof TFolder)) return [];
+        const configDir = normalizePath(this.app.vault.configDir || '.obsidian');
+        return root.children
+          .filter((child): child is TFolder => child instanceof TFolder && !child.name.startsWith('.') && child.path !== configDir)
+          .map(child => child.name);
+      },
+      revealFile: async (filePath: string): Promise<boolean> => {
+        const found = this.app.vault.getAbstractFileByPath(normalizePath(filePath));
+        if (!(found instanceof TFile)) return false;
+        const leaves = this.app.workspace.getLeavesOfType('file-explorer');
+        const explorer = leaves[0]?.view as unknown as { revealInFolder?: (f: TFile) => void } | undefined;
+        if (explorer && typeof explorer.revealInFolder === 'function') {
+          this.app.workspace.revealLeaf(leaves[0]);
+          explorer.revealInFolder(found);
+          return true;
+        }
+        try {
+          await navigator.clipboard?.writeText?.(found.path);
+          new Notice(`Copied path: ${found.path}`);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      pickVaultFile: (): Promise<string | null> => openVaultFilePicker(this.app),
+      resolveDroppedVaultFiles: (dataTransfer, currentBoardPath) =>
+        resolveDroppedVaultFilesFromObsidian(this.app, dataTransfer, currentBoardPath),
+      openVaultFile: async (vaultPath: string): Promise<void> => {
+        const clean = normalizePath(vaultPath);
+        const found = this.app.vault.getAbstractFileByPath(clean);
+        if (!(found instanceof TFile)) {
+          new Notice(`Linked Vault file not found: ${clean}`);
+          return;
+        }
+        // Reuse an already-open leaf showing this file if present
+        for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+          if (leaf.view instanceof MarkdownView && leaf.view.file?.path === found.path) {
+            this.app.workspace.revealLeaf(leaf);
+            this.app.workspace.setActiveLeaf(leaf, { focus: true });
+            return;
+          }
+        }
+        const activeLeaf = this.app.workspace.getMostRecentLeaf();
+        const splitLeaf = activeLeaf
+          ? this.app.workspace.createLeafBySplit(activeLeaf, 'vertical')
+          : this.app.workspace.getLeaf('split');
+        await splitLeaf.openFile(found, { active: true });
+      },
+      subscribeVaultRename: listener => {
+        this.vaultRenameListeners.add(listener);
+        return () => {
+          this.vaultRenameListeners.delete(listener);
+        };
       },
       ensureFolder: async (folderPath: string): Promise<void> => {
         const clean = normalizePath(folderPath);
@@ -241,7 +380,7 @@ export default class InspirationStoryboardPlugin extends Plugin {
     const cache = this.app.metadataCache.getFileCache(file);
     if (cache?.frontmatter?.['storyboard-plugin'] === 'parsed') return true;
     if (file.extension !== 'md') return false;
-    const head = (await this.app.vault.cachedRead(file)).slice(0, 600);
+    const head = (await this.app.vault.cachedRead(file)).slice(0, 8192);
     return hasStoryboardFrontmatter(head);
   }
 

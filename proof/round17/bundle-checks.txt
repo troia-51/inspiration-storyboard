@@ -1,0 +1,9 @@
+dist-obsidian/styles.css {
+  app: 719,
+  leaf: 28,
+  positionFixed: 0,
+  invalid: [],
+  keyframeSteps: 22
+}
+Total scoped selectors 747
+dist/public-data.json { mode: 'public', publishedBoards: 2, assets: 39, inbox: 0 }

@@ -1,0 +1,171 @@
+import type { BoardDocument } from './types.ts';
+
+/**
+ * Project folder identity relative to the configured boardsFolder.
+ * '.' = boards sitting directly inside boardsFolder (the Default Project).
+ * './<Name>' = boards inside a first-level project subfolder.
+ */
+export type ProjectKey = '.' | `./${string}`;
+
+export interface ProjectGroup {
+  key: ProjectKey;
+  name: string;
+  folderPath: string;
+  boards: BoardDocument[];
+}
+
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+/**
+ * Normalize a vault-relative POSIX folder path (e.g. 'Storyboard', '' for root '/').
+ * Returns null if the path attempts traversal or contains control characters.
+ */
+export function normalizeVaultFolder(raw: string): string | null {
+  if (typeof raw !== 'string' || /[\x00-\x1f\x7f-\x9f]/.test(raw)) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '/' || trimmed === '.') return '';
+  const parts = trimmed.split(/[/\\]+/).filter(part => part && part !== '.');
+  if (parts.includes('..')) return null;
+  return parts.join('/');
+}
+
+/**
+ * Validate a single Vault-relative file path for local Markdown / file linking.
+ * Rejects traversal, absolute root, Windows drive letters, backslashes, control chars,
+ * and Obsidian wikilink/URI delimiters.
+ */
+export function normalizeVaultLinkPath(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  if (trimmed.startsWith('/') || /^[a-zA-Z]:/.test(trimmed)) return null;
+  if (/[\\\x00-\x1f\x7f-\x9f|?#\[\]]|%(?:25|2e|2f|3a|5c)/i.test(trimmed)) return null;
+  const parts = trimmed.split('/');
+  if (parts.some(part => !part || part === '.' || part === '..')) return null;
+  return parts.join('/');
+}
+
+/**
+ * Validate a user-supplied single-segment Project folder name.
+ */
+export function normalizeProjectName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.replace(/\s+/g, ' ').trim();
+  if (!clean || clean.length > 80) return null;
+  if (clean.startsWith('.') || clean.endsWith('.')) return null;
+  if (/[\x00-\x1f\x7f-\x9f<>:"/\\|?*#^[\]]/.test(clean)) return null;
+  if (WINDOWS_RESERVED.test(clean)) return null;
+  return clean;
+}
+
+export function projectKeyFromName(name: string): ProjectKey | null {
+  const clean = normalizeProjectName(name);
+  return clean ? (`./${clean}` as ProjectKey) : null;
+}
+
+export function isValidProjectKey(value: unknown): value is ProjectKey {
+  if (value === '.') return true;
+  if (typeof value !== 'string' || !value.startsWith('./')) return false;
+  return normalizeProjectName(value.slice(2)) === value.slice(2);
+}
+
+/**
+ * Derive which Project a `.storyboard.md` file belongs to, using strict path-segment matching.
+ * Returns null if the file lives outside `boardsFolder` (e.g. opened via `extraFilePath`).
+ */
+export function projectKeyFromBoardPath(filePath: string, boardsFolder: string): ProjectKey | null {
+  const normalizedBase = normalizeVaultFolder(boardsFolder);
+  const normalizedFile = normalizeVaultLinkPath(filePath);
+  if (normalizedBase === null || !normalizedFile) return null;
+
+  const baseSegments = normalizedBase ? normalizedBase.split('/') : [];
+  const fileSegments = normalizedFile.split('/');
+  if (fileSegments.length <= baseSegments.length) return null;
+  for (let i = 0; i < baseSegments.length; i++) {
+    if (fileSegments[i] !== baseSegments[i]) return null;
+  }
+
+  const relativeSegments = fileSegments.slice(baseSegments.length);
+  // File sits directly inside boardsFolder -> Default Project '.'
+  if (relativeSegments.length === 1) return '.';
+  // First subfolder inside boardsFolder determines the Project (deep nesting stays grouped under it)
+  const firstSegment = relativeSegments[0];
+  const validName = normalizeProjectName(firstSegment);
+  return validName ? (`./${validName}` as ProjectKey) : '.';
+}
+
+export function projectFolderPath(projectKey: ProjectKey, boardsFolder: string): string {
+  const base = normalizeVaultFolder(boardsFolder) ?? '';
+  if (projectKey === '.') return base;
+  const sub = projectKey.slice(2);
+  return base ? `${base}/${sub}` : sub;
+}
+
+export function projectDisplayName(projectKey: ProjectKey, defaultWorkspaceTitle: string): string {
+  if (projectKey === '.') {
+    return defaultWorkspaceTitle.trim() || 'Workspace';
+  }
+  return projectKey.slice(2);
+}
+
+export function fileBasename(vaultPath: string): string {
+  const parts = vaultPath.split('/');
+  return parts[parts.length - 1] || vaultPath;
+}
+
+export function fileTitleFromVaultPath(vaultPath: string): string {
+  return fileBasename(vaultPath).replace(/\.md$/i, '') || vaultPath;
+}
+
+/**
+ * Group ordered boards into Projects while keeping Default Project ('.') first
+ * and sorting named subfolder Projects stably (preserving first-seen order, then alpha for empty ones).
+ */
+export function groupBoardsByProject(
+  boards: readonly BoardDocument[],
+  resolveProjectKey: (board: BoardDocument) => ProjectKey | null,
+  defaultWorkspaceTitle: string,
+  boardsFolder = 'Storyboard',
+  extraProjects: readonly ProjectKey[] = [],
+): ProjectGroup[] {
+  const map = new Map<ProjectKey, BoardDocument[]>();
+  map.set('.', []);
+
+  for (const key of extraProjects) {
+    if (isValidProjectKey(key) && !map.has(key)) {
+      map.set(key, []);
+    }
+  }
+
+  for (const board of boards) {
+    const rawKey = resolveProjectKey(board);
+    const key: ProjectKey = rawKey && isValidProjectKey(rawKey) ? rawKey : '.';
+    const list = map.get(key);
+    if (list) list.push(board);
+    else map.set(key, [board]);
+  }
+
+  const groups: ProjectGroup[] = [];
+  const defaultBoards = map.get('.') ?? [];
+  const hasNamedWithBoards = [...map.entries()].some(([k, list]) => k !== '.' && list.length > 0);
+  if (defaultBoards.length > 0 || !hasNamedWithBoards || extraProjects.includes('.')) {
+    groups.push({
+      key: '.',
+      name: projectDisplayName('.', defaultWorkspaceTitle),
+      folderPath: projectFolderPath('.', boardsFolder),
+      boards: defaultBoards,
+    });
+  }
+
+  const namedKeys = [...map.keys()].filter(k => k !== '.').sort((a, b) => a.localeCompare(b));
+  for (const key of namedKeys) {
+    groups.push({
+      key,
+      name: projectDisplayName(key, defaultWorkspaceTitle),
+      folderPath: projectFolderPath(key, boardsFolder),
+      boards: map.get(key) ?? [],
+    });
+  }
+
+  return groups;
+}

@@ -4,6 +4,7 @@ import type {
 } from './types.ts';
 import { isCanvasItem, isRedlineStroke, isStarRating, isValidBoardSlug, isValidId } from './types.ts';
 import { INBOX_CARD_WIDTH } from './inboxDrag.ts';
+import { fileTitleFromVaultPath, normalizeVaultLinkPath } from './projects.ts';
 
 type Position = Pick<CanvasNode, 'x' | 'y'>;
 type NoteInput<T extends CanvasNode> = Omit<T, 'id' | 'width'> & Partial<Pick<T, 'id' | 'width'>>;
@@ -306,9 +307,62 @@ export function canvasItemToInboxItem(item: CanvasItem): InboxItem {
   };
 }
 
+export function addVaultLinkItem(
+  board: BoardDocument,
+  rawVaultPath: string,
+  pos: Position,
+  createdAt = new Date().toISOString(),
+): { board: BoardDocument; item: CanvasItem | null } {
+  const cleanPath = normalizeVaultLinkPath(rawVaultPath);
+  if (!cleanPath || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+    return { board, item: null };
+  }
+  const id = nextId('file-', drawableIds(board));
+  const item: CanvasItem = {
+    id,
+    sourceKind: 'other',
+    title: fileTitleFromVaultPath(cleanPath),
+    vaultLink: { path: cleanPath },
+    tags: [],
+    createdAt,
+    verdict: 'none',
+    x: pos.x,
+    y: pos.y,
+    width: 310,
+  };
+  return {
+    board: { ...board, items: [...board.items, item] },
+    item,
+  };
+}
+
+export function rewriteVaultLinkPath(board: BoardDocument, oldPath: string, newPath: string): BoardDocument {
+  const cleanOld = normalizeVaultLinkPath(oldPath);
+  const cleanNew = normalizeVaultLinkPath(newPath);
+  if (!cleanOld || !cleanNew || cleanOld === cleanNew) return board;
+  let changed = false;
+  const prefix = cleanOld + '/';
+  const items = board.items.map(item => {
+    if (!item.vaultLink) return item;
+    const current = item.vaultLink.path;
+    let nextPath: string | null = null;
+    if (current === cleanOld) {
+      nextPath = cleanNew;
+    } else if (current.startsWith(prefix)) {
+      nextPath = cleanNew + current.slice(cleanOld.length);
+    }
+    if (!nextPath) return item;
+    changed = true;
+    const oldAutoTitle = fileTitleFromVaultPath(current);
+    const nextTitle = item.title === oldAutoTitle ? fileTitleFromVaultPath(nextPath) : item.title;
+    return { ...item, title: nextTitle, vaultLink: { path: nextPath } };
+  });
+  return changed ? { ...board, items } : board;
+}
+
 export function demoteBoardItemToInbox(inbox: InboxItem[], board: BoardDocument, itemId: string) {
   const source = board.items.find(entry => entry.id === itemId);
-  if (!source) return { inbox, board, returnedItem: null as InboxItem | null };
+  if (!source || source.vaultLink) return { inbox, board, returnedItem: null as InboxItem | null };
   const returnedItem = canvasItemToInboxItem(source);
   const nextBoard = deleteNode(board, itemId);
   const nextInbox = [returnedItem, ...inbox.filter(entry => entry.id !== returnedItem.id)];

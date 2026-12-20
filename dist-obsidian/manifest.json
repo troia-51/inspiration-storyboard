@@ -1,0 +1,9 @@
+{
+  "id": "inspiration-storyboard",
+  "name": "Inspiration Storyboard",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "Local-first Excalidraw-style visual inspiration & engineering storyboard inside your Obsidian Vault (.storyboard.md) with native X/GitHub/Pinterest cards, hand-drawn curves, and offline media caching.",
+  "author": "Troia",
+  "isDesktopOnly": false
+}

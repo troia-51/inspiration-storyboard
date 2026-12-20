@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import * as client from '../src/api/client';
 import { StoryboardCanvas } from '../src/components/StoryboardCanvas';
+import { WavyHoseNav } from '../src/components/WavyHoseNav';
 import { EvidenceDrawer } from '../src/components/EvidenceDrawer';
 import { VerdictPlunger } from '../src/components/VerdictPlunger';
 import { InboxPanel } from '../src/components/InboxPanel';
@@ -64,18 +65,34 @@ async function mount<P extends object>(
   const root = createRoot(fragment as unknown as DocumentFragment);
   roots.push(root);
   let elements: ReactElement[] = [];
-  function collect(node: ReactNode) {
+  let navElements: ReactElement[] = [];
+  function collectInto(target: ReactElement[], node: ReactNode) {
     Children.forEach(node, child => {
       if (!isValidElement<{ children?: ReactNode }>(child)) return;
-      elements.push(child);
-      collect(child.props.children);
+      target.push(child);
+      collectInto(target, child.props.children);
     });
+  }
+  function SubProbe({ el }: { el: ReactElement }) {
+    const fn = el.type as FC<Record<string, unknown>>;
+    navElements = [];
+    collectInto(navElements, fn(el.props as Record<string, unknown>) as ReactNode);
+    useLayoutEffect(() => {
+      if (!hosts) return;
+      for (const element of navElements) {
+        const { className, ref } = element.props as ComponentProps<'div'>;
+        if (!ref || typeof ref !== 'object' || !className) continue;
+        const host = hosts[className.split(' ')[0]];
+        if (host) Object.assign(ref, { current: host });
+      }
+    });
+    return null;
   }
   function Probe() {
     // Bind opt-in host refs before the component's effects subscribe to the DOM.
     useLayoutEffect(() => {
       if (!hosts) return;
-      for (const element of elements) {
+      for (const element of [...elements, ...navElements]) {
         const { className, ref } = element.props as ComponentProps<'div'>;
         if (!ref || typeof ref !== 'object' || !className) continue;
         const host = hosts[className.split(' ')[0]];
@@ -83,8 +100,10 @@ async function mount<P extends object>(
       }
     });
     elements = [];
-    collect(Component(props()) as ReactNode);
-    return null;
+    collectInto(elements, Component(props()) as ReactNode);
+    const navEl = elements.find(el => el.type === WavyHoseNav);
+    if (!navEl) navElements = [];
+    return navEl ? createElement(SubProbe, { el: navEl }) : null;
   }
   const refresh = () => act(async () => {
     const child = createElement(Probe);
@@ -92,7 +111,7 @@ async function mount<P extends object>(
   });
   await refresh();
   function all<T extends ElementType>(type: T) {
-    return elements.filter(el => el.type === type).map(el => el.props as ComponentProps<T>);
+    return [...elements, ...navElements].filter(el => el.type === type).map(el => el.props as ComponentProps<T>);
   }
   function one<T extends ElementType>(type: T, match?: (props: ComponentProps<T>) => boolean) {
     const found = all(type).filter(props => !match || match(props));
@@ -100,7 +119,7 @@ async function mount<P extends object>(
     return found[0];
   }
   const detach = () => act(async () => { root.render(null); });
-  return { all, one, refresh, detach, elements: () => elements };
+  return { all, one, refresh, detach, elements: () => [...elements, ...navElements] };
 }
 
 async function editor(
@@ -368,7 +387,7 @@ function attachToast(app: Editor) {
 describe('workspace top bar', () => {
   it.each(['local', 'public'] as const)('renders no corner orb or StudioDrawer in %s mode', async mode => {
     const app = await editor([{ ...board('alpha'), published: true }], false, mode);
-    expect(app.one('header').className).toBe('sb-topbar');
+    expect(app.one('aside').className).toBe('sb-hose-nav-overlay');
     for (const { type, props } of app.elements()) {
       if (typeof type === 'function') expect(type.name).not.toBe('StudioDrawer');
       const { className } = props as { className?: string };
@@ -377,25 +396,24 @@ describe('workspace top bar', () => {
     expect(app.canvas().overlayOpen).toBe(false);
   });
 
-  it('publishes and unpublishes only the selected board from the top bar', async () => {
+  it('publishes and unpublishes only the selected board from the board options menu', async () => {
     const app = await editor([board('alpha'), { ...board('beta'), published: true }]);
-    const toggle = () => app.one('button', b => !!b.className?.split(' ').includes('sb-pub-toggle'));
+    async function togglePublishFromMenu() {
+      await click(app.one('button', b => (b as Record<string, unknown>)['data-active-board-more'] === 'true'));
+      await click(app.one('button', b => b['aria-label'] === 'Mark Public' || b['aria-label'] === 'Move to Draft'));
+    }
     function expectPublished(id: string, published: boolean) {
-      const state = published ? 'public' : 'draft';
       expect(app.canvas().board).toMatchObject({ id, published });
-      expect(toggle()).toMatchObject({ 'aria-pressed': published, children: state });
-      expect(toggle().className?.split(' ')).toContain('is-' + state);
-      expect(renderToStaticMarkup(createElement('header', app.one('header')))).toContain('sb-pub-toggle');
       expect(app.canvas().overlayOpen).toBe(false);
     }
     expectPublished('alpha', false);
     await selectBoard(app, 1);
     expectPublished('beta', true);
-    await click(toggle());
+    await togglePublishFromMenu();
     expectPublished('beta', false);
     await selectBoard(app, 0);
     expectPublished('alpha', false);
-    await click(toggle());
+    await togglePublishFromMenu();
     expectPublished('alpha', true);
     await selectBoard(app, 1);
     expectPublished('beta', false);
@@ -405,7 +423,8 @@ describe('workspace top bar', () => {
 
   it('hides publication controls and leaves note shortcuts native in public mode', async () => {
     const app = await editor([{ ...board('alpha'), published: true }], false, 'public');
-    expect(app.one('span', s => s.className?.includes('sb-mode-pill') === true).children).toBe('PUBLIC');
+    expect(app.all('button').some(b => b['aria-label'] === 'Mark Public' || b['aria-label'] === 'Move to Draft')).toBe(false);
+    expect(app.all('button').some(b => b['aria-label'] === 'New board')).toBe(false);
     expect(app.all('button').some(b => b.className?.includes('sb-pub-toggle'))).toBe(false);
     expect(app.all(InboxPanel)).toHaveLength(0);
     for (const init of [{ metaKey: true }, { ctrlKey: true }]) {
@@ -1192,7 +1211,8 @@ describe('Rubber Hose margin reactions', () => {
     expect(pops()).toHaveLength(0);
     await add();
     expect(await read()).not.toBe('toast');
-    await click(app.one('button', b => !!b.className?.includes('sb-pub-toggle')));
+    await click(app.one('button', b => (b as Record<string, unknown>)['data-active-board-more'] === 'true'));
+    await click(app.one('button', b => b['aria-label'] === 'Mark Public'));
     await stage.refresh();
     expect(pops()).toHaveLength(0);
     expect(toast.message()).toBe('Published to Public!');
@@ -1957,12 +1977,13 @@ function isMarked(button: ComponentProps<'button'>) {
 }
 
 describe('Workspace file bar', () => {
-  it('renders the brand and divider classes styled by the file bar stylesheet', async () => {
+  it('renders the left-center wavy hose nav classes styled by the stylesheet', async () => {
     const app = await editor();
     const css = await readFile(new URL('../src/styles/app.css', import.meta.url), 'utf8');
-    const slots = [...css.matchAll(/^\.(sb-ws-[\w-]+)\s*\{/gm)].map(match => match[1]);
-    const rendered = new Set(app.all('span').flatMap(s => s.className?.split(/\s+/) ?? []));
-    expect(slots.filter(name => !rendered.has(name))).toEqual([]);
+    expect(app.one('aside').className).toBe('sb-hose-nav-overlay');
+    expect(css).toContain('.sb-hose-nav-overlay');
+    expect(css).toContain('scroll-snap-type: x mandatory');
+    expect(css).toContain('scroll-snap-stop: always');
   });
 
   it('identifies the current board to assistive technology after switching', async () => {
@@ -2310,7 +2331,7 @@ describe('Sprint 3 workspace title', () => {
     const t = await titleEditor('Published', 'public');
     for (const index of [0, 1]) {
       await selectBoard(t.app, index);
-      const title = t.app.one('span', s => s.className === 'sb-ws-title');
+      const title = t.app.one('span', s => s.className === 'sb-title-text');
       expect(renderToStaticMarkup(createElement('span', title))).toContain('Published');
       expect(t.doc.title).toBe('Published');
       expect(t.app.all('button').some(b => b['aria-label'] === 'Rename workspace')).toBe(false);
@@ -2923,13 +2944,10 @@ describe('Sprint 3 stylesheet and rendered controls', () => {
   it('contains an 80-character unbroken public title before the board tabs', async () => {
     const title = 'W'.repeat(80);
     const t = await titleEditor(title, 'public');
-    const slot = t.app.one('span', s => s.className === 'sb-ws-title');
+    const slot = t.app.one('span', s => s.className === 'sb-title-text');
     expect(renderToStaticMarkup(createElement('span', slot))).toContain(title);
-    // The public branch renders an anonymous flex item. Inspect only the
-    // classes actually enclosing the text, not the unused local button CSS.
     const css = await appDeclarations();
-    const classes = t.app.all('span').filter(s => s === slot || s.children === title).map(s => s.className);
-    const rules = classes.map(name => css('.' + name)).join('\n');
+    const rules = css('.sb-hose-proj-head .sb-title-text') + '\n' + css('.sb-title-text');
     expect(rules).toMatch(/overflow(?:-x)?:\s*(?:hidden|clip|auto|scroll)|overflow-wrap:\s*anywhere/);
   });
 });

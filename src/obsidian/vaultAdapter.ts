@@ -1,6 +1,13 @@
 import type { WorkspaceAdapter } from '../api/storageAdapter';
 import { orderBoards } from '../core/boardOrder';
-import { createBoard, demoteBoardItemToInbox, detachNotesFromSources, nodeIds, promoteInboxItemToBoard } from '../core/store';
+import {
+  isValidProjectKey,
+  projectFolderPath,
+  projectKeyFromBoardPath,
+  projectKeyFromName,
+  type ProjectKey,
+} from '../core/projects';
+import { createBoard, demoteBoardItemToInbox, detachNotesFromSources, nodeIds, promoteInboxItemToBoard, renameBoard } from '../core/store';
 import {
   isStoryboardMarkdownPath, parseBoardFromMarkdown, serializeAndValidateBoardToMarkdown, STORYBOARD_MD_SUFFIX,
 } from '../core/storyboardMarkdown';
@@ -44,6 +51,13 @@ export interface ObsidianVaultHost {
   getSettings(): ObsidianStoryboardSettings;
   saveSettings(next: ObsidianStoryboardSettings): Promise<void>;
   onOpenAsMarkdown?(filePath: string): void;
+  renameFile?(file: VaultFileLike, newPath: string): Promise<VaultFileLike>;
+  listProjectFolders?(boardsFolder: string): string[];
+  revealFile?(filePath: string): Promise<boolean>;
+  pickVaultFile?(): Promise<string | null>;
+  resolveDroppedVaultFiles?(dataTransfer: DataTransfer | null, currentBoardPath?: string | null): string[];
+  openVaultFile?(vaultPath: string): Promise<void>;
+  subscribeVaultRename?(listener: (oldPath: string, newPath: string) => void): () => void;
 }
 
 export interface CorruptBoardNotice {
@@ -185,14 +199,32 @@ function mergeBoard(base: BoardDocument, local: BoardDocument, disk: BoardDocume
 export function createObsidianVaultAdapter(
   host: ObsidianVaultHost,
   options: { extraFilePath?: string; onCorruptBoards?: (notices: CorruptBoardNotice[]) => void } = {},
-): Required<WorkspaceAdapter> & {
-  getBoardFilePath(boardId: string): string | null;
-  getBoardIdForFilePath(filePath: string): string | null;
-  getLastDeletedBoard(boardId: string): BoardDocument | null;
-  getCorruptBoards(): CorruptBoardNotice[];
-} {
+): WorkspaceAdapter &
+  Required<
+    Pick<
+      WorkspaceAdapter,
+      | 'onSaveSuperseded'
+      | 'demoteToInbox'
+      | 'resolveAssetUrl'
+      | 'openAsMarkdown'
+      | 'supportsPublishToggle'
+      | 'getBoardProjectKey'
+      | 'getBoardFilePath'
+      | 'listProjects'
+      | 'createProject'
+      | 'renameBoardFile'
+      | 'moveBoardToProject'
+      | 'revealBoardInVault'
+      | 'vaultFileExists'
+    >
+  > & {
+    getBoardIdForFilePath(filePath: string): string | null;
+    getLastDeletedBoard(boardId: string): BoardDocument | null;
+    getCorruptBoards(): CorruptBoardNotice[];
+  } {
   let entries = new Map<string, BoardEntry>();
   let protectedPaths = new Map<string, CorruptBoardNotice>();
+  const extraProjects = new Set<ProjectKey>();
   const deletedEntries = new Map<string, DeletedEntry>();
   const pending = hostQueues.get(host) ?? new Map<string, Promise<unknown>>();
   hostQueues.set(host, pending);
@@ -214,9 +246,8 @@ export function createObsidianVaultAdapter(
 
   async function scanWorkspace() {
     const { boardsFolder, site, inbox } = structuredClone(host.getSettings());
-    const prefix = inFolder(folderPath(boardsFolder), '');
     const files = host.getMarkdownFiles().filter(({ path }) =>
-      path.startsWith(prefix) && isStoryboardMarkdownPath(path));
+      isStoryboardMarkdownPath(path) && projectKeyFromBoardPath(path, boardsFolder) !== null);
     const extra = options.extraFilePath && host.getFileByPath(folderPath(options.extraFilePath));
     if (extra && !files.some(file => file.path === extra.path)) files.push(extra);
 
@@ -291,7 +322,12 @@ export function createObsidianVaultAdapter(
     }
   }
 
-  function createFile(board: BoardDocument, deleted?: DeletedEntry, originalPath?: string) {
+  function createFile(
+    board: BoardDocument,
+    deleted?: DeletedEntry,
+    originalPath?: string,
+    projectKey: ProjectKey = '.',
+  ) {
     // Check and allocate together so different board IDs can safely share a title.
     return enqueue('index', async () => {
       await checkBoardIdentity(board);
@@ -300,7 +336,8 @@ export function createObsidianVaultAdapter(
       const lastKnownBoard = structuredClone(board);
       let path = originalPath;
       if (!path || protectedPaths.has(path) || await host.exists(path)) {
-        const base = inFolder(folderPath(host.getSettings().boardsFolder), filenameStem(board));
+        const targetDir = projectFolderPath(projectKey, host.getSettings().boardsFolder);
+        const base = inFolder(targetDir, filenameStem(board));
         path = base + STORYBOARD_MD_SUFFIX;
         for (let i = 2; protectedPaths.has(path) || await host.exists(path); i++) {
           path = base + ' ' + i + STORYBOARD_MD_SUFFIX;
@@ -438,8 +475,10 @@ export function createObsidianVaultAdapter(
     },
     async createBoard(input) {
       if (!isValidBoardSlug(input.slug)) throw new Error('Invalid board slug');
+      const targetProject: ProjectKey =
+        input.projectKey && isValidProjectKey(input.projectKey) ? input.projectKey : '.';
       const board = createBoard({ ...input, updatedAt: new Date().toISOString() });
-      return withBoard(board.id, () => createFile(board));
+      return withBoard(board.id, () => createFile(board, undefined, undefined, targetProject));
     },
     deleteBoard(id) {
       return withBoard(id, async entry => {
@@ -535,5 +574,101 @@ export function createObsidianVaultAdapter(
       if (entry) host.onOpenAsMarkdown?.(entry.filePath);
     },
     supportsPublishToggle: false,
+    getBoardProjectKey(boardId) {
+      const entry = entries.get(boardId);
+      if (!entry) return null;
+      return projectKeyFromBoardPath(entry.filePath, host.getSettings().boardsFolder);
+    },
+    listProjects() {
+      const boardsFolder = host.getSettings().boardsFolder;
+      const keys = new Set<ProjectKey>(['.']);
+      for (const k of extraProjects) keys.add(k);
+      for (const entry of entries.values()) {
+        const key = projectKeyFromBoardPath(entry.filePath, boardsFolder);
+        if (key) keys.add(key);
+      }
+      for (const name of host.listProjectFolders?.(boardsFolder) ?? []) {
+        const key = projectKeyFromName(name);
+        if (key) keys.add(key);
+      }
+      return [...keys];
+    },
+    async createProject(name) {
+      const key = projectKeyFromName(name);
+      if (!key) throw new Error('Invalid project folder name');
+      const targetDir = projectFolderPath(key, host.getSettings().boardsFolder);
+      await host.ensureFolder(targetDir);
+      extraProjects.add(key);
+      return key;
+    },
+    renameBoardFile(boardId, nextTitle) {
+      const trimmed = nextTitle.trim();
+      if (!trimmed) return Promise.reject(new Error('Invalid board title'));
+      return withBoard(boardId, async entry => {
+        if (!entry) throw new Error('Board not found');
+        const updated = await saveBoard(boardId, entry, current => renameBoard(current, trimmed));
+        const latest = entries.get(boardId);
+        if (!latest || !host.renameFile) return updated;
+        return enqueue('index', async () => {
+          const file = lookup(latest);
+          const dir = latest.filePath.includes('/')
+            ? latest.filePath.slice(0, latest.filePath.lastIndexOf('/'))
+            : '';
+          const base = inFolder(dir, filenameStem(updated));
+          let destPath = base + STORYBOARD_MD_SUFFIX;
+          if (destPath.toLowerCase() !== latest.filePath.toLowerCase()) {
+            for (let i = 2; protectedPaths.has(destPath) || await host.exists(destPath); i++) {
+              destPath = base + ' ' + i + STORYBOARD_MD_SUFFIX;
+            }
+            const renamed = await host.renameFile!(file, destPath);
+            latest.filePath = renamed.path;
+            entries.set(boardId, latest);
+          }
+          return updated;
+        });
+      });
+    },
+    moveBoardToProject(boardId, targetProject) {
+      if (!isValidProjectKey(targetProject)) return Promise.reject(new Error('Invalid target project'));
+      return withBoard(boardId, async entry => {
+        if (!entry) throw new Error('Board not found');
+        if (!host.renameFile) throw new Error('Moving boards is not supported by this host');
+        return enqueue('index', async () => {
+          const latest = entries.get(boardId) ?? entry;
+          const file = lookup(latest);
+          const targetDir = projectFolderPath(targetProject, host.getSettings().boardsFolder);
+          if (targetDir) await host.ensureFolder(targetDir);
+          const currentName = latest.filePath.split('/').pop() || (filenameStem(latest.lastKnownBoard) + STORYBOARD_MD_SUFFIX);
+          const stem = currentName.endsWith(STORYBOARD_MD_SUFFIX)
+            ? currentName.slice(0, -STORYBOARD_MD_SUFFIX.length)
+            : filenameStem(latest.lastKnownBoard);
+          const base = inFolder(targetDir, stem);
+          let destPath = base + STORYBOARD_MD_SUFFIX;
+          if (destPath.toLowerCase() !== latest.filePath.toLowerCase()) {
+            for (let i = 2; protectedPaths.has(destPath) || await host.exists(destPath); i++) {
+              destPath = base + ' ' + i + STORYBOARD_MD_SUFFIX;
+            }
+            const moved = await host.renameFile!(file, destPath);
+            latest.filePath = moved.path;
+            entries.set(boardId, latest);
+          }
+          if (targetProject !== '.') extraProjects.add(targetProject);
+          return latest.filePath;
+        });
+      });
+    },
+    async revealBoardInVault(boardId) {
+      const entry = entries.get(boardId);
+      if (!entry) return false;
+      if (host.revealFile) return host.revealFile(entry.filePath);
+      return false;
+    },
+    pickVaultFile: host.pickVaultFile ? () => host.pickVaultFile!() : undefined,
+    resolveDroppedVaultFiles: host.resolveDroppedVaultFiles
+      ? (dt, activeBoardId) => host.resolveDroppedVaultFiles!(dt, activeBoardId ? entries.get(activeBoardId)?.filePath ?? null : null)
+      : undefined,
+    openVaultFile: host.openVaultFile ? path => host.openVaultFile!(path) : undefined,
+    vaultFileExists: path => Boolean(host.getFileByPath(path)),
+    subscribeVaultRename: host.subscribeVaultRename ? listener => host.subscribeVaultRename!(listener) : undefined,
   };
 }

@@ -47,12 +47,15 @@ import {
   addConnection,
   addJudgmentNote,
   addStroke,
+  addVaultLinkItem,
   deleteConnection,
   deleteNode,
   deleteStrokes,
   demoteBoardItemToInbox,
   moveNode,
+  renameBoard,
   restoreStrokesAt,
+  rewriteVaultLinkPath,
   setBoardPublished,
   setItemRating,
   setItemVerdict,
@@ -65,7 +68,10 @@ import {
   updateJudgmentNote,
 } from './core/store';
 import {
-  MAX_SITE_TITLE_LENGTH,
+  groupBoardsByProject,
+  type ProjectKey,
+} from './core/projects';
+import {
   isBoardOrder,
   normalizeSiteTitle,
   type BoardDocument,
@@ -94,6 +100,7 @@ import { NoteInspector } from './components/NoteInspector';
 import { InboxDragGhost, InboxPanel } from './components/InboxPanel';
 import { MobileStream } from './components/MobileStream';
 import { RubberHoseStage, type ActiveMarginReaction } from './components/RubberHoseStage';
+import { WavyHoseNav } from './components/WavyHoseNav';
 
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -229,6 +236,9 @@ export const App: React.FC<AppProps> = ({
     seq: 0,
   });
   const [newBoardTitle, setNewBoardTitle] = useState('');
+  const [activeProjectKey, setActiveProjectKey] = useState<ProjectKey>('.');
+  const [newBoardTargetProject, setNewBoardTargetProject] = useState<ProjectKey>('.');
+  const [projectRevision, setProjectRevision] = useState(0);
   const [confirmDeleteBoardId, setConfirmDeleteBoardId] = useState<string | null>(null);
   const confirmDeleteBoardIdRef = useRef<string | null>(null);
   confirmDeleteBoardIdRef.current = confirmDeleteBoardId;
@@ -666,7 +676,7 @@ export const App: React.FC<AppProps> = ({
         // Ignore synthetic pointer events without an active browser pointer.
       }
 
-      const computeSlot = (clientX: number) => {
+      const computeSlot = (clientX: number, clientY: number) => {
         const nav = boardTabsRef.current;
         const liveBoards = workspaceRef.current?.boards ?? current.boards;
         if (!nav || liveBoards.length < 2) {
@@ -685,7 +695,7 @@ export const App: React.FC<AppProps> = ({
           };
         }
         const tabEls = Array.from(nav.querySelectorAll<HTMLElement>('[data-board-tab-slug]'));
-        if (tabEls.length !== liveBoards.length) {
+        if (tabEls.length < 2) {
           return {
             targetIndex: liveFromIndex,
             overSlug: null as string | null,
@@ -693,33 +703,57 @@ export const App: React.FC<AppProps> = ({
           };
         }
 
-        let rawSlot = tabEls.length;
+        const firstRect = tabEls[0].getBoundingClientRect();
+        const lastRect = tabEls[tabEls.length - 1].getBoundingClientRect();
+        const isVertical =
+          Math.abs(lastRect.top - firstRect.top) > Math.abs(lastRect.left - firstRect.left) &&
+          Math.abs(lastRect.top - firstRect.top) > 4;
+
+        let rawLocalSlot = tabEls.length;
         for (let i = 0; i < tabEls.length; i += 1) {
           const rect = tabEls[i].getBoundingClientRect();
-          if (clientX < rect.left + rect.width / 2) {
-            rawSlot = i;
+          const pastMid = isVertical
+            ? clientY < rect.top + rect.height / 2
+            : clientX < rect.left + rect.width / 2;
+          if (pastMid) {
+            rawLocalSlot = i;
             break;
           }
         }
-        const targetIndex = rawSlot > liveFromIndex ? rawSlot - 1 : rawSlot;
-        if (targetIndex === liveFromIndex) {
+        const localSlugs = tabEls.map(el => el.getAttribute('data-board-tab-slug') ?? el.dataset?.boardTabSlug ?? '');
+        const localFromIdx = localSlugs.indexOf(boardSlug);
+        if (localFromIdx < 0) {
           return {
             targetIndex: liveFromIndex,
             overSlug: null as string | null,
             side: null as 'before' | 'after' | null,
           };
         }
-        if (rawSlot < liveBoards.length) {
+        const targetLocalIndex = rawLocalSlot > localFromIdx ? rawLocalSlot - 1 : rawLocalSlot;
+        if (targetLocalIndex === localFromIdx) {
           return {
-            targetIndex,
-            overSlug: liveBoards[rawSlot].slug,
-            side: 'before' as const,
+            targetIndex: liveFromIndex,
+            overSlug: null as string | null,
+            side: null as 'before' | 'after' | null,
           };
         }
+        const anchorSlug = rawLocalSlot < localSlugs.length ? localSlugs[rawLocalSlot] : localSlugs[localSlugs.length - 1];
+        const anchorGlobalIdx = liveBoards.findIndex(b => b.slug === anchorSlug);
+        if (anchorGlobalIdx < 0) {
+          return {
+            targetIndex: liveFromIndex,
+            overSlug: null as string | null,
+            side: null as 'before' | 'after' | null,
+          };
+        }
+        const targetGlobalIndex =
+          rawLocalSlot < localSlugs.length
+            ? (anchorGlobalIdx > liveFromIndex ? anchorGlobalIdx - 1 : anchorGlobalIdx)
+            : (anchorGlobalIdx < liveFromIndex ? anchorGlobalIdx + 1 : anchorGlobalIdx);
         return {
-          targetIndex,
-          overSlug: liveBoards[liveBoards.length - 1].slug,
-          side: 'after' as const,
+          targetIndex: Math.max(0, Math.min(liveBoards.length - 1, targetGlobalIndex)),
+          overSlug: anchorSlug,
+          side: (rawLocalSlot < localSlugs.length ? 'before' : 'after') as 'before' | 'after',
         };
       };
 
@@ -764,7 +798,7 @@ export const App: React.FC<AppProps> = ({
           if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
           moved = true;
         }
-        const slot = computeSlot(ev.clientX);
+        const slot = computeSlot(ev.clientX, ev.clientY);
         setTabDrag({ slug: boardSlug, overSlug: slot.overSlug, side: slot.side });
       };
 
@@ -798,7 +832,7 @@ export const App: React.FC<AppProps> = ({
         if (!moved) return;
 
         suppressedTabClickSlugRef.current = boardSlug;
-        const slot = computeSlot(ev.clientX);
+        const slot = computeSlot(ev.clientX, ev.clientY);
         commitBoardOrder(boardSlug, slot.targetIndex);
       };
 
@@ -1359,6 +1393,7 @@ export const App: React.FC<AppProps> = ({
       if (e.isComposing || e.keyCode === 229) return;
       if (!isEventOwnedByShell(appShellRef.current, e)) return;
       if (e.key === 'Enter' || e.key === ' ') suppressedInboxPinRef.current = null;
+      if (e.key === 'Escape' && appShellRef.current?.querySelector?.('.sb-hose-ctx-menu')) return;
       const editing = isEditingTarget(e.target);
       if (interaction.overlay.kind === 'note') return;
       if (interaction.overlay.kind === 'evidence' && (
@@ -1727,6 +1762,7 @@ export const App: React.FC<AppProps> = ({
         slug: uniqueBoardSlug(title, existing),
         title,
         published: false,
+        ...(newBoardTargetProject !== '.' ? { projectKey: newBoardTargetProject } : {}),
       };
       const created = adapterRef.current
         ? await adapterRef.current.createBoard(createPayload)
@@ -1923,6 +1959,195 @@ export const App: React.FC<AppProps> = ({
     ],
   );
 
+  const projectGroups = useMemo(() => {
+    void projectRevision;
+    const boards = workspace?.boards ?? [];
+    const defaultTitle = workspace?.site.title || 'Workspace';
+    const extraProjects = adapter?.listProjects?.() ?? [];
+    return groupBoardsByProject(
+      boards,
+      board => adapter?.getBoardProjectKey?.(board.id) ?? '.',
+      defaultTitle,
+      'Storyboard',
+      extraProjects,
+    );
+  }, [workspace?.boards, workspace?.site.title, adapter, projectRevision]);
+
+  // Keep activeProjectKey aligned with activeBoard whenever the user opens a board in another Project
+  useEffect(() => {
+    if (!activeBoard) return;
+    const key = adapter?.getBoardProjectKey?.(activeBoard.id) ?? '.';
+    if (projectGroups.some(p => p.key === key)) {
+      setActiveProjectKey(prev => (prev === key ? prev : key));
+    }
+  }, [activeBoard?.id, adapter, projectGroups]);
+
+  // Live Obsidian Vault rename sync: keep linked local .md cards updated when renamed in Obsidian
+  useEffect(() => {
+    if (!adapter?.subscribeVaultRename) return;
+    return adapter.subscribeVaultRename((oldPath, newPath) => {
+      const current = workspaceRef.current;
+      if (!current) return;
+      for (const b of current.boards) {
+        const next = rewriteVaultLinkPath(b, oldPath, newPath);
+        if (next !== b) {
+          mutateBoardById(b.id, live => rewriteVaultLinkPath(live, oldPath, newPath), true);
+        }
+      }
+      setProjectRevision(v => v + 1);
+    });
+  }, [adapter, mutateBoardById]);
+
+  const handleSelectProject = useCallback(
+    (nextKey: ProjectKey) => {
+      setActiveProjectKey(nextKey);
+      const group = projectGroups.find(p => p.key === nextKey);
+      if (!group || group.boards.length === 0) return;
+      if (activeBoard && group.boards.some(b => b.id === activeBoard.id)) return;
+      const target = group.boards[0];
+      boardIntentSeqRef.current += 1;
+      if (!disableHashSync) {
+        syncBoardHashIfPresent(target.slug, confirmedBoardOrderRef.current[0] === target.slug);
+      }
+      activeBoardIdRef.current = target.id;
+      setDragPreview(null);
+      setActiveBoardId(target.id);
+      dispatchInteraction({ type: 'SWITCH_BOARD', boardId: target.id });
+    },
+    [projectGroups, activeBoard, disableHashSync],
+  );
+
+  const handleCreateProject = useCallback(
+    async (name: string) => {
+      if (!adapter?.createProject) return;
+      try {
+        const createdKey = await adapter.createProject(name);
+        setProjectRevision(v => v + 1);
+        setActiveProjectKey(createdKey);
+        setNewBoardTargetProject(createdKey);
+        popToast(`Created project folder ${name}`);
+      } catch (err) {
+        setStatusMsg(err instanceof Error ? err.message : 'Could not create project folder');
+      }
+    },
+    [adapter, popToast],
+  );
+
+  const handleRenameBoard = useCallback(
+    async (boardId: string, nextTitle: string) => {
+      const clean = nextTitle.trim();
+      if (!clean || !editable) return;
+      try {
+        if (adapter?.renameBoardFile) {
+          const updated = await adapter.renameBoardFile(boardId, clean);
+          setWorkspace(prev => {
+            if (!prev) return prev;
+            const next = {
+              ...prev,
+              boards: prev.boards.map(b => (b.id === boardId ? { ...b, title: updated.title, updatedAt: updated.updatedAt } : b)),
+            };
+            workspaceRef.current = next;
+            return next;
+          });
+          setProjectRevision(v => v + 1);
+          popToast(`Renamed to ${clean}`);
+        } else {
+          mutateBoardById(boardId, b => renameBoard(b, clean), true, 'Renamed board');
+          popToast(`Renamed to ${clean}`);
+        }
+      } catch (err) {
+        setStatusMsg(err instanceof Error ? err.message : 'Could not rename board');
+      }
+    },
+    [adapter, editable, mutateBoardById, popToast],
+  );
+
+  const handleMoveBoardToProject = useCallback(
+    async (boardId: string, targetProject: ProjectKey) => {
+      if (!adapter?.moveBoardToProject) return;
+      try {
+        await adapter.moveBoardToProject(boardId, targetProject);
+        setProjectRevision(v => v + 1);
+        setActiveProjectKey(targetProject);
+        const destName = targetProject === '.' ? (workspaceRef.current?.site.title || 'Workspace') : targetProject.slice(2);
+        popToast(`Moved board to ${destName}`);
+      } catch (err) {
+        setStatusMsg(err instanceof Error ? err.message : 'Could not move board');
+      }
+    },
+    [adapter, popToast],
+  );
+
+  const handleRevealBoard = useCallback(
+    async (boardId: string) => {
+      if (!adapter?.revealBoardInVault) return;
+      const ok = await adapter.revealBoardInVault(boardId);
+      if (ok) popToast('Revealed .storyboard.md in Vault');
+    },
+    [adapter, popToast],
+  );
+
+  const linkVaultPathsToActiveBoard = useCallback(
+    (paths: readonly string[], anchorWorld?: { x: number; y: number }) => {
+      if (!editable || !displayedActiveBoard || paths.length === 0) return;
+      const targetBoardId = displayedActiveBoard.id;
+      const basePos =
+        anchorWorld ??
+        computeSmartCenterPlacement(viewportCenterRef.current, displayedActiveBoard.items);
+      let addedCount = 0;
+      mutateBoardById(
+        targetBoardId,
+        b => {
+          let next = b;
+          paths.forEach((p, idx) => {
+            const res = addVaultLinkItem(next, p, {
+              x: Math.round(basePos.x + idx * 28),
+              y: Math.round(basePos.y + idx * 24),
+            });
+            if (res.item) {
+              next = res.board;
+              addedCount += 1;
+            }
+          });
+          return next;
+        },
+        true,
+        paths.length === 1 ? 'Linked local file' : `Linked ${paths.length} local files`,
+      );
+      if (addedCount > 0) {
+        popToast(addedCount === 1 ? 'Linked local Vault file!' : `Linked ${addedCount} Vault files!`);
+      }
+    },
+    [editable, displayedActiveBoard, mutateBoardById, popToast],
+  );
+
+  const handlePickVaultFile = useCallback(async () => {
+    if (!adapter?.pickVaultFile || !editable || !displayedActiveBoard) return;
+    const chosen = await adapter.pickVaultFile();
+    if (chosen) {
+      linkVaultPathsToActiveBoard([chosen]);
+    }
+  }, [adapter, editable, displayedActiveBoard, linkVaultPathsToActiveBoard]);
+
+  const handleDropVaultFiles = useCallback(
+    (dataTransfer: DataTransfer | null, worldPos: { x: number; y: number }) => {
+      if (!adapter?.resolveDroppedVaultFiles || !editable || !displayedActiveBoard) return;
+      const paths = adapter.resolveDroppedVaultFiles(dataTransfer, displayedActiveBoard.id);
+      if (paths.length > 0) {
+        linkVaultPathsToActiveBoard(paths, worldPos);
+      }
+    },
+    [adapter, editable, displayedActiveBoard, linkVaultPathsToActiveBoard],
+  );
+
+  const handleOpenVaultFile = useCallback(
+    (vaultPath: string) => {
+      if (!adapter?.openVaultFile) return;
+      void adapter.openVaultFile(vaultPath);
+    },
+    [adapter],
+  );
+
   if (loadError) {
     return (
       <div className="sb-boot-screen">
@@ -2093,6 +2318,9 @@ export const App: React.FC<AppProps> = ({
     ? `Undo ${nextUndo.deleted.kind} removal`
     : nextUndo && nextUndo.kind !== 'stroke-op' ? 'Undo last action' : 'Undo sketch';
 
+  // Keep confirmDelete helpers used if referenced by Escape handler
+  void requestDeleteBoard;
+
   return (
     <AssetResolverProvider resolver={adapter?.resolveAssetUrl}>
       <div
@@ -2102,270 +2330,78 @@ export const App: React.FC<AppProps> = ({
         data-overlay={overlayKind}
         data-inbox-dragging={inboxDrag ? 'true' : undefined}
       >
-      {/* Whisper-light floating Studio File Bar (inline-editable title in local mode) */}
-      <header className="sb-topbar">
-        <div className="sb-workspace-bar">
-          <span className="sb-ws-brand">
-            <span className="sb-ws-star" aria-hidden="true">✦</span>
-            <span className="sb-ws-title">
-              {editable && editingTitle ? (
-                <input
-                  ref={titleInputRef}
-                  type="text"
-                  className="sb-title-input"
-                  aria-label="Workspace title"
-                  maxLength={MAX_SITE_TITLE_LENGTH}
-                  value={titleDraft}
-                  autoFocus
-                  onChange={e => setTitleDraft(e.target.value)}
-                  onCompositionStart={() => {
-                    titleComposingRef.current = true;
-                  }}
-                  onCompositionEnd={e => {
-                    titleComposingRef.current = false;
-                    if (pendingTitleBlurRef.current) {
-                      pendingTitleBlurRef.current = false;
-                      if (cancelTitleRef.current) {
-                        cancelTitleRef.current = false;
-                        setEditingTitle(false);
-                        return;
-                      }
-                      commitSiteTitle(e.currentTarget.value);
-                    }
-                  }}
-                  onBlur={e => {
-                    if (titleComposingRef.current) {
-                      pendingTitleBlurRef.current = true;
-                      return;
-                    }
-                    if (cancelTitleRef.current) {
-                      cancelTitleRef.current = false;
-                      setEditingTitle(false);
-                      return;
-                    }
-                    commitSiteTitle(e.target.value);
-                  }}
-                  onKeyDown={e => {
-                    const isComposing =
-                      titleComposingRef.current ||
-                      Boolean(e.nativeEvent?.isComposing) ||
-                      e.keyCode === 229;
-                    if (isComposing) {
-                      if (e.key === 'Escape') {
-                        e.stopPropagation();
-                        e.nativeEvent?.stopPropagation?.();
-                      }
-                      return;
-                    }
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      e.currentTarget.blur();
-                    } else if (e.key === 'Escape') {
-                      cancelTitleRef.current = true;
-                      e.stopPropagation();
-                      e.nativeEvent?.stopPropagation?.();
-                      e.preventDefault();
-                      e.currentTarget.blur();
-                    }
-                  }}
-                />
-              ) : editable ? (
-                <button
-                  type="button"
-                  className="sb-title-trigger"
-                  aria-label="Rename workspace"
-                  title="Click to rename workspace"
-                  onClick={startEditTitle}
-                >
-                  <span className="sb-title-text">{workspace.site.title}</span>
-                  <svg className="sb-title-pencil" viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M11.2 2.4l2.4 2.4L5.2 13.2 2.4 13.6l.4-2.8L11.2 2.4Z" />
-                  </svg>
-                </button>
-              ) : (
-                <span className="sb-title-text">{workspace.site.title}</span>
-              )}
-            </span>
-          </span>
-          <span className="sb-ws-sep" aria-hidden="true">/</span>
-          {embedded && <span className="sb-sr-only" id={tabsLabelId}>Switch board</span>}
-          <nav
-            ref={boardTabsRef}
-            className="sb-board-tabs"
-            aria-label={embedded ? undefined : 'Switch board'}
-            aria-labelledby={embedded ? tabsLabelId : undefined}
-          >
-            {workspace.boards.map((b, idx) => {
-              const canReorder = editable && workspace.boards.length > 1;
-              const isDraggingThis = tabDrag?.slug === b.slug;
-              const dropSide = tabDrag && tabDrag.overSlug === b.slug ? tabDrag.side : null;
-              return (
-                <button
-                  key={b.id}
-                  type="button"
-                  data-board-tab-slug={b.slug}
-                  data-drop-side={dropSide ?? undefined}
-                  aria-current={activeBoard?.id === b.id ? 'page' : undefined}
-                  className={`sb-board-tab ${activeBoard?.id === b.id ? 'is-active' : ''} ${canReorder ? 'is-draggable' : ''} ${isDraggingThis ? 'is-dragging-tab' : ''}`}
-                  aria-label={
-                    canReorder
-                      ? idx === 0
-                        ? `${b.title}: default opening board (drag to reorder)`
-                        : `${b.title}: click to open (drag to reorder)`
-                      : `Open ${b.title}`
-                  }
-                  title={
-                    canReorder
-                      ? idx === 0
-                        ? 'Default opening board · Drag to reorder (or Alt+← / Alt+→)'
-                        : 'Click to open · Drag left to make default opening board (or Alt+← / Alt+→)'
-                      : undefined
-                  }
-                  onPointerDown={e => {
-                    if (canReorder) startTabDrag(b.slug, idx, e);
-                  }}
-                  onKeyDown={e => {
-                    if (!canReorder || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-                    if (e.key === 'ArrowLeft') {
-                      e.preventDefault();
-                      if (idx > 0) commitBoardOrder(b.slug, idx - 1);
-                    } else if (e.key === 'ArrowRight') {
-                      e.preventDefault();
-                      if (idx < workspace.boards.length - 1) commitBoardOrder(b.slug, idx + 1);
-                    }
-                  }}
-                  onClick={e => {
-                    const isKeyboardClick = e.detail === 0;
-                    if (isKeyboardClick) {
-                      suppressedTabClickSlugRef.current = null;
-                    } else if (suppressedTabClickSlugRef.current === b.slug) {
-                      suppressedTabClickSlugRef.current = null;
-                      return;
-                    }
-                    boardIntentSeqRef.current += 1;
-                    if (!disableHashSync) {
-                      syncBoardHashIfPresent(b.slug, confirmedBoardOrderRef.current[0] === b.slug);
-                    }
-                    if (activeBoardIdRef.current === b.id) return;
-                    activeBoardIdRef.current = b.id;
-                    setDragPreview(null);
-                    setActiveBoardId(b.id);
-                    dispatchInteraction({ type: 'SWITCH_BOARD', boardId: b.id });
-                  }}
-                >
-                  {canReorder && (
-                    <svg className="sb-tab-grip" viewBox="0 0 8 12" aria-hidden="true">
-                      <circle cx="2" cy="2.5" r="1" />
-                      <circle cx="6" cy="2.5" r="1" />
-                      <circle cx="2" cy="6" r="1" />
-                      <circle cx="6" cy="6" r="1" />
-                      <circle cx="2" cy="9.5" r="1" />
-                      <circle cx="6" cy="9.5" r="1" />
-                    </svg>
-                  )}
-                  <span>{b.title}</span>
-                  {editable && showPublishState && !b.published && <em className="sb-draft-tag">draft</em>}
-                </button>
-              );
-            })}
-          </nav>
-          {editable && (
-            <button
-              type="button"
-              className={`sb-board-tab add-tab ${overlayKind === 'new-board' ? 'is-active' : ''}`}
-              title="New board"
-              aria-label="New board"
-              onClick={() => dispatchInteraction({ type: 'TOGGLE_NEW_BOARD', editable })}
-            >
-              +
-            </button>
-          )}
-          {editable && activeBoard && (
-            <>
-              <span className="sb-ws-divider" aria-hidden="true" />
-              {showPublishState && (
-                <button
-                  type="button"
-                  className={`sb-pub-toggle ${activeBoard.published ? 'is-public' : 'is-draft'}`}
-                  aria-label={
-                    activeBoard.published
-                      ? 'Published in static build (click to make draft)'
-                      : 'Private draft (click to include in public build)'
-                  }
-                  title={
-                    activeBoard.published
-                      ? 'Published in static build (click to make draft)'
-                      : 'Private draft (click to include in public build)'
-                  }
-                  aria-pressed={activeBoard.published}
-                  onClick={() => {
-                    const nextPub = !activeBoard.published;
-                    mutateActiveBoard(b => setBoardPublished(b, nextPub), true, 'Changed visibility');
-                    popToast(nextPub ? 'Published to Public!' : 'Moved to Draft');
-                  }}
-                >
-                  {activeBoard.published ? 'public' : 'draft'}
-                </button>
-              )}
-              {adapter?.openAsMarkdown && (
-                <button
-                  type="button"
-                  className="sb-pub-toggle is-public"
-                  title="Open as Markdown (.storyboard.md)"
-                  aria-label="Open as Markdown"
-                  onClick={() => adapter.openAsMarkdown?.(activeBoard.id)}
-                >
-                  MD
-                </button>
-              )}
-              {confirmDeleteBoardId === activeBoard.id ? (
-                <span className="sb-board-del-confirm-wrap">
-                  <button
-                    type="button"
-                    className="sb-board-del-confirm"
-                    aria-label={`Confirm delete ${activeBoard.title}`}
-                    onClick={() => void handleDeleteBoard(activeBoard.id)}
-                  >
-                    Delete?
-                  </button>
-                  <button
-                    type="button"
-                    className="sb-board-del-cancel"
-                    aria-label="Cancel delete board"
-                    title="Cancel"
-                    onClick={clearConfirmDelete}
-                  >
-                    ×
-                  </button>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className="sb-board-del-btn"
-                  aria-label={workspace.boards.length <= 1 ? 'Keep at least one board' : 'Delete board'}
-                  disabled={workspace.boards.length <= 1}
-                  title={
-                    workspace.boards.length <= 1
-                      ? 'Keep at least one board'
-                      : `Delete "${activeBoard.title}" (⌘Z to undo)`
-                  }
-                  onClick={() => requestDeleteBoard(activeBoard.id)}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M2.5 4.5h11M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.2 4.5l.6 8.3a1.2 1.2 0 0 0 1.2 1.2h4a1.2 1.2 0 0 0 1.2-1.2l.6-8.3" />
-                  </svg>
-                </button>
-              )}
-            </>
-          )}
-          {!editable && (
-            <>
-              <span className="sb-ws-divider" aria-hidden="true" />
-              <span className="sb-mode-pill public">PUBLIC</span>
-            </>
-          )}
-        </div>
-      </header>
+      {/* Left-Center 120fps Wavy Rubber Hose Navigation (Zero Top Bar, Zero Sidebar, Zero Dates) */}
+      <WavyHoseNav
+        projects={projectGroups}
+        activeProjectKey={activeProjectKey}
+        activeBoardId={activeBoard?.id ?? null}
+        totalBoardCount={workspace.boards.length}
+        editable={editable}
+        embedded={embedded}
+        tabsLabelId={tabsLabelId}
+        showPublishState={showPublishState}
+        newBoardOpen={overlayKind === 'new-board'}
+        workspaceTitle={workspace.site.title}
+        editingTitle={editingTitle}
+        titleDraft={titleDraft}
+        titleInputRef={titleInputRef}
+        titleComposingRef={titleComposingRef}
+        pendingTitleBlurRef={pendingTitleBlurRef}
+        cancelTitleRef={cancelTitleRef}
+        onStartEditTitle={startEditTitle}
+        onTitleDraftChange={setTitleDraft}
+        onCommitSiteTitle={commitSiteTitle}
+        onCancelEditTitle={() => setEditingTitle(false)}
+        onSelectProject={handleSelectProject}
+        onSelectBoard={(b, e) => {
+          const isKeyboardClick = e.detail === 0;
+          if (isKeyboardClick) {
+            suppressedTabClickSlugRef.current = null;
+          } else if (suppressedTabClickSlugRef.current === b.slug) {
+            suppressedTabClickSlugRef.current = null;
+            return;
+          }
+          boardIntentSeqRef.current += 1;
+          if (!disableHashSync) {
+            syncBoardHashIfPresent(b.slug, confirmedBoardOrderRef.current[0] === b.slug);
+          }
+          if (activeBoardIdRef.current === b.id) return;
+          activeBoardIdRef.current = b.id;
+          setDragPreview(null);
+          setActiveBoardId(b.id);
+          dispatchInteraction({ type: 'SWITCH_BOARD', boardId: b.id });
+        }}
+        onToggleNewBoard={projKey => {
+          setNewBoardTargetProject(projKey);
+          dispatchInteraction({ type: 'TOGGLE_NEW_BOARD', editable });
+        }}
+        onReorderBoard={(slug, direction) => {
+          const liveBoards = workspaceRef.current?.boards ?? workspace.boards;
+          const curIdx = liveBoards.findIndex(b => b.slug === slug);
+          if (curIdx < 0) return;
+          const nextIdx = Math.max(0, Math.min(liveBoards.length - 1, curIdx + direction));
+          if (nextIdx !== curIdx) commitBoardOrder(slug, nextIdx);
+        }}
+        boardTabsRef={boardTabsRef}
+        tabDrag={tabDrag}
+        onStartTabDrag={startTabDrag}
+        onCreateProject={adapter?.createProject ? handleCreateProject : undefined}
+        onRenameBoard={handleRenameBoard}
+        onMoveBoardToProject={adapter?.moveBoardToProject ? handleMoveBoardToProject : undefined}
+        onRevealBoard={adapter?.revealBoardInVault ? handleRevealBoard : undefined}
+        onOpenAsMarkdown={adapter?.openAsMarkdown ? id => adapter.openAsMarkdown?.(id) : undefined}
+        onTogglePublished={
+          showPublishState
+            ? target => {
+                const nextPub = !target.published;
+                mutateBoardById(target.id, b => setBoardPublished(b, nextPub), true, 'Changed visibility');
+                popToast(nextPub ? 'Published to Public!' : 'Moved to Draft');
+              }
+            : undefined
+        }
+        onDeleteBoard={handleDeleteBoard}
+        getBoardFilePath={adapter?.getBoardFilePath ? id => adapter.getBoardFilePath?.(id) ?? null : undefined}
+      />
 
       {(externalNotice || siteError || (statusMsg && overlayKind !== 'inbox')) && (
         <div className="sb-toast-error" role="alert" aria-live="assertive">
@@ -2523,6 +2559,10 @@ export const App: React.FC<AppProps> = ({
             popToast(next === 'keep' ? 'Marked KEEP!' : next === 'reject' ? 'Crossed out!' : 'Cleared mark');
           }}
           onToggleInbox={() => dispatchInteraction({ type: 'TOGGLE_INBOX', editable })}
+          onPickVaultFile={adapter?.pickVaultFile ? () => void handlePickVaultFile() : undefined}
+          onDropVaultFiles={adapter?.resolveDroppedVaultFiles ? handleDropVaultFiles : undefined}
+          onOpenVaultFile={adapter?.openVaultFile ? handleOpenVaultFile : undefined}
+          vaultFileExists={adapter?.vaultFileExists}
         />
       ) : (
         <div className="sb-boot-screen">

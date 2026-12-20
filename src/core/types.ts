@@ -1,6 +1,12 @@
+import { normalizeVaultLinkPath } from './projects.ts';
+
 export type SourceKind = 'x' | 'pinterest' | 'github' | 'screenshot' | 'other';
 export type Verdict = 'none' | 'keep' | 'reject';
 export type StarRating = 0 | 1 | 2 | 3 | 4 | 5;
+
+export interface VaultLink {
+  path: string;
+}
 
 export interface XMetrics {
   replies: number;
@@ -83,6 +89,7 @@ export interface CanvasNode {
 export interface CanvasItem extends CanvasNode, InboxItem {
   verdict: Verdict;
   rating?: StarRating;
+  vaultLink?: VaultLink;
 }
 
 export interface AINoteCard extends CanvasNode {
@@ -296,10 +303,26 @@ export function isStarRating(value: unknown): value is StarRating {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 5;
 }
 
+export function isVaultLink(value: unknown): value is VaultLink {
+  return isRecord(value) && typeof value.path === 'string' && normalizeVaultLinkPath(value.path) === value.path;
+}
+
 function validCanvasItem(value: unknown, asset: typeof optionalAsset): value is CanvasItem {
-  return isRecord(value) && isNode(value) && validInboxItem(value, asset) &&
-    (value.rating === undefined || isStarRating(value.rating)) &&
-    (value.verdict === 'none' || value.verdict === 'keep' || value.verdict === 'reject');
+  if (!isRecord(value) || !isNode(value) || !validInboxItem(value, asset) ||
+    (value.rating !== undefined && !isStarRating(value.rating)) ||
+    (value.verdict !== 'none' && value.verdict !== 'keep' && value.verdict !== 'reject')) {
+    return false;
+  }
+  if (value.vaultLink !== undefined) {
+    if (!isVaultLink(value.vaultLink)) return false;
+    if (value.sourceKind !== 'other') return false;
+    if (value.url !== undefined || value.thumbnailAsset !== undefined ||
+      value.xData !== undefined || value.pinterestData !== undefined ||
+      value.githubData !== undefined || value.screenshotData !== undefined) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function isCanvasItem(value: unknown): value is CanvasItem {
