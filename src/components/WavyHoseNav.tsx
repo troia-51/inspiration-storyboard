@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { resolveEagerProjectIndex } from '../core/boardSwitchCache';
 import {
   normalizeProjectName,
   projectKeyFromName,
@@ -6,11 +7,12 @@ import {
   type ProjectKey,
 } from '../core/projects';
 import { MAX_SITE_TITLE_LENGTH, type BoardDocument } from '../core/types';
+import { isEventOwnedByShell } from './workspaceEvents';
 
-// Deterministic organic Rubber Hose horizontal sway per station (never rigid straight!)
-const HOSE_OFFSETS = [20, 34, 11, 31, 14, 29];
-const ROW_H = 56;
-const ADD_H = 44;
+// Deterministic slim Rubber Hose horizontal sway ("length-for-width" compact footprint)
+const HOSE_OFFSETS = [10, 17, 6, 15, 8, 14];
+const ROW_H = 60;
+const ADD_H = 40;
 
 function buildWavyHosePaths(countWithAdd: number): {
   main: string;
@@ -21,24 +23,24 @@ function buildWavyHosePaths(countWithAdd: number): {
   for (let i = 0; i < countWithAdd; i++) {
     const x = HOSE_OFFSETS[i % HOSE_OFFSETS.length];
     const isAdd = i === countWithAdd - 1;
-    const y = 8 + i * ROW_H + (isAdd ? ADD_H / 2 : ROW_H / 2);
+    const y = 6 + i * ROW_H + (isAdd ? ADD_H / 2 : ROW_H / 2);
     pts.push([x, y]);
   }
   if (pts.length < 2) return { main: '', echo: '', pts };
 
   let main = `M ${pts[0][0]} ${pts[0][1]}`;
-  let echo = `M ${pts[0][0] + 1.6} ${pts[0][1] + 0.9}`;
+  let echo = `M ${pts[0][0] + 1.2} ${pts[0][1] + 0.7}`;
   for (let i = 0; i < pts.length - 1; i++) {
     const [x1, y1] = pts[i];
     const [x2, y2] = pts[i + 1];
     const dy = y2 - y1;
     const dir = i % 2 === 0 ? 1 : -1;
-    const c1x = x1 + dir * 16;
+    const c1x = x1 + dir * 10;
     const c1y = y1 + dy * 0.36;
-    const c2x = x2 - dir * 14;
+    const c2x = x2 - dir * 9;
     const c2y = y2 - dy * 0.36;
     main += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${x2} ${y2}`;
-    echo += ` C ${(c1x + 2.0).toFixed(1)} ${(c1y + 1.1).toFixed(1)}, ${(c2x - 1.5).toFixed(1)} ${(c2y + 0.8).toFixed(1)}, ${(x2 + 1.2).toFixed(1)} ${(y2 + 0.6).toFixed(1)}`;
+    echo += ` C ${(c1x + 1.4).toFixed(1)} ${(c1y + 0.8).toFixed(1)}, ${(c2x - 1.1).toFixed(1)} ${(c2y + 0.6).toFixed(1)}, ${(x2 + 0.9).toFixed(1)} ${(y2 + 0.5).toFixed(1)}`;
   }
   return { main, echo, pts };
 }
@@ -136,6 +138,11 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
   const settleTimerRef = useRef<number | null>(null);
   const programmaticScrollRef = useRef(false);
   const lastProgrammaticTimerRef = useRef<number | null>(null);
+  const userScrollSelectRef = useRef<ProjectKey | null>(null);
+  const pendingJumpIdxRef = useRef<number | null>(null);
+  const mouseDragCleanupRef = useRef<(() => void) | null>(null);
+  const onSelectProjectRef = useRef(onSelectProject);
+  onSelectProjectRef.current = onSelectProject;
 
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [creatingProject, setCreatingProject] = useState(false);
@@ -156,7 +163,7 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
     const el = carouselRef.current;
     const count = projectsRef.current.length;
     if (count === 0) return;
-    const w = el?.clientWidth || 312;
+    const w = el?.clientWidth || 176;
     const pos = el
       ? Math.max(0, Math.min(count - 1, el.scrollLeft / w))
       : activeProjectIdxRef.current;
@@ -168,52 +175,94 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
     });
   }, []);
 
-  // Keep native scrollport aligned whenever activeProjectKey changes programmatically
+  const clearProgrammaticLock = useCallback(() => {
+    if (lastProgrammaticTimerRef.current !== null) {
+      window.clearTimeout(lastProgrammaticTimerRef.current);
+      lastProgrammaticTimerRef.current = null;
+    }
+    programmaticScrollRef.current = false;
+  }, []);
+
+  const armProgrammaticLock = useCallback((ms: number) => {
+    programmaticScrollRef.current = true;
+    if (lastProgrammaticTimerRef.current !== null) {
+      window.clearTimeout(lastProgrammaticTimerRef.current);
+    }
+    lastProgrammaticTimerRef.current = window.setTimeout(() => {
+      lastProgrammaticTimerRef.current = null;
+      programmaticScrollRef.current = false;
+      pendingJumpIdxRef.current = null;
+    }, ms);
+  }, []);
+
+  // Keep native scrollport aligned whenever activeProjectKey changes externally
   useLayoutEffect(() => {
     const el = carouselRef.current;
     if (!el) return;
-    const w = el.clientWidth || 312;
+    if (userScrollSelectRef.current === activeProjectKey) {
+      userScrollSelectRef.current = null;
+      updateContinuousPips();
+      return;
+    }
+    if (pendingJumpIdxRef.current === activeProjectIdx) {
+      updateContinuousPips();
+      return;
+    }
+    const w = el.clientWidth || 176;
     const targetLeft = activeProjectIdx * w;
     if (Math.abs(el.scrollLeft - targetLeft) > 2) {
-      programmaticScrollRef.current = true;
+      pendingJumpIdxRef.current = activeProjectIdx;
+      armProgrammaticLock(140);
       if (typeof el.scrollTo === 'function') {
         el.scrollTo({ left: targetLeft, behavior: 'auto' });
       } else {
         el.scrollLeft = targetLeft;
       }
-      if (lastProgrammaticTimerRef.current !== null) {
-        window.clearTimeout(lastProgrammaticTimerRef.current);
-      }
-      lastProgrammaticTimerRef.current = window.setTimeout(() => {
-        programmaticScrollRef.current = false;
-      }, 120);
     }
     updateContinuousPips();
-  }, [activeProjectIdx, projects.length, updateContinuousPips]);
+  }, [activeProjectIdx, activeProjectKey, projects.length, updateContinuousPips, armProgrammaticLock]);
 
-  const syncProjectFromScroll = useCallback(() => {
-    if (programmaticScrollRef.current) return;
+  const syncProjectFromScroll = useCallback((eager = false) => {
     const el = carouselRef.current;
     const list = projectsRef.current;
     if (!el || list.length <= 1) return;
-    const w = el.clientWidth || 312;
-    const idx = Math.max(0, Math.min(list.length - 1, Math.round(el.scrollLeft / w)));
+    const w = el.clientWidth || 176;
+    if (pendingJumpIdxRef.current !== null) {
+      const targetLeft = pendingJumpIdxRef.current * w;
+      if (Math.abs(el.scrollLeft - targetLeft) <= 2) {
+        pendingJumpIdxRef.current = null;
+        clearProgrammaticLock();
+      }
+      return;
+    }
+    if (programmaticScrollRef.current) return;
+    const idx = eager
+      ? resolveEagerProjectIndex(el.scrollLeft, w, list.length, activeProjectIdxRef.current, 0.08)
+      : Math.max(0, Math.min(list.length - 1, Math.round(el.scrollLeft / w)));
     const next = list[idx];
     if (next && idx !== activeProjectIdxRef.current) {
-      onSelectProject(next.key);
+      activeProjectIdxRef.current = idx;
+      userScrollSelectRef.current = next.key;
+      onSelectProjectRef.current(next.key);
     }
-  }, [onSelectProject]);
+  }, [clearProgrammaticLock]);
 
-  // Passive scroll listener (NEVER blocks compositor thread!) + scrollend commit boundary
+  // Passive scroll listener (NEVER blocks compositor thread!) + eager hysteresis midpoint switch
   useEffect(() => {
     const el = carouselRef.current;
     if (!el) return;
+
+    const onUserGesture = () => {
+      pendingJumpIdxRef.current = null;
+      clearProgrammaticLock();
+    };
 
     const onScroll = () => {
       if (pipRafRef.current === null) {
         pipRafRef.current = window.requestAnimationFrame(() => {
           pipRafRef.current = null;
           updateContinuousPips();
+          syncProjectFromScroll(true);
         });
       }
       if (settleTimerRef.current !== null) {
@@ -221,8 +270,8 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
       }
       settleTimerRef.current = window.setTimeout(() => {
         settleTimerRef.current = null;
-        syncProjectFromScroll();
-      }, 110);
+        syncProjectFromScroll(false);
+      }, 90);
     };
 
     const onScrollEnd = () => {
@@ -230,16 +279,47 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
         window.clearTimeout(settleTimerRef.current);
         settleTimerRef.current = null;
       }
+      if (pendingJumpIdxRef.current !== null) {
+        const w = el.clientWidth || 176;
+        if (Math.abs(el.scrollLeft - pendingJumpIdxRef.current * w) <= 2) {
+          pendingJumpIdxRef.current = null;
+          clearProgrammaticLock();
+        }
+        updateContinuousPips();
+        return;
+      }
       updateContinuousPips();
-      syncProjectFromScroll();
+      syncProjectFromScroll(false);
     };
 
+    el.addEventListener('wheel', onUserGesture, { passive: true });
+    el.addEventListener('touchstart', onUserGesture, { passive: true });
+    el.addEventListener('pointerdown', onUserGesture, { passive: true });
     el.addEventListener('scroll', onScroll, { passive: true });
     el.addEventListener('scrollend', onScrollEnd as EventListener, { passive: true });
 
+    const ro = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          if (pendingJumpIdxRef.current !== null) return;
+          const w = el.clientWidth || 176;
+          const targetLeft = activeProjectIdxRef.current * w;
+          if (Math.abs(el.scrollLeft - targetLeft) > 2) {
+            armProgrammaticLock(120);
+            el.scrollLeft = targetLeft;
+          }
+          updateContinuousPips();
+        })
+      : null;
+    ro?.observe(el);
+
     return () => {
+      el.removeEventListener('wheel', onUserGesture);
+      el.removeEventListener('touchstart', onUserGesture);
+      el.removeEventListener('pointerdown', onUserGesture);
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('scrollend', onScrollEnd as EventListener);
+      ro?.disconnect();
+      mouseDragCleanupRef.current?.();
       if (pipRafRef.current !== null) {
         window.cancelAnimationFrame(pipRafRef.current);
         pipRafRef.current = null;
@@ -248,14 +328,23 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
         window.clearTimeout(settleTimerRef.current);
         settleTimerRef.current = null;
       }
-      if (lastProgrammaticTimerRef.current !== null) {
-        window.clearTimeout(lastProgrammaticTimerRef.current);
-        lastProgrammaticTimerRef.current = null;
-      }
+      clearProgrammaticLock();
     };
-  }, [syncProjectFromScroll, updateContinuousPips]);
+  }, [syncProjectFromScroll, updateContinuousPips, clearProgrammaticLock, armProgrammaticLock]);
 
-  // Close context menu on outside click or Escape
+  // Disarm / dismiss any open board context menu whenever active board, project, or edit mode changes
+  useEffect(() => {
+    setCtxMenu(null);
+  }, [activeBoardId, activeProjectKey, editable]);
+
+  // Also dismiss context menu if its target board was deleted
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const exists = projects.some(p => p.boards.some(b => b.id === ctxMenu.board.id));
+    if (!exists) setCtxMenu(null);
+  }, [ctxMenu, projects]);
+
+  // Close context menu on outside click or Escape (only for events owned by this pane!)
   useEffect(() => {
     if (!ctxMenu) return;
     const onDown = (e: PointerEvent) => {
@@ -264,10 +353,16 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
       setCtxMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation?.();
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key !== 'Escape') return;
+      const shell = overlayRef.current?.closest<HTMLElement>('.sb-app-shell') ?? overlayRef.current;
+      if (!isEventOwnedByShell(shell, e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+      if (ctxMenu.renaming) {
+        setCtxMenu(prev => (prev ? { ...prev, renaming: false } : null));
+      } else {
         setCtxMenu(null);
       }
     };
@@ -288,10 +383,21 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
     const el = carouselRef.current;
     if (!el) return;
 
+    mouseDragCleanupRef.current?.();
     const startX = e.clientX;
     const startScroll = el.scrollLeft;
     let dragging = false;
 
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
+      el.classList.remove('is-mouse-dragging');
+      if (mouseDragCleanupRef.current === cleanup) {
+        mouseDragCleanupRef.current = null;
+      }
+    };
     const onMove = (me: PointerEvent) => {
       const dx = me.clientX - startX;
       if (!dragging && Math.abs(dx) > 5) {
@@ -302,24 +408,31 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
         el.scrollLeft = startScroll - dx;
       }
     };
+    const onCancel = () => {
+      cleanup();
+    };
     const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      if (dragging) {
-        el.classList.remove('is-mouse-dragging');
-        const w = el.clientWidth || 312;
+      const wasDragging = dragging;
+      cleanup();
+      if (wasDragging) {
+        const w = el.clientWidth || 176;
         const targetIdx = Math.max(0, Math.min(projectsRef.current.length - 1, Math.round(el.scrollLeft / w)));
+        pendingJumpIdxRef.current = targetIdx;
+        armProgrammaticLock(350);
         if (typeof el.scrollTo === 'function') {
           el.scrollTo({ left: targetIdx * w, behavior: 'smooth' });
         } else {
           el.scrollLeft = targetIdx * w;
         }
         const targetProj = projectsRef.current[targetIdx];
-        if (targetProj) onSelectProject(targetProj.key);
+        if (targetProj) onSelectProjectRef.current(targetProj.key);
       }
     };
+    mouseDragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
   };
 
   const openContextMenu = (
@@ -366,16 +479,28 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
   const jumpToProject = (idx: number) => {
     const target = projects[idx];
     if (!target) return;
+    // Cancel any queued mid-swipe callbacks so an in-flight swipe cannot override this click
+    if (pipRafRef.current !== null) {
+      window.cancelAnimationFrame(pipRafRef.current);
+      pipRafRef.current = null;
+    }
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    pendingJumpIdxRef.current = idx;
+    activeProjectIdxRef.current = idx;
+    armProgrammaticLock(350);
     const el = carouselRef.current;
     if (el) {
-      const w = el.clientWidth || 312;
+      const w = el.clientWidth || 176;
       if (typeof el.scrollTo === 'function') {
         el.scrollTo({ left: idx * w, behavior: 'smooth' });
       } else {
         el.scrollLeft = idx * w;
       }
     }
-    onSelectProject(target.key);
+    onSelectProjectRef.current(target.key);
   };
 
   const submitNewProject = async (e: React.FormEvent) => {
@@ -400,7 +525,7 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
   return (
     <aside
       ref={overlayRef}
-      className="sb-hose-nav-overlay"
+      className={ctxMenu ? 'sb-hose-nav-overlay has-ctx-menu' : 'sb-hose-nav-overlay'}
       aria-label={embedded ? undefined : 'Projects and Storyboards'}
       onPointerDown={e => e.stopPropagation()}
     >
@@ -423,7 +548,6 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
               key={project.key}
               className="sb-hose-project-page"
               data-project-key={project.key}
-              aria-hidden={!isCurrentProject && projects.length > 1 ? undefined : undefined}
             >
               <div className="sb-hose-proj-head">
                 {isDefault && editable && editingTitle ? (

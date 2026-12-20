@@ -1498,7 +1498,7 @@ describe('Vault installer • real JSON → Markdown → parsed board and attach
       occurrences++;
       return dest;
     });
-    expect([occurrences, assets.size]).toEqual(slug === 'agent-spec-debate' ? [11, 8] : [62, 31]);
+    expect([occurrences, assets.size]).toEqual(slug === 'agent-spec-debate' ? [11, 8] : [73, 42]);
     const result = parse(store.read('Storyboard/' + expected.title + '.storyboard.md'));
     expect(result.warnings).toEqual([]);
     expect(result.board).toEqual(expected);

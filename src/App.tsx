@@ -1778,6 +1778,7 @@ export const App: React.FC<AppProps> = ({
         return entry.boardId !== created.id;
       });
       delete strokeHistoryRef.current[created.id];
+      canvasActionsRef.current?.evictBoardCache(created.id);
       setUndoVersion(v => v + 1);
       setWorkspace(prev => {
         if (!prev) return prev;
@@ -1849,19 +1850,22 @@ export const App: React.FC<AppProps> = ({
       }
       pendingBoardRef.current.delete(boardId);
 
+      const deletingActive = activeBoardIdRef.current === boardId;
       const remaining = current.boards.filter(b => b.id !== boardId);
-      const nextActive = remaining[Math.min(idx, remaining.length - 1)] ?? null;
+      const nextActive = deletingActive ? (remaining[Math.min(idx, remaining.length - 1)] ?? null) : null;
       const nextOrder = remaining.map(b => b.slug);
 
+      canvasActionsRef.current?.evictBoardCache(boardId);
       confirmedBoardOrderRef.current = nextOrder;
       const nextWorkspace: WorkspaceState = { ...current, boards: remaining };
       workspaceRef.current = nextWorkspace;
       setWorkspace(prev => (prev ? { ...prev, boards: prev.boards.filter(b => b.id !== boardId) } : prev));
       setDragPreview(prev => (prev?.boardId === boardId ? null : prev));
 
-      boardIntentSeqRef.current += 1;
-      const deleteIntentSeq = boardIntentSeqRef.current;
-      if (nextActive) {
+      let deleteIntentSeq = boardIntentSeqRef.current;
+      if (deletingActive && nextActive) {
+        boardIntentSeqRef.current += 1;
+        deleteIntentSeq = boardIntentSeqRef.current;
         activeBoardIdRef.current = nextActive.id;
         setActiveBoardId(nextActive.id);
         if (!disableHashSync) {
@@ -1941,7 +1945,7 @@ export const App: React.FC<AppProps> = ({
           if (hadPendingEdit) {
             scheduleBoardSave(deletedSnapshot, false);
           }
-          if (boardIntentSeqRef.current === deleteIntentSeq) {
+          if (deletingActive && boardIntentSeqRef.current === deleteIntentSeq) {
             activeBoardIdRef.current = deletedSnapshot.id;
             setActiveBoardId(deletedSnapshot.id);
           }
@@ -1973,14 +1977,18 @@ export const App: React.FC<AppProps> = ({
     );
   }, [workspace?.boards, workspace?.site.title, adapter, projectRevision]);
 
-  // Keep activeProjectKey aligned with activeBoard whenever the user opens a board in another Project
+  const activeBoardProjectKey: ProjectKey | null = useMemo(() => {
+    void projectRevision;
+    if (!activeBoard) return null;
+    return adapter?.getBoardProjectKey?.(activeBoard.id) ?? '.';
+  }, [activeBoard?.id, adapter, projectRevision]);
+
+  // Keep activeProjectKey aligned only when the active board or its own project changes
+  // (never snap away from an empty project the user just created or swiped to).
   useEffect(() => {
-    if (!activeBoard) return;
-    const key = adapter?.getBoardProjectKey?.(activeBoard.id) ?? '.';
-    if (projectGroups.some(p => p.key === key)) {
-      setActiveProjectKey(prev => (prev === key ? prev : key));
-    }
-  }, [activeBoard?.id, adapter, projectGroups]);
+    if (!activeBoardProjectKey) return;
+    setActiveProjectKey(prev => (prev === activeBoardProjectKey ? prev : activeBoardProjectKey));
+  }, [activeBoard?.id, activeBoardProjectKey]);
 
   // Live Obsidian Vault rename sync: keep linked local .md cards updated when renamed in Obsidian
   useEffect(() => {
@@ -2039,6 +2047,7 @@ export const App: React.FC<AppProps> = ({
       if (!clean || !editable) return;
       try {
         if (adapter?.renameBoardFile) {
+          await flushBoardSave(boardId);
           const updated = await adapter.renameBoardFile(boardId, clean);
           setWorkspace(prev => {
             if (!prev) return prev;
@@ -2050,6 +2059,9 @@ export const App: React.FC<AppProps> = ({
             return next;
           });
           setProjectRevision(v => v + 1);
+          if (activeBoardIdRef.current === boardId) {
+            onActiveBoardChangeRef.current?.(boardId);
+          }
           popToast(`Renamed to ${clean}`);
         } else {
           mutateBoardById(boardId, b => renameBoard(b, clean), true, 'Renamed board');
@@ -2059,23 +2071,27 @@ export const App: React.FC<AppProps> = ({
         setStatusMsg(err instanceof Error ? err.message : 'Could not rename board');
       }
     },
-    [adapter, editable, mutateBoardById, popToast],
+    [adapter, editable, flushBoardSave, mutateBoardById, popToast],
   );
 
   const handleMoveBoardToProject = useCallback(
     async (boardId: string, targetProject: ProjectKey) => {
       if (!adapter?.moveBoardToProject) return;
       try {
+        await flushBoardSave(boardId);
         await adapter.moveBoardToProject(boardId, targetProject);
         setProjectRevision(v => v + 1);
         setActiveProjectKey(targetProject);
+        if (activeBoardIdRef.current === boardId) {
+          onActiveBoardChangeRef.current?.(boardId);
+        }
         const destName = targetProject === '.' ? (workspaceRef.current?.site.title || 'Workspace') : targetProject.slice(2);
         popToast(`Moved board to ${destName}`);
       } catch (err) {
         setStatusMsg(err instanceof Error ? err.message : 'Could not move board');
       }
     },
-    [adapter, popToast],
+    [adapter, flushBoardSave, popToast],
   );
 
   const handleRevealBoard = useCallback(
@@ -2377,6 +2393,16 @@ export const App: React.FC<AppProps> = ({
         }}
         onReorderBoard={(slug, direction) => {
           const liveBoards = workspaceRef.current?.boards ?? workspace.boards;
+          const group = projectGroups.find(p => p.boards.some(b => b.slug === slug));
+          if (group && group.boards.length > 1) {
+            const localIdx = group.boards.findIndex(b => b.slug === slug);
+            const targetLocalIdx = Math.max(0, Math.min(group.boards.length - 1, localIdx + direction));
+            if (targetLocalIdx === localIdx) return;
+            const neighborSlug = group.boards[targetLocalIdx].slug;
+            const neighborGlobalIdx = liveBoards.findIndex(b => b.slug === neighborSlug);
+            if (neighborGlobalIdx >= 0) commitBoardOrder(slug, neighborGlobalIdx);
+            return;
+          }
           const curIdx = liveBoards.findIndex(b => b.slug === slug);
           if (curIdx < 0) return;
           const nextIdx = Math.max(0, Math.min(liveBoards.length - 1, curIdx + direction));
@@ -2685,7 +2711,13 @@ export const App: React.FC<AppProps> = ({
           popToast('Removed note · ⌘Z to undo');
         }}
         onDeleteItem={() => {
-          if (selectedContext.board && selectedContext.item) returnCardToInbox(selectedContext.board, selectedContext.item.id);
+          if (!selectedContext.board || !selectedContext.item) return;
+          if (selectedContext.item.vaultLink) {
+            removeNode(selectedContext.board, selectedContext.item.id);
+            dispatchInteraction({ type: 'CLOSE_OVERLAY' });
+            return;
+          }
+          returnCardToInbox(selectedContext.board, selectedContext.item.id);
         }}
       />
 

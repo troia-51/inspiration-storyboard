@@ -49,29 +49,31 @@ export function resolveDroppedVaultFilesFromObsidian(
 
   // 2. Fallback: parse same-vault obsidian://open?vault=...&file=... URIs
   if (candidates.length === 0 && dataTransfer) {
-    const rawText = dataTransfer.getData('text/plain') || dataTransfer.getData('text/uri-list') || '';
+    const rawParts = [dataTransfer.getData('text/plain'), dataTransfer.getData('text/uri-list')].filter(Boolean);
     const vaultName = app.vault.getName();
-    for (const line of rawText.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed.toLowerCase().startsWith('obsidian://open')) continue;
-      try {
-        const url = new URL(trimmed);
-        const targetVault = url.searchParams.get('vault');
-        const targetFile = url.searchParams.get('file');
-        if (targetVault && vaultName && targetVault !== vaultName) continue;
-        if (!targetFile) continue;
-        const decoded = normalizePath(decodeURIComponent(targetFile));
-        const direct = app.vault.getAbstractFileByPath(decoded);
-        if (direct instanceof TFile) {
-          pushFile(direct);
-          continue;
+    for (const rawText of rawParts) {
+      for (const line of rawText.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed.toLowerCase().startsWith('obsidian://open')) continue;
+        try {
+          const url = new URL(trimmed);
+          const targetVault = url.searchParams.get('vault');
+          const targetFile = url.searchParams.get('file');
+          if (targetVault && vaultName && targetVault !== vaultName) continue;
+          if (!targetFile) continue;
+          const decoded = normalizePath(targetFile);
+          const direct = app.vault.getAbstractFileByPath(decoded);
+          if (direct instanceof TFile) {
+            pushFile(direct);
+            continue;
+          }
+          if (!decoded.toLowerCase().endsWith('.md')) {
+            const withMd = app.vault.getAbstractFileByPath(decoded + '.md');
+            if (withMd instanceof TFile) pushFile(withMd);
+          }
+        } catch {
+          // Ignore malformed URI lines
         }
-        if (!decoded.includes('.')) {
-          const withMd = app.vault.getAbstractFileByPath(decoded + '.md');
-          if (withMd instanceof TFile) pushFile(withMd);
-        }
-      } catch {
-        // Ignore malformed URI lines
       }
     }
   }

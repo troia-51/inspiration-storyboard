@@ -147,19 +147,24 @@
 }
 
 .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-hose-nav-overlay {
-  left: 12px;
+  left: 8px;
+  width: 174px;
   z-index: 30;
+}
+
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-hose-nav-overlay.has-ctx-menu {
+  z-index: 400;
 }
 
 .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-inbox-panel.sb-manila-folder {
   top: 48px;
-  left: min(330px, max(12px, calc(100cqw - 456px)));
+  left: min(194px, max(12px, calc(100cqw - 456px)));
 }
 
 @container (max-width: 740px) {
   .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-hose-nav-overlay {
-    width: 236px;
-    left: 6px;
+    width: 152px;
+    left: 4px;
   }
 
   .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-inbox-panel.sb-manila-folder {

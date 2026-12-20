@@ -263,12 +263,12 @@ describe('Round 22 · Obsidian VaultAdapter Project folders, rename & move lifec
 });
 
 describe('Round 22 · Left-center Shantell Sans 120fps Wavy Hose CSS invariants', () => {
-  it('enforces left-center positioning, native 120Hz scroll-snap paging, Shantell Sans and Inbox clearance', () => {
+  it('enforces slim length-for-width left-center positioning, native 120Hz scroll-snap paging, Shantell Sans and Inbox clearance', () => {
     const css = readFileSync(new URL('../src/styles/app.css', import.meta.url), 'utf8');
-    expect(css).toMatch(/\.sb-hose-nav-overlay\s*\{[^}]*top:\s*50%;[^}]*transform:\s*translateY\(-50%\);/s);
+    expect(css).toMatch(/\.sb-hose-nav-overlay\s*\{[^}]*top:\s*50%;[^}]*transform:\s*translateY\(-50%\);[^}]*width:\s*176px;/s);
     expect(css).toMatch(/\.sb-hose-carousel\s*\{[^}]*scroll-snap-type:\s*x mandatory;[^}]*overscroll-behavior-x:\s*contain;/s);
     expect(css).toMatch(/\.sb-hose-project-page\s*\{[^}]*scroll-snap-stop:\s*always;/s);
     expect(css).toMatch(/\.sb-hose-proj-head \.sb-title-text,\s*\.sb-hose-proj-title\s*\{[^}]*font-family:\s*var\(--font-note\);/s);
-    expect(css).toMatch(/\.sb-inbox-panel\.sb-manila-folder\s*\{[^}]*left:\s*min\(334px,/s);
+    expect(css).toMatch(/\.sb-inbox-panel\.sb-manila-folder\s*\{[^}]*left:\s*min\(196px,/s);
   });
 });

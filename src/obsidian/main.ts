@@ -1,4 +1,5 @@
 import {
+  FileView,
   FuzzySuggestModal,
   MarkdownView,
   Notice,
@@ -287,13 +288,18 @@ export default class InspirationStoryboardPlugin extends Plugin {
           new Notice(`Linked Vault file not found: ${clean}`);
           return;
         }
-        // Reuse an already-open leaf showing this file if present
-        for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
-          if (leaf.view instanceof MarkdownView && leaf.view.file?.path === found.path) {
-            this.app.workspace.revealLeaf(leaf);
-            this.app.workspace.setActiveLeaf(leaf, { focus: true });
-            return;
+        // Reuse an already-open leaf showing this file if present (markdown, PDF, image, canvas)
+        let existingLeaf: WorkspaceLeaf | null = null;
+        this.app.workspace.iterateAllLeaves(leaf => {
+          if (existingLeaf) return;
+          if (leaf.view instanceof FileView && leaf.view.file?.path === found.path) {
+            existingLeaf = leaf;
           }
+        });
+        if (existingLeaf) {
+          this.app.workspace.revealLeaf(existingLeaf);
+          this.app.workspace.setActiveLeaf(existingLeaf, { focus: true });
+          return;
         }
         const activeLeaf = this.app.workspace.getMostRecentLeaf();
         const splitLeaf = activeLeaf

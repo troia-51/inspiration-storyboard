@@ -45,12 +45,7 @@ export function normalizeVaultLinkPath(raw: unknown): string | null {
   return parts.join('/');
 }
 
-/**
- * Validate a user-supplied single-segment Project folder name.
- */
-export function normalizeProjectName(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const clean = raw.replace(/\s+/g, ' ').trim();
+function validateProjectName(clean: string): string | null {
   if (!clean || clean.length > 80) return null;
   if (clean.startsWith('.') || clean.endsWith('.')) return null;
   if (/[\x00-\x1f\x7f-\x9f<>:"/\\|?*#^[\]]/.test(clean)) return null;
@@ -58,15 +53,21 @@ export function normalizeProjectName(raw: unknown): string | null {
   return clean;
 }
 
+/** Normalize a user-entered project name before creating the folder. */
+export function normalizeProjectName(raw: unknown): string | null {
+  return typeof raw === 'string' ? validateProjectName(raw.replace(/\s+/g, ' ').trim()) : null;
+}
+
 export function projectKeyFromName(name: string): ProjectKey | null {
-  const clean = normalizeProjectName(name);
+  // An existing vault folder can have significant spaces inside its name.
+  const clean = typeof name === 'string' ? validateProjectName(name.trim()) : null;
   return clean ? (`./${clean}` as ProjectKey) : null;
 }
 
 export function isValidProjectKey(value: unknown): value is ProjectKey {
   if (value === '.') return true;
   if (typeof value !== 'string' || !value.startsWith('./')) return false;
-  return normalizeProjectName(value.slice(2)) === value.slice(2);
+  return projectKeyFromName(value.slice(2)) === value;
 }
 
 /**
@@ -75,12 +76,16 @@ export function isValidProjectKey(value: unknown): value is ProjectKey {
  */
 export function projectKeyFromBoardPath(filePath: string, boardsFolder: string): ProjectKey | null {
   const normalizedBase = normalizeVaultFolder(boardsFolder);
-  const normalizedFile = normalizeVaultLinkPath(filePath);
-  if (normalizedBase === null || !normalizedFile) return null;
+  // Host paths contain literal filename characters, including brackets and percent signs.
+  if (normalizedBase === null || typeof filePath !== 'string' || /^[a-z]:|[\\\x00-\x1f\x7f-\x9f]/i.test(filePath)) {
+    return null;
+  }
 
   const baseSegments = normalizedBase ? normalizedBase.split('/') : [];
-  const fileSegments = normalizedFile.split('/');
-  if (fileSegments.length <= baseSegments.length) return null;
+  const fileSegments = filePath.split('/');
+  if (fileSegments.length <= baseSegments.length || fileSegments.some(part => !part || part === '.' || part === '..')) {
+    return null;
+  }
   for (let i = 0; i < baseSegments.length; i++) {
     if (fileSegments[i] !== baseSegments[i]) return null;
   }
@@ -89,9 +94,7 @@ export function projectKeyFromBoardPath(filePath: string, boardsFolder: string):
   // File sits directly inside boardsFolder -> Default Project '.'
   if (relativeSegments.length === 1) return '.';
   // First subfolder inside boardsFolder determines the Project (deep nesting stays grouped under it)
-  const firstSegment = relativeSegments[0];
-  const validName = normalizeProjectName(firstSegment);
-  return validName ? (`./${validName}` as ProjectKey) : '.';
+  return projectKeyFromName(relativeSegments[0]) ?? '.';
 }
 
 export function projectFolderPath(projectKey: ProjectKey, boardsFolder: string): string {

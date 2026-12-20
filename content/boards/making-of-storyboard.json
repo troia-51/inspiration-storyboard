@@ -4,7 +4,7 @@
   "title": "Build Log & Decisions",
   "description": "Step-by-step chronological visual archive of every decision, reference video/frame, rejected anti-pattern, throwaway prototype, and 11-round iteration.",
   "published": true,
-  "updatedAt": "2026-12-20T02:10:00.000Z",
+  "updatedAt": "2026-12-20T08:10:00.000Z",
   "items": [
     {
       "id": "ref-video-loop",
@@ -749,6 +749,244 @@
       "width": 220,
       "verdict": "keep",
       "rating": 5
+    },
+    {
+      "id": "step-31-obsidian-pivot",
+      "sourceKind": "screenshot",
+      "title": "31 · Rounds 13–17: Local Obsidian Plugin & Seamless Canvas",
+      "description": "Moved all user boards into local Obsidian .storyboard.md files (1 file = 1 board, Excalidraw style) so sharing the project never mixes data across users. Removed Obsidian top white bar chrome and web-only public/draft badges.",
+      "tags": [
+        "decision",
+        "obsidian",
+        "local-first"
+      ],
+      "notes": "Decision: Excalidraw-style Markdown with embedded JSON + visible wikilinks. Missed initially: Obsidian header bar cut across the top paper canvas and web public/draft pills made zero sense locally.",
+      "createdAt": "2026-12-20T08:10:00.000Z",
+      "screenshotData": {
+        "imageAsset": "/content/assets/buildlog-30-obsidian-seamless.jpg",
+        "caption": "31 · Rounds 13–17: Local Obsidian .storyboard.md & Seamless Canvas"
+      },
+      "verdict": "keep",
+      "rating": 5,
+      "x": 60,
+      "y": 5920,
+      "width": 440
+    },
+    {
+      "id": "step-32-rejected-remove-labs",
+      "sourceKind": "screenshot",
+      "title": "32 · Rejected (R19): 5 Generic Remove & Unmark/Keep/Reject Demos",
+      "description": "Tested 5 standard remove and verdict prototypes. Rejected because external × buttons caused accidental removals and Unmark/Keep/Reject felt like desktop admin controls.",
+      "tags": [
+        "rejected",
+        "prototype",
+        "verdict-ux"
+      ],
+      "notes": "What we missed: cards only need 3 intuitive modes—Highlight, Normal (on board), and Reject—not heavy text toggles.",
+      "createdAt": "2026-12-20T08:10:00.000Z",
+      "screenshotData": {
+        "imageAsset": "/content/assets/buildlog-32-rejected-remove-labs.jpg",
+        "caption": "32 · Rejected (R19): Generic Remove & Unmark/Keep/Reject Controls"
+      },
+      "verdict": "reject",
+      "x": 60,
+      "y": 6560,
+      "width": 440
+    },
+    {
+      "id": "step-33-rejected-weird-gremlin",
+      "sourceKind": "screenshot",
+      "title": "33 · Rejected (R20): Wheel Dimmer, Glass Sink & Corner Gremlin",
+      "description": "Anti-default lab explored scroll-wheel dimming, sinking cards under frosted glass, and a bottom-right corner mascot gremlin. All rejected.",
+      "tags": [
+        "rejected",
+        "prototype",
+        "anti-default"
+      ],
+      "notes": "Why rejected: user rarely uses mouse wheel or arrow keys; frosted-glass sink muted the crisp red X; corner gremlin added cognitive load with zero utility.",
+      "createdAt": "2026-12-20T08:10:00.000Z",
+      "screenshotData": {
+        "imageAsset": "/content/assets/buildlog-33-rejected-weird-gremlin.jpg",
+        "caption": "33 · Rejected (R20): Wheel Dimmer, Glass Sink & Corner Gremlin"
+      },
+      "verdict": "reject",
+      "x": 580,
+      "y": 6560,
+      "width": 440
+    },
+    {
+      "id": "step-34-kept-plunger-peel",
+      "sourceKind": "screenshot",
+      "title": "34 · Shipped (R20): Brass Plunger + Right-to-Left Peel + Excalidraw Arrows",
+      "description": "Unified top Rubber Hose brass plunger across canvas and modal (tap = Highlight/Normal, hold 440ms = big crisp red X). Added silent right-to-left curved sticker peel back to Inbox, stripped modal dock to zoom only, added Inbox delete confirmation, and shipped Excalidraw bendable + inline-labeled arrows.",
+      "tags": [
+        "decision",
+        "rubber-hose",
+        "excalidraw"
+      ],
+      "notes": "Kept: one physical gesture replaces 3-stop sliders, Source/AI/Cuts tabs, and PRINCIPLE/ANTI-PATTERN clutter.",
+      "createdAt": "2026-12-20T08:10:00.000Z",
+      "screenshotData": {
+        "imageAsset": "/content/assets/buildlog-34-kept-plunger-peel.jpg",
+        "caption": "34 · Shipped (R20): Brass Plunger, Silent Peel & Excalidraw Bend/Label"
+      },
+      "verdict": "keep",
+      "rating": 5,
+      "x": 1100,
+      "y": 6560,
+      "width": 440
+    },
+    {
+      "id": "step-35-rejected-ws-v1",
+      "sourceKind": "screenshot",
+      "title": "35 · Rejected (R21a): 5 Switcher Prototypes v1 (Missing Onboarding)",
+      "description": "Built 5 anti-default workspace switchers (brass dial, manila binders, slide rule, hand fan, studio floor zoom). Rejected because onboarding was poor—you could not tell how to return.",
+      "tags": [
+        "rejected",
+        "prototype",
+        "onboarding"
+      ],
+      "notes": "What we missed: novelty without clear return affordance fails daily use.",
+      "createdAt": "2026-12-20T08:10:00.000Z",
+      "screenshotData": {
+        "imageAsset": "/content/assets/buildlog-35-rejected-ws-v1.jpg",
+        "caption": "35 · Rejected (R21a): 5 Switcher Demos v1 (Poor Return Onboarding)"
+      },
+      "verdict": "reject",
+      "x": 60,
+      "y": 7200,
+      "width": 440
+    },
+    {
+      "id": "step-36-arc-spark-v2",
+      "sourceKind": "screenshot",
+      "title": "36 · Spark (R21b): Arc Horizontal Swipe From Switcher v2",
+      "description": "X research led to Arc browser space-switching gesture: swipe left/right directly on the project header to flip spaces with zero dropdowns.",
+      "tags": [
+        "decision",
+        "arc",
+        "gesture"
+      ],
+      "notes": "Kept the Arc horizontal swipe spark; kept iterating on how boards under each Project should appear.",
+      "createdAt": "2026-12-20T08:10:00.000Z",
+      "screenshotData": {
+        "imageAsset": "/content/assets/buildlog-36-arc-spark-v2.jpg",
+        "caption": "36 · Spark (R21b): Arc Horizontal Swipe Gesture"
+      },
+      "verdict": "keep",
+      "rating": 4,
+      "x": 580,
+      "y": 7200,
+      "width": 440
+    },
+    {
+      "id": "step-36b-rejected-v3-panel",
+      "sourceKind": "screenshot",
+      "title": "37 · Rejected (R21c): Heavy Full-Screen Dev Dashboard Panels (Rescued 1 Line)",
+      "description": "Tested 5 full-screen dev progress views. Rejected the heavy panels as unusable long-term, but extracted ONE golden element: a single vertical ink line listing boards under the Project title.",
+      "tags": [
+        "rejected",
+        "prototype",
+        "subtraction"
+      ],
+      "notes": "User insight: throw away the whole right-hand panel—keep ONLY the bare vertical line on the left.",
+      "createdAt": "2026-12-20T08:10:00.000Z",
+      "screenshotData": {
+        "imageAsset": "/content/assets/buildlog-36b-rejected-v3-panel.jpg",
+        "caption": "37 · Rejected (R21c): Heavy Dashboard Panels (Kept Only the Vertical Line)"
+      },
+      "verdict": "reject",
+      "x": 1100,
+      "y": 7200,
+      "width": 440
+    },
+    {
+      "id": "step-37-rejected-laggy-rail",
+      "sourceKind": "screenshot",
+      "title": "38 · Rejected (R22a): Laggy JS-Wheel Straight Sidebar + Dates",
+      "description": "First vertical line prototype failed on 4 counts: non-passive JS wheel interception + innerHTML rebuild + 420ms lockout felt laggy; straight line clashed with Rubber Hose; small dates were noise; boxed sidebar split the canvas.",
+      "tags": [
+        "rejected",
+        "performance",
+        "reframe"
+      ],
+      "notes": "Root cause of lag: never emulate macOS trackpad inertia on the JavaScript main thread.",
+      "createdAt": "2026-12-20T08:10:00.000Z",
+      "screenshotData": {
+        "imageAsset": "/content/assets/buildlog-37-rejected-laggy-rail.jpg",
+        "caption": "38 · Rejected (R22a): Laggy JS-Wheel Straight Sidebar & Dates"
+      },
+      "verdict": "reject",
+      "x": 1620,
+      "y": 7200,
+      "width": 440
+    },
+    {
+      "id": "step-38-reframe-120fps-hose",
+      "sourceKind": "screenshot",
+      "title": "39 · /reframe Breakthrough (R22b): 120Hz CSS Scroll Snap + Wavy Shantell Hose",
+      "description": "Reframed via Devon Govett X proof + Apple UIScrollView paging: pre-mounted side-by-side Projects in a compositor-thread CSS Scroll Snap track (scroll-snap-type: x mandatory, scroll-snap-stop: always, overscroll-behavior-x: contain, mask-image feather). Zero sidebar, zero dates, left-center Shantell Sans wavy Rubber Hose.",
+      "tags": [
+        "decision",
+        "reframe",
+        "120fps",
+        "rubber-hose"
+      ],
+      "notes": "Positioned vertically centered on the left so opening Desk Folder Inbox never covers navigation.",
+      "createdAt": "2026-12-20T08:10:00.000Z",
+      "screenshotData": {
+        "imageAsset": "/content/assets/buildlog-38-reframe-120fps-hose.jpg",
+        "caption": "39 · /reframe (R22b): Native 120Hz Scroll Snap + Left-Center Wavy Hose"
+      },
+      "verdict": "keep",
+      "rating": 5,
+      "x": 2140,
+      "y": 7200,
+      "width": 440
+    },
+    {
+      "id": "step-39-r22-shipped",
+      "sourceKind": "screenshot",
+      "title": "40 · Shipped (R22c): Project Folders, Local .md Links & Right-Click Menu",
+      "description": "Shipped 1-Project=1-folder, 1-Board=1-.storyboard.md, native ## Linked Files wikilinks, File Explorer drag-drop & Split Pane open, right-click Rename/Reveal/Move/Trash with Cmd+Z undo, and Inbox clearance.",
+      "tags": [
+        "decision",
+        "obsidian",
+        "architecture"
+      ],
+      "notes": "Caught by real screenshot inspection: position:fixed inside a transformed overlay offset the right-click menu until converted to overlay-local coords; old top-bar ellipsis rules truncated long titles.",
+      "createdAt": "2026-12-20T08:10:00.000Z",
+      "screenshotData": {
+        "imageAsset": "/content/assets/buildlog-39-r22-shipped.jpg",
+        "caption": "40 · Shipped (R22c): Project Folders, .md Linking & Right-Click Menu"
+      },
+      "verdict": "keep",
+      "rating": 5,
+      "x": 60,
+      "y": 7840,
+      "width": 440
+    },
+    {
+      "id": "step-40-r23-slim-perf",
+      "sourceKind": "screenshot",
+      "title": "41 · Shipped (R23): Slim Length-for-Width Rail (176px) + Instant Board Switch",
+      "description": "Obsidian screen recording revealed two final rough edges: 312px nav was too wide next to Obsidian File Explorer, and switching into image-heavy boards stuttered from synchronous PNG decodes + ResizeObserver reflows + lost camera state. Cut rail width to 176px (trading length for width), added Astra HeightCache + ViewportCache + rAF coalescer + async image decoding + eager Project midpoint switching.",
+      "tags": [
+        "decision",
+        "performance",
+        "prove-it"
+      ],
+      "notes": "Verified with prove-it browser text-overlap measurements, Astra blind-spot proof tests, and Gemini review.",
+      "createdAt": "2026-12-20T08:10:00.000Z",
+      "screenshotData": {
+        "imageAsset": "/content/assets/buildlog-40-r23-slim-perf.jpg",
+        "caption": "41 · Shipped (R23): Slim 176px Wavy Hose & Zero-Jump Board Switching"
+      },
+      "verdict": "keep",
+      "rating": 5,
+      "x": 580,
+      "y": 7840,
+      "width": 440
     }
   ],
   "aiNotes": [
@@ -874,6 +1112,36 @@
         "whenToUse": "Every feature edit: read matching feature file -> confirm decisions/tests -> run prove-it + verify-storyboard -> update map on drift.",
         "friction": "Live Obsidian Electron clicks, native OS file drops, and live third-party X/Pinterest scrapes stay explicitly marked manual."
       }
+    },
+    {
+      "id": "ai-r13-r18-missed",
+      "sourceItemId": "step-31-obsidian-pivot",
+      "title": "Rounds 13–18: What We Missed & Hardened",
+      "commentary": "1. Bombadil chaos testing + Mutation Testing turned every bug into a permanent property test (1,390+ green tests).\n2. Keeping web public/draft toggles inside local Obsidian vaults confused the mental model—removed in Obsidian mode.\n3. Vault installer must scan all Project subfolders by board ID so moved boards are never duplicated back at root.\n4. Vault links must be stripped from buildPublicSnapshot so private local note paths never leak.",
+      "breakdown": {
+        "sourceKind": "other",
+        "keyTakeaway": "Local-first Obsidian Markdown files + Bombadil/Mutation proofs eliminate multi-user data leaks and silent regressions.",
+        "tradeoff": "Requires careful 3-way merge and non-destructive migrations instead of overwriting files.",
+        "whenToUse": "Whenever a personal tool holds irreplaceable user notes and ships as a local Obsidian plugin."
+      },
+      "x": 580,
+      "y": 5920,
+      "width": 480
+    },
+    {
+      "id": "ai-r21-r22-missed",
+      "sourceItemId": "step-38-reframe-120fps-hose",
+      "title": "Rounds 19–22: Why 15+ Prototypes Were Killed",
+      "commentary": "1. Never fake macOS trackpad momentum in JS wheel listeners—use compositor-thread CSS Scroll Snap.\n2. Top-left navigation collided with Desk Folder Inbox; vertical left-center cleared both.\n3. Heavy dashboards and 3-stop sliders add cognitive drag—replace with one physical gesture (plunger tap/hold, silent right-to-left peel, bare wavy ink line).\n4. Screenshot verification caught fixed-in-transform menu offset and ellipsis truncation that unit tests missed.",
+      "breakdown": {
+        "sourceKind": "other",
+        "keyTakeaway": "Aggressive subtraction plus native platform primitives beat custom JS simulations every time.",
+        "tradeoff": "Demands real browser + Obsidian screen recordings to catch spatial/feel defects early.",
+        "whenToUse": "Any interactive spatial workspace where smoothness and low chrome decide daily retention."
+      },
+      "x": 1100,
+      "y": 7840,
+      "width": 490
     }
   ],
   "judgmentNotes": [
@@ -932,6 +1200,30 @@
       "y": 4750,
       "width": 410,
       "text": "My takeaway: lock the few invariants that cannot break, explore taste through real throwaway prototypes, cut AI slop ruthlessly, and prove every fix with real tests and screenshots."
+    },
+    {
+      "id": "pink-r18-invariant-take",
+      "sourceItemId": "step-31-obsidian-pivot",
+      "text": "Rule locked in R13–18: 1 board = 1 local .storyboard.md file in my Obsidian Vault. Zero shared server state, zero silent overwrites, and every fixed bug becomes a property test.",
+      "x": 1120,
+      "y": 5950,
+      "width": 390
+    },
+    {
+      "id": "pink-r20-gesture-take",
+      "sourceItemId": "step-34-kept-plunger-peel",
+      "text": "My takeaway from killing 15+ card prototypes: strip every button people have to read (Source, AI Read, PRINCIPLE, 3-stop sliders, To Inbox text). Tap plunger = Highlight, hold = big red X, peel left = back to Inbox.",
+      "x": 1620,
+      "y": 6590,
+      "width": 400
+    },
+    {
+      "id": "pink-r23-laptop-take",
+      "sourceItemId": "step-40-r23-slim-perf",
+      "text": "Screen recordings in real Obsidian caught what synthetic tests missed: 312px felt huge next to Obsidian Files, and uncached board switches jumped & stuttered. Trade width for length (176px slim hose) and cache board layout so switching feels instant.",
+      "x": 1650,
+      "y": 7860,
+      "width": 420
     }
   ],
   "connections": [
@@ -1237,6 +1529,113 @@
       "fromId": "pink-meta-takeaway",
       "toId": "ai-feature-map-overview",
       "label": "Decision north star",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-1",
+      "fromId": "ai-feature-map-overview",
+      "toId": "step-31-obsidian-pivot",
+      "label": "local vault pivot",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-2",
+      "fromId": "step-31-obsidian-pivot",
+      "toId": "ai-r13-r18-missed",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-3",
+      "fromId": "ai-r13-r18-missed",
+      "toId": "pink-r18-invariant-take",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-4",
+      "fromId": "step-31-obsidian-pivot",
+      "toId": "step-32-rejected-remove-labs",
+      "label": "remove & verdict labs",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-5",
+      "fromId": "step-32-rejected-remove-labs",
+      "toId": "step-33-rejected-weird-gremlin",
+      "label": "anti-default",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-6",
+      "fromId": "step-33-rejected-weird-gremlin",
+      "toId": "step-34-kept-plunger-peel",
+      "label": "physical gesture wins",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-7",
+      "fromId": "step-34-kept-plunger-peel",
+      "toId": "pink-r20-gesture-take",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-8",
+      "fromId": "step-32-rejected-remove-labs",
+      "toId": "step-35-rejected-ws-v1",
+      "label": "multi-project nav",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-9",
+      "fromId": "step-35-rejected-ws-v1",
+      "toId": "step-36-arc-spark-v2",
+      "label": "X Arc spark",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-10",
+      "fromId": "step-36-arc-spark-v2",
+      "toId": "step-36b-rejected-v3-panel",
+      "label": "keep only 1 line",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-11",
+      "fromId": "step-36b-rejected-v3-panel",
+      "toId": "step-37-rejected-laggy-rail",
+      "label": "too laggy + boxy",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-12",
+      "fromId": "step-37-rejected-laggy-rail",
+      "toId": "step-38-reframe-120fps-hose",
+      "label": "/reframe 120Hz",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-13",
+      "fromId": "step-38-reframe-120fps-hose",
+      "toId": "step-39-r22-shipped",
+      "label": "ship to Obsidian",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-14",
+      "fromId": "step-39-r22-shipped",
+      "toId": "step-40-r23-slim-perf",
+      "label": "length-for-width + perf",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-15",
+      "fromId": "step-40-r23-slim-perf",
+      "toId": "ai-r21-r22-missed",
+      "style": "curved"
+    },
+    {
+      "id": "edge-r23-16",
+      "fromId": "ai-r21-r22-missed",
+      "toId": "pink-r23-laptop-take",
       "style": "curved"
     }
   ],

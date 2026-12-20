@@ -1,29 +1,44 @@
 # Inspiration & Engineering Storyboard
 
-一個以本機編輯為主、發佈成只讀公開靜態網站（Vercel）嘅個人視覺靈感同工程思維畫布。
+一個同時支援 **Obsidian 本地雙向插件（`.storyboard.md`）** 同 **Vite 本機編輯器／Vercel 只讀靜態站** 嘅個人視覺靈感同工程思維無限畫布。
 
-用來收集同消化 X（工程思維、多 Agent 協作、取捨判斷）、Pinterest（設計與審美參考）同 GitHub（Skills 與項目）嘅原始視覺素材，保留原貌、避免文字轉譯折損，並喺無限點陣畫布上用連線、AI 結構拆解卡同個人判斷便簽建立脈絡。
+用來收集同消化 X（工程思維、多 Agent 協作、取捨判斷）、Pinterest（設計與審美參考）、GitHub（Skills 與項目）以及 Obsidian 本地 Markdown 筆記。系統保留原始視覺縮圖與原話，避免文字轉譯造成資訊折損，並喺無限點陣畫布上用連線、AI 結構拆解卡同個人判斷便簽建立長期脈絡。
 
 ## 核心功能
 
-- **120fps GPU 無限點陣 Storyboard 畫布（桌面端）**：純淨 `#EDEAE7` 暖紙點陣工作枱配合獨立 `will-change: transform` GPU 圖層、單幀 rAF 鏡頭管道同 78% 參考片開屏取景（平滑平移 `H`／長按 `Space`、縮放 `+`/`-`/`⌘0` 與右下角精簡縮放膠囊，已移除小地圖）。頂部為精簡懸浮 **Studio File Bar**，左上角工作區大標題支援本機即時點擊重命名，畫布分頁支援本機拖曳或 `Alt+←`/`Alt+→` 自訂排序（排喺第一位嘅畫布會自動成為重載同公開靜態站嘅預設首頁），全線原子寫入 `content/site.json`，並支援 `#board=<slug>` 深層連結；全線筆記、標題與圖說統一採用 `Shantell Sans` 英文字體並徹底移除中文字體與介面文案。
-- 喺 `Select & Drag` 模式下，**輕點粉紅便簽或藍色 AI 卡**就可以放大閱讀。本機編輯時，粉紅便簽會自動儲存，AI 評語要撳 `Edit` 再撳 `Save` 先會更新。撳 `Linked card →` 可以睇來源，撳 `Locate on board` 會將畫布鏡頭對準筆記。由卡面文字拖曳超過 4px 就可以移動卡片或連到母卡。
-- 筆記、來源卡同圖片燈箱各自支援 **75% 至 180% 縮放**。按住 `⌘` 或 `Ctrl` 再撳 `+`、`-` 或 `0`，就可以放大、縮細或重設。點擊來源卡入面嘅圖片會喺原有視窗打開燈箱，再點圖片可以切換 100% 同 175%。喺網頁版，按住 `⌘`、`Ctrl`、`Shift` 或 `Alt` 點圖片會保留瀏覽器原有嘅連結操作。撳一次 `Esc` 關燈箱，再撳多次關來源卡。
-- **拖曳疊放母→子自動連線（Drag-onto-Parent）與手繪雙翼箭嘴**：由純函式引擎 `src/core/reparenting.ts` 與 `src/core/edgeRouting.ts` 驅動，將任何卡片或筆記拖放到另一張卡片上方時會顯示深藍高亮框與 `"Drop to connect as child ↓"` 提示；放手即自動建立 `母→子` 深藍曲線、關聯 `sourceItemId`、防循環檢查並自動於母卡下方 `84px` 平衡排位，2 個以上子卡即時形成共幹分支（shared-trunk fan-out）。每條連線末端改用 Park-Miller 確定性手繪開放式雙翼鋼筆箭嘴（微彎不對稱弧線＋自然圓角筆觸），徹底取代機械實心三角形 `<marker>`。
-- **個人版 Excalidraw 手繪圖層與實時拖曳橡皮擦（`src/core/sketchGeometry.ts`）**：
-  - 採用 Park-Miller 確定性 seed 驅動嘅 RoughJS 式不完美手繪引擎（平移縮放零閃爍）：自由手繪筆（`P`）、收筆重疊手繪圓圈／橢圓（`O`，按住 `Shift` 鎖正圓）、雙筆微出角手繪方框（`R`，按住 `Shift` 鎖正方）、微彎開翼手繪箭嘴（`L`，按住 `Shift` 鎖 `15°`），配備 4 款精選紙面墨水（Crimson Red、Blueprint Navy、Charcoal Ink、Terracotta）。
-  - 實時線段碰撞橡皮擦（`E`）：拖曳經過任何筆劃或形狀會留低 Excalidraw 同款漸隱尾跡並將命中物件降至 `22%` 鬼影預覽，按住 `Alt` 可中途恢復，第一次按 `Esc` 僅取消當前擦除而不離開工具，放手批次刪除並支援 `⌘Z`／工具列 Undo 按原圖層次序完整還原。
-  - 底部浮動工具欄固定正中（`width: max-content`、`flex-shrink: 0`），打開右上角 Studio Drawer 或左側 Inbox 均維持 `0px` 位移與零壓縮。
-- **Excalidraw Riso Zine 開卡體驗 × 實時跳舞小星星合唱團 × 立體紙張接觸光影**：
-  - 頂欄保持極簡，只保留工作區標題重命名、畫布分頁同安靜嘅 `public` / `draft` 狀態掣。
-  - 點開來源卡就可以用側邊卡面、底部 dock 分頁鍵或鍵盤 `1`/`2`/`3`/`[`/`]` 喺三張卡之間切換。
-    - **Card 01（Source）**：由 `src/core/risoPaper.ts` 與 `src/core/tactileEngine.ts` 生成 Park-Miller 確定性手撕紙底邊 SVG，讓撕紙毛邊直接投射方向 04 式暖色階梯接觸陰影同柔和環境光影；懸停或點擊段落即刷上芥末黃螢光筆並爆出確定性墨點粒子，直接逐字剪存原話（反白選字唔會誤觸，刪剪報即時取消高亮）。
-    - **Card 02（AI Read）**：淡藍紫 Riso 校樣紙呈現結構化工程取捨讀解。
-    - **Card 03（Margin Cuts）**：奶油黃橫線拍紙簿（`#faf4c6`），配無邊框直寫標籤同筆記欄、微傾模切印章貼紙，以及常駐跳舞嘅 5 粒 Rubber Hose 小星星合唱團（`<hose-rating>`），點星星即喚醒／哄睡並持久化寫入卡片 `rating`（`0..5`）與公開快照。
-  - 畫布來源卡、AI 讀解卡、粉紅便簽、Manila 資料夾與開卡紙張全面統一採用暖色階梯接觸光影，令每張紙都有真實紙張厚度與浮離質感。
-- **`⌘N` 安全快捷鍵＋8 位 Rubber Hose 輪換卡通小人**：新增粉紅便簽改為 **`⌘N` / `Ctrl+N`**（停用單按 `N` 防誤觸）；引入 [`finktheartist/rubber-hose-ui`](https://github.com/finktheartist/rubber-hose-ui) 9 個 MIT 授權 24 FPS 元件，並由非重複洗牌班底 `src/core/characterCast.ts` 驅動 `RubberHoseStage`，每次新增便簽都會喺左下角輪換彈出唔同嘅 1930 年代手繪角色（多士爐 `DING!`、揮手剔號 `SPLAT!`、長號 `TOOT!`、五星踢腿 `POP!`、發光燈膽 `CLICK!`、氣球雀仔 `TWEET!`、溫度計 `PHEW!`、紅圓頂 `BOP!`）。
-- **Manila Folder 私人 Inbox 資料夾**支援收錄網址、揀圖上傳同用 `⌘V` 貼截圖。撳 `I` 或工具列嘅 Inbox 就可以直接貼網址，每次 `Drop` 成功後可以即刻貼下一條。由卡片或 `Pin` 拖到畫布就可以指定位置。拖返入 Inbox 或撳 `Esc` 可以取消拖放。直接撳 `Pin` 會將卡片放喺畫面中央，連續放入嘅卡片會逐張錯開。公開建置（`npm run build`）自動剔除 `content/inbox.json`、所有 `published: false` 草稿畫布及未被引用嘅私人圖片。
-- **響應式手機視圖（`< 768px`）**：公開網站喺手機瀏覽時自動切換為視覺卡片流，支援按畫布、來源類型、`KEEP` 標記同關鍵字搜尋（涵蓋原文、GitHub 欄位、關聯 AI 拆解與個人判斷）。
+### 1. 左中懸浮 120fps 手繪橡膠管導航（`WavyHoseNav`）與多專案資料夾
+- 徹底取消頂部狀態欄同傳統厚重 Sidebar，改為左中懸浮嘅纖幼手繪橡膠管時間線（桌面寬 `176px`、窄屏 `158px`，以縱向高度換取畫布寬度，唔會擋住左上角 Inbox 或筆記卡片）。
+- 統一採用 `Shantell Sans` 圓潤手繪無襯線字體，去掉無意義日期小字；專案大標題支援本機即時點擊重命名，站點支援拖曳排序或 `Alt+←`／`Alt+→`（同專案內相鄰換位，就算全域排序夾住其他專案都唔會跳空）。
+- 原生瀏覽器 compositor 橫向滑動（`scroll-snap-type: x mandatory` + 被動捲動監聽 + `resolveEagerProjectIndex` 滯後中點切換 + 底部連續變形圓點），支援多專案資料夾（每個 Vault 子資料夾即一個 Project），亦支援滑鼠拖曳與點圓點平滑跳轉。
+- 每個畫板站點支援右鍵或 `⋯` 呼出選單：**Rename board**（同步重命名 `.storyboard.md` 檔）、**Open as Markdown**、**Reveal in Vault**、**Move to Project**（將檔案移去另一專案資料夾）同兩步確認 **Move board to Trash**（`⌘Z` 可即時還原返原專案資料夾，原路徑被佔用時自動加編號避開覆寫）。
+
+### 2. Obsidian Excalidraw 式本地插件與雙向 Vault 連結
+- 每塊畫板對應一個獨立 `.storyboard.md` 檔案，頂部保留 YAML frontmatter（`storyboard-plugin: parsed`）、人類可讀大綱與 `## Linked Files` 雙向 `[[wikilink]]` 區塊，底部附可壓縮或純 JSON 資料塊；Obsidian 圖譜同反向連結可直接識別。
+- 所有畫板與圖片均完全存放於本機 Vault，唔依賴任何外部資料庫或帳號登入，徹底杜絕跨人資料衝突。
+- 支援從 Obsidian 檔案列表直接拖入本地 `.md`／PDF／圖片，或經工具列快速揀選器關聯筆記到畫布；點擊卡片上嘅 `[[筆記名]]` 會重用已開分頁或喺右側分欄打開，喺 Obsidian 檔案總管改名或移動檔案時，`VaultAdapter` 會即時更新畫板路徑與卡面連結，唔會斷鏈或出現 `Storyboard file not found`。
+- 透過 `obsidianLeafChrome.css` 與 CSS scope 隔離，將 Obsidian 原生頂欄透明融入暖紙點陣畫布，避免暗色主題變數滲色，並保留原生前後導航與分頁按鈕。
+
+### 3. 零卡頓切板與 120fps 無限點陣畫布（`StoryboardCanvas` + `boardSwitchCache`）
+- 採用 `#EDEAE7` 暖紙點陣背景、獨立 GPU 合成層與單幀 rAF 鏡頭管道（平移 `H`／長按 `Space`、縮放 `+`/`-`/`⌘0`、無小地圖）。
+- 引入 `src/core/boardSwitchCache.ts`（`HeightCache`、`ViewportCache`、`shouldCommitHeightPatch`、`createFrameCoalescer`），並按 `board.id` 與節點版面簽名（寬度／內容長度）嚴格隔離與失效檢查：
+  - 返回已瀏覽過嘅畫板時即時復原手動鏡頭與量度高度，消除冷啟動跳鏡與重算抖動；
+  - 離開期間如果有卡片改闊、移動或筆跡移動，未手動移動鏡頭嘅畫板會自動重新取景；
+  - 刪除最後一張便簽或 Trash 後新建同 slug 畫板時自動清走舊快取，絕唔會跨板洩漏高度或縮放倍率。
+- **拖曳疊放母→子自動連線（`reparenting.ts` + `edgeRouting.ts`）**：拖任何卡片疊到母卡上方放手即自動建立 `母→子` 深藍曲線與共幹分支（shared-trunk fan-out），末端使用 Park-Miller 確定性手繪雙翼鋼筆箭嘴。
+- **Excalidraw 式連線與箭嘴彎曲／行內文字**：點選任何連線或手繪箭嘴後，可拖曳中點手柄自由調整弧度，按 `Enter` 或雙擊直接喺線身中央打字加標籤。
+
+### 4. 個人版 Excalidraw 手繪層、橡皮擦與精簡開卡體驗
+- 確定性 RoughJS 式不完美手繪引擎（`sketchGeometry.ts`）：自由手繪筆（`P`）、橢圓／圓圈（`O`）、雙筆方框（`R`）、開翼箭嘴（`L`），配 4 色墨水與實時線段碰撞橡皮擦（`E`，附漸隱軌跡與 `Alt` 撤回擦除預覽）。
+- 底部浮動工具欄固定正中（`width: max-content`），開關 Inbox 或右鍵選單均維持零位移。
+- **精簡開卡與直覺取捨（`EvidenceDrawer` + `VerdictPlunger`）**：
+  - 去掉舊版厚重底部按鈕列與三檔滑桿，改用黃銅機械 **VerdictPlunger** 統一操作：輕點切換 **Highlight（金色重點）**／**普通模式**，長按切換 **Reject（經典手繪大紅叉）**。
+  - 從右往左物理弧度撕紙手勢（無多餘提示小字）直接將卡片撕離畫布並退回 Inbox。
+  - 支援逐字螢光筆摘錄原話到奶油黃拍紙簿與 5 粒 Rubber Hose 跳舞小星星評分（`<hose-rating>`），以及全系列卡面／筆記／燈箱 75% 至 180% 縮放（`⌘+`/`⌘-`/`⌘0`）。
+- **`⌘N` 新增個人便簽與 8 位 Rubber Hose 輪換角色**：停用單按 `N` 防誤觸，每次按 `⌘N` 都會經非重複洗牌班底（`characterCast.ts`）喺左下角輪換彈出唔同嘅 1930 年代手繪動畫角色。
+- **Manila Folder 私人 Inbox（`InboxPanel`）**：按 `I` 或工具列開啟即自動聚焦輸入框，連續 `Drop` 網址後保持聚焦；支援從卡片或 `Pin` 直接拖放到畫布指定位置，刪除 Inbox 項目設有防誤觸確認步驟。
+
+### 5. 完整決策記錄畫板（`Build Log & Decisions`）
+- 內置 `content/boards/making-of-storyboard.json`（及 Vault 內嘅 `Build Log & Decisions.storyboard.md`），完整收錄由第 1 輪至第 23 輪共 **43 張視覺節點、10 張 AI 結構讀解卡、10 張個人判斷便簽與 66 條演化連線**，涵蓋所有保留方案、被否決原型（附紅叉標記）、審美重構與多 Agent 實測踩坑紀錄。
 
 ## 快速啟動
 
@@ -31,7 +46,7 @@
 
 ```bash
 npm install
-npm run seed:x   # 擷取首批 5 條真實 X 帖、本地快取圖片並建立初始畫布
+npm run seed:x   # 擷取首批真實 X 帖、本地快取圖片並建立初始畫布
 npm run dev      # 啟動本機編輯器（預設 http://127.0.0.1:5174）
 ```
 
@@ -40,71 +55,95 @@ npm run dev      # 啟動本機編輯器（預設 http://127.0.0.1:5174）
 | 指令 | 用途 |
 |---|---|
 | `npm run dev` | 啟動本機 Storyboard 編輯器（啟用 `/__local/*` API 同 Inbox） |
-| `npm run seed:x` | 抓取種子 X 帖與圖片寫入 `content/`（冪等，唔會覆蓋已有畫布） |
-| `npm test` | 執行全部 Vitest 單元、整合同回歸測試 |
-| `npm test -- tests/round16-blindspots.test.ts` | 驗證筆記、圖片燈箱、跨分頁儲存同刪除後復原 |
-| `npm test -- tests/round17-obsidian-seamless-canvas.test.ts` | 檢查 Obsidian 頂欄同浮層嘅樣式範圍，驗證開板、⌘0 同定位筆記時嘅上下留白 |
-| `npm test -- tests/round18-inbox-ux.test.ts` | 檢查 Inbox 自動聚焦、輸入法、連續收錄、Pin 同 Web 及 Obsidian 分割畫面嘅拖放位置 |
+| `npm run typecheck` | 執行 `tsc --noEmit` 嚴格型別檢查 |
+| `npm test` | 執行全套 Vitest 單元、整合、屬性與盲點回歸測試（34 檔案，1,472 條測試） |
+| `npm test -- tests/round23-blindspots.test.ts` | 驗證切板高度／鏡頭快取隔離、捲動同步、專案換位與 Vault 改名還原 |
+| `npm test -- tests/boardSwitchCache.test.ts` | 驗證 `HeightCache`、`ViewportCache`、`shouldCommitHeightPatch` 與 rAF 合併器 |
 | `npm run build` | 執行 `tsc --noEmit` 同 Vite 靜態建置，產出只含已發佈內容嘅 `dist/` |
-| `npm run build:obsidian` | 打包離線 Obsidian 插件至 `dist-obsidian/`。畫布樣式限定於 `.sb-obsidian-root`，原生頂欄樣式只套用到 `inspiration-storyboard-view` 分頁。 |
+| `npm run build:obsidian` | 打包離線 Obsidian 插件至 `dist-obsidian/`（自動執行 CSS 作用域封裝） |
+| `npm run build:all` | 一次過檢查型別並建置 Web 靜態站與 Obsidian 插件 |
+| `node scripts/install-obsidian-vault.mjs "<Vault 路徑>"` | 安全安裝或更新 Obsidian 插件至指定 Vault（絕唔覆蓋已有 `.storyboard.md` 同 `data.json`） |
+| `node scripts/prove-it-ui.mjs` | 用真實 Chrome 檢查 `1440`／`1024`／`820` 視窗文字邊界、Inbox 零重疊、右鍵選單與切板耗時並輸出 `proof/round23/` 截圖 |
+| `npm run verify` | 執行 `scripts/verify-prove-it.mjs` 全流程真實 Chrome 互動驗證 |
 | `npm run preview` | 預覽 `dist/` 靜態公開站（`http://127.0.0.1:4173`） |
-| `npm run verify` | 執行 Playwright 真實 Chrome 端對端驗證、文字邊界量測並更新 `proof/` 截圖 |
 
 ## 目錄結構
 
 ```text
-├── content/                         # 本機可讀寫資料（Git 追蹤或按需忽略草稿）
-│   ├── site.json                    # 網站標題、副標題、個人簡介
+├── content/                         # 本機可讀寫資料
+│   ├── site.json                    # 工作區標題與畫板預設次序
 │   ├── inbox.json                   # 私人收件箱（公開建置時自動剔除）
 │   ├── boards/
-│   │   ├── agent-spec-debate.json   # 已發佈畫布（published: true）
-│   │   ├── making-of-storyboard.json # 本專案完整決策記錄、參考片循環與 11 輪迭代畫布（published: true）
+│   │   ├── agent-spec-debate.json   # 主題範例畫布（Spec First vs. Iterate Live）
+│   │   ├── making-of-storyboard.json # 本專案 23 輪完整決策記錄與被否決原型畫布（43 節點）
 │   │   └── visual-taste-draft.json  # 私人草稿範例（published: false，唔會打包入 dist）
-│   └── assets/                      # 本機快取頭像、帖文圖片與貼上截圖
+│   └── assets/                      # 本機快取頭像、帖文圖片、決策截圖與貼上截圖
 ├── docs/
-│   └── decisions-inspiration-storyboard.md  # 需求訪談決策記錄
+│   └── decisions-inspiration-storyboard.md  # 初始需求訪談決策記錄
+├── proof/                           # prove-it 真實 Chrome 多尺寸驗證截圖
 ├── public/
-│   └── rubber-hose-ui/              # MIT 授權獨立動畫元件（button / toggle / tabs / toast / tooltip + LICENSE）
+│   └── rubber-hose-ui/              # MIT 授權獨立動畫元件（9 款元件 + LICENSE）
 ├── scripts/
-│   ├── seed-real-x.mjs              # 真實 X 種子資料擷取腳本
-│   └── verify-prove-it.mjs          # 真實 Chrome 互動、文字量測、Rubber Hose 元件與截圖驗證
+│   ├── build-obsidian-plugin.mjs    # esbuild 離線打包 Obsidian 插件（main.js / styles.css / manifest.json）
+│   ├── scope-obsidian-css.mjs       # 將樣式安全封裝至 .sb-obsidian-root 避免影響 Obsidian 介面
+│   ├── install-obsidian-vault.mjs   # 安全部署插件與初始化示範畫板至本機 Vault
+│   ├── prove-it-ui.mjs              # 多尺寸真實 Chrome 文字量測、切板耗時與截圖驗證
+│   ├── verify-prove-it.mjs          # 端對端 Chrome 互動與 Rubber Hose 驗證
+│   ├── bombadil-fuzz.mjs            # Bombadil 式隨機 UI 性質亂點測試
+│   └── seed-real-x.mjs              # 真實 X 種子資料擷取腳本
 ├── src/
-│   ├── obsidian/                    # Excalidraw 式 `.storyboard.md` Obsidian 插件（VaultAdapter、離線網址剪藏、StoryboardView 與設定頁）
+│   ├── obsidian/
+│   │   ├── main.ts                  # Obsidian 插件入口、命令、Vault 檔案監聽、設定頁與分頁開啟
+│   │   ├── StoryboardView.tsx       # Obsidian ItemView 掛載容器與損壞檔案只讀復原介面
+│   │   ├── vaultAdapter.ts          # `.storyboard.md` 併發安全讀寫、三方合併、專案資料夾與改名追蹤
+│   │   ├── vaultDrop.ts             # 解析從 Obsidian File Explorer 拖入畫布嘅本地檔案與 URI
+│   │   ├── obsidianFetchers.ts      # 經 Obsidian `requestUrl` 離線擷取 X / GitHub / Pinterest 與圖片
+│   │   ├── obsidianLeafChrome.css   # 無縫融入 Obsidian 頂欄與暗色模式隔離樣式
+│   │   └── manifest.json            # Obsidian 插件清單
 │   ├── core/
-│   │   ├── types.ts                 # 核心資料型別、紅筆手繪路徑、路徑正規化與文件驗證
-│   │   ├── store.ts                 # 不可變畫布操作、連線、筆記、手繪筆跡與復原、Inbox 轉移與搜尋
-│   │   ├── inboxDrag.ts             # Inbox 拖曳門檻、放手位置換算同連續 Pin 錯位
-│   │   ├── publishFilter.ts         # 公開快照白名單過濾與引用圖片清單提取
-│   │   ├── rubberHoseBridge.ts      # SSR 安全 9 元件載入器、標籤裁剪與二次貝茲曲線平滑
+│   │   ├── types.ts                 # 核心資料型別、連線弧度、手繪筆跡、VaultLink 與文件驗證
+│   │   ├── store.ts                 # 不可變畫布操作、連線、筆記、手繪筆跡、Inbox 轉移與搜尋
+│   │   ├── boardSwitchCache.ts      # 切板高度快取、鏡頭快取、高度補丁判斷、滯後切頁與 rAF 合併器
+│   │   ├── projects.ts              # 多專案資料夾路徑解析、命名驗證與安全 Vault 路徑檢查
+│   │   ├── storyboardMarkdown.ts    # `.storyboard.md` 雙向解析、序列化與 `## Linked Files` 生成
+│   │   ├── boardOrder.ts            # 畫板自訂排序、不可變重排與公開快照次序過濾
+│   │   ├── undoHistory.ts           # 跨動作與跨畫板刪除還原堆疊及併發編輯位置協調
+│   │   ├── edgeRouting.ts           # 共幹分支（shared-trunk fan-out）、自訂彎曲弧度與手繪雙翼箭嘴
+│   │   ├── reparenting.ts           # 拖曳疊放母→子命中偵測、防循環檢查與避障平衡排位
+│   │   ├── sketchGeometry.ts        # RoughJS 風格手繪幾何（圓／框／箭嘴）、行內標籤與橡皮擦碰撞
+│   │   ├── inboxDrag.ts             # Inbox 拖曳門檻、放手座標換算與連續 Pin 錯位
+│   │   ├── indexDeck.ts             # 開卡疊層狀態機與鍵盤切卡解析
+│   │   ├── tactileEngine.ts         # 阻尼彈簧、3D 傾斜、物理撕紙與墨水粒子運算
+│   │   ├── risoPaper.ts             # 星級評分、確定性手撕紙邊與分層接觸光影
 │   │   ├── characterCast.ts         # 8 位 Rubber Hose 卡通角色非重複洗牌班底
-│   │   ├── workspaceOverlay.ts      # 嚴格互斥浮層狀態機、工具模式與鍵盤快捷鍵解析（含 ⌘N）
-│   │   ├── indexDeck.ts             # 03 Index Fan 實體三卡疊層狀態機與鍵盤翻卡（1/2/3/[/]）解析
-│   │   ├── sketchGeometry.ts        # Excalidraw／RoughJS 確定性手繪幾何（圓／框／箭嘴）、線段擦膠碰撞與漸隱軌跡
-│   │   ├── tactileEngine.ts         # 精確阻尼彈簧、3D 傾斜、撥卡物理、Park-Miller 撕紙／手繪框／墨水粒子與疊卡運算
-│   │   ├── risoPaper.ts             # 卡片星級驗證與合唱團文案、FNV-1a 確定性撕紙幾何與分層紙張光影
-│   │   ├── prototypeLab.ts          # 四方向審美實驗室不可變狀態機與網址預覽解析
-│   │   ├── boardOrder.ts            # 畫布分頁自訂排序、不可變重排與公開快照次序過濾
+│   │   ├── rubberHoseBridge.ts      # SSR 安全 Web Component 載入器
+│   │   ├── workspaceOverlay.ts      # 嚴格互斥浮層狀態機與鍵盤快捷鍵解析（含 ⌘N）
 │   │   ├── noteInspector.ts         # 縮放範圍、百分比同來源卡查找
-│   │   ├── edgeRouting.ts           # 參考片同款共幹分支（shared-trunk fan-out）、曲線路由與 Park-Miller 手繪雙翼箭嘴
-│   │   └── reparenting.ts           # 拖曳疊放母→子命中偵測、防循環檢查與 84px/44px 避障平衡排位
+│   │   ├── sourceUrlParsers.ts      # X / GitHub / Pinterest / 通用網址解析
+│   │   └── publishFilter.ts         # 公開快照白名單過濾（自動剔除草稿、Inbox 與本地 vaultLink）
 │   ├── server/
-│   │   ├── fetchers.ts              # X (FxTwitter + X Article)、GitHub、Pinterest/OG 擷取與圖片驗證
-│   │   └── localApiPlugin.ts        # Vite 本機檔案 API（/__local/*）、fs.deny 保護與靜態發佈 hook
-│   ├── api/client.ts                # 前端本機／公開工作區載入與持久化客戶端
+│   │   ├── fetchers.ts              # 本機 Web 版網址擷取與圖片驗證
+│   │   └── localApiPlugin.ts        # Vite 本機檔案 API（/__local/*）與靜態發佈 hook
+│   ├── api/
+│   │   ├── client.ts                # 本機／公開工作區客戶端
+│   │   └── storageAdapter.ts        # Web 與 Obsidian 共享儲存介面定義
 │   ├── components/
-│   │   ├── StoryboardCanvas.tsx     # 120fps GPU 點陣畫布、拖曳疊放母→子掛接、紅筆手繪、逐卡聚焦與共幹連線
+│   │   ├── WavyHoseNav.tsx          # 左中纖幼 120fps 手繪橡膠管專案與畫板導航＋右鍵選單
+│   │   ├── StoryboardCanvas.tsx     # 120fps 點陣畫布、切板快取、母子掛接、手繪層與箭嘴標籤編輯
+│   │   ├── SourceCard.tsx           # X / GitHub / Pinterest / 截圖／本地 Vault 筆記卡、物理撕紙與取捨框
+│   │   ├── VerdictPlunger.tsx       # 黃銅機械取捨按鈕（點按 Highlight／普通，長按紅叉 Reject）
+│   │   ├── NoteCard.tsx             # 淺藍紫 AI 結構讀解卡與粉紅個人判斷便簽
+│   │   ├── NoteInspector.tsx        # 筆記放大閱讀、編輯、跳轉來源與定位畫布
+│   │   ├── InspectorControls.tsx    # 共用縮放控制與快捷鍵
+│   │   ├── EvidenceDrawer.tsx       # 開卡閱讀、螢光筆摘錄、奶油黃拍紙簿與小星星合唱團
+│   │   ├── InboxPanel.tsx           # Manila Folder 私人 Inbox（自動聚焦、拖放 Pin、防誤刪確認）
 │   │   ├── RubberHoseStage.tsx      # 左下角 8 位 Rubber Hose 輪換卡通反應舞台
-│   │   ├── SourceCard.tsx           # 原生 X 卡片、GitHub、Pinterest、截圖卡、外部 ✦ 圖說與取捨標記
-│   │   ├── NoteCard.tsx             # 統一 Shantell Sans 淺藍紫 AI 協作筆記卡與粉紅手寫判斷卡
-│   │   ├── NoteInspector.tsx        # 放大閱讀同編輯筆記、跳轉來源、定位畫布
-│   │   ├── InspectorControls.tsx    # 筆記、來源卡同圖片燈箱共用嘅縮放控制同快捷鍵
-│   │   ├── workspaceEvents.ts       # 識別鍵盤同剪貼簿事件所屬嘅 Obsidian 分頁同輸入欄
-│   │   ├── EvidenceDrawer.tsx       # Excalidraw Riso Zine 手撕紙邊三卡疊層、奶油黃拍紙簿與實時 `<hose-rating>` 小星星合唱團
-│   │   ├── InboxPanel.tsx           # Manila Folder 私人 Inbox（網址收錄、貼圖、拖放同 Pin）
-│   │   └── MobileStream.tsx         # 手機端視覺卡片流與即時篩選
-│   ├── App.tsx                      # Studio File Bar（含即時重命名與 public/draft 切換）、互斥狀態機與序列化防抖儲存
-│   └── styles/app.css               # 點陣工作枱、方向 04 分層紙張接觸光影、Manila Folder 與 Riso Zine 開卡疊層
-├── tests/                           # 單元、整合同回歸測試
+│   │   ├── MobileStream.tsx         # 手機端（`< 768px`）視覺卡片流與即時篩選
+│   │   └── workspaceEvents.ts       # 多分頁事件歸屬（`isEventOwnedByShell`）與輸入欄判斷
+│   ├── App.tsx                      # 工作區狀態機、多專案協調、撤回堆疊與序列化防抖儲存
+│   └── styles/app.css               # 點陣工作枱、纖幼橡膠管導航、暖色紙張光影與開卡樣式
+├── tests/                           # 34 個 Vitest 測試檔（共 1,472 條單元／整合／盲點測試）
+├── AGENTS.md                        # 自動化守護規則與驗證對應表
 ├── DESIGN.md                        # 去 AI 味審美準則與用戶已確認設計決策
 ├── PLAN.md                          # 專案架構計劃
 └── vercel.json                      # Vercel 靜態部署設定
@@ -112,14 +151,10 @@ npm run dev      # 啟動本機編輯器（預設 http://127.0.0.1:5174）
 
 ## 配合本機 Coding Agent 生成 AI 拆解卡
 
-系統刻意唔綁定任何額外 LLM API Key。你可以喺本機開 `npm run dev` 隨手貼網址或截圖入畫布，然後直接同你常用嘅本機 Agent（例如 Antigravity、Claude Code、Codex）講：
+系統唔綁定任何付費 LLM API Key。你可以喺 Obsidian 或 `npm run dev` 隨手貼網址、截圖或本地筆記入畫布，然後直接叫你常用嘅本機 Agent 讀取對應嘅 `.storyboard.md`（或 `content/boards/<slug>.json`），按 `src/core/types.ts` 嘅 `AIBreakdown` 結構補寫 `aiNotes` 與 `connections`，儲存後即可見到淺藍紫結構拆解卡。
 
-> 讀取 `content/boards/<slug>.json`，幫新加入但未有拆解卡嘅素材寫入 `aiNotes`（遵守 `src/core/types.ts` 嘅 `AIBreakdown` 結構，按來源類型抽出關鍵取捨，每欄精簡），再補上對應 `connections`。
+## 部署到 Vercel（公開靜態站）
 
-寫入 JSON 後重載瀏覽器即可見到淺藍紫結構拆解卡。
-
-## 部署到 Vercel
-
-1. 喺本機將需要公開嘅畫布切換為「已發佈 (Public)」（或喺對應 JSON 設 `"published": true`）。
-2. 執行 `npm run build` 確認 `dist/public-data.json` 只包含已發佈畫布，且 `dist/content/assets/` 只包含已引用圖片。
-3. 推送到 Git 倉庫並連接 Vercel（已附 `vercel.json`，自動執行 `npm run build` 並發佈 `dist/`）。
+1. 喺本機將需要公開嘅畫布設為公開（或喺對應 JSON 設 `"published": true`）。
+2. 執行 `npm run build`，確認 `dist/public-data.json` 只包含已發佈畫布，且自動剔除 `inbox.json`、本地 `vaultLink` 卡片與未引用圖片。
+3. 推送到 Git 倉庫並連接 Vercel（已附 `vercel.json`，自動建置並發佈 `dist/`）。

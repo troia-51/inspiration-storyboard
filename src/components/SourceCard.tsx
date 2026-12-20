@@ -189,6 +189,8 @@ export const SourceCard: React.FC<SourceCardProps> = ({
                     className="x-avatar"
                     src={assetSrc(item.xData.avatarAsset)}
                     alt={item.xData.authorName}
+                    decoding="async"
+                    loading="lazy"
                     draggable={false}
                   />
                 ) : (
@@ -227,6 +229,8 @@ export const SourceCard: React.FC<SourceCardProps> = ({
                     className="x-article-cover"
                     src={assetSrc(item.xData.article.coverAsset)}
                     alt={item.xData.article.title}
+                    decoding="async"
+                    loading="lazy"
                     draggable={false}
                   />
                 )}
@@ -245,7 +249,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
             {item.xData.mediaAssets.length > 0 && (
               <div className={`x-media-grid count-${Math.min(item.xData.mediaAssets.length, 2)}`}>
                 {item.xData.mediaAssets.slice(0, 2).map((asset, i) => (
-                  <img key={i} className="x-media-img" src={assetSrc(asset)} alt="" draggable={false} />
+                  <img key={i} className="x-media-img" src={assetSrc(asset)} alt="" decoding="async" draggable={false} />
                 ))}
               </div>
             )}
@@ -272,7 +276,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
         ) : item.sourceKind === 'github' && item.githubData ? (
           <div className="gh-card-shell">
             {assetSrc(item.githubData.ogAsset) && (
-              <img className="gh-og-img" src={assetSrc(item.githubData.ogAsset)} alt={item.title} draggable={false} />
+              <img className="gh-og-img" src={assetSrc(item.githubData.ogAsset)} alt={item.title} decoding="async" draggable={false} />
             )}
             <div className="gh-card-body">
               <div className="gh-card-kicker">GITHUB · {item.githubData.language || 'REPO'}</div>
@@ -293,6 +297,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
                 className="visual-card-img"
                 src={assetSrc(item.thumbnailAsset || item.pinterestData?.imageAsset || item.screenshotData?.imageAsset)}
                 alt={item.title}
+                decoding="async"
                 draggable={false}
               />
             ) : (
@@ -302,7 +307,11 @@ export const SourceCard: React.FC<SourceCardProps> = ({
         ) : item.vaultLink ? (
           <div className={`vault-note-shell ${vaultFileMissing ? 'is-missing' : ''}`}>
             <div className="vault-note-kicker">
-              <span>VAULT NOTE · {item.vaultLink.path.split('.').pop()?.toLowerCase() || 'md'}</span>
+              <span>VAULT NOTE · {(() => {
+                const base = item.vaultLink.path.split('/').pop() || item.vaultLink.path;
+                const dot = base.lastIndexOf('.');
+                return dot > 0 ? base.slice(dot + 1).toLowerCase() : 'file';
+              })()}</span>
               {vaultFileMissing && <span className="vault-note-missing-badge">Missing file</span>}
             </div>
             <div className="vault-note-title-row">
@@ -329,7 +338,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
         ) : (
           <div className="generic-card-shell">
             {assetSrc(item.thumbnailAsset) && (
-              <img className="generic-card-img" src={assetSrc(item.thumbnailAsset)} alt={item.title} draggable={false} />
+              <img className="generic-card-img" src={assetSrc(item.thumbnailAsset)} alt={item.title} decoding="async" draggable={false} />
             )}
             <div className="generic-card-body">
               <div className="gh-card-kicker">{item.sourceKind.toUpperCase()}</div>

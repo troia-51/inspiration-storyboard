@@ -10,6 +10,13 @@ import type {
   Verdict,
 } from '../core/types';
 import {
+  HeightCache,
+  ViewportCache,
+  createFrameCoalescer,
+  shouldCommitHeightPatch,
+  type NodeHeights,
+} from '../core/boardSwitchCache';
+import {
   computeRoutedEdges,
   getConnectionStraightMidpoint,
   updateRoutedEdgesForMovedNodes,
@@ -47,6 +54,7 @@ export interface CanvasActions {
   focusNode: (nodeId: string) => void;
   cancelEraserDrag: () => boolean;
   abortActiveGestures: () => void;
+  evictBoardCache: (boardId: string) => void;
 }
 
 interface StoryboardCanvasProps {
@@ -249,12 +257,19 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const cameraSyncTimerRef = useRef<number | null>(null);
   const boardFitTimerRef = useRef<number | null>(null);
   const userTouchedCameraRef = useRef(false);
-  const [measuredHeights, setMeasuredHeights] = useState<Record<string, number>>(() => Object.create(null));
+  const [measuredState, setMeasuredState] = useState<{ boardId: string; heights: NodeHeights }>(() => ({
+    boardId: board.id,
+    heights: Object.create(null),
+  }));
   const [stageSize, setStageSize] = useState({ width: 1280, height: 800 });
   const stageSizeRef = useRef(stageSize);
   stageSizeRef.current = stageSize;
   const activeBoardIdRef = useRef(board.id);
   activeBoardIdRef.current = board.id;
+  const lastBoardIdRef = useRef<string | null>(null);
+  const heightCacheRef = useRef<HeightCache>(new HeightCache());
+  const heightSignaturesRef = useRef<Map<string, Map<string, string>>>(new Map());
+  const viewportCacheRef = useRef<ViewportCache>(new ViewportCache());
   const onMoveNodeRef = useRef(onMoveNode);
   onMoveNodeRef.current = onMoveNode;
   const [activeInk, setActiveInk] = useState<string>(CURATED_SKETCH_INKS[0].hex);
@@ -460,6 +475,77 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     () => [...board.items, ...board.aiNotes, ...board.judgmentNotes],
     [board.items, board.aiNotes, board.judgmentNotes],
   );
+  const allNodesRef = useRef(allNodes);
+  allNodesRef.current = allNodes;
+
+  const nodeSignatures = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of board.items) {
+      map.set(
+        item.id,
+        `i:${item.width}:${item.title.length}:${item.description?.length ?? 0}:${item.notes?.length ?? 0}:${item.thumbnailAsset ?? ''}:${item.verdict ?? ''}`,
+      );
+    }
+    for (const note of board.aiNotes) {
+      map.set(
+        note.id,
+        `a:${note.width}:${note.title?.length ?? 0}:${note.commentary?.length ?? 0}:${JSON.stringify(note.breakdown).length}`,
+      );
+    }
+    for (const note of board.judgmentNotes) {
+      map.set(note.id, `j:${note.width}:${note.text.length}`);
+    }
+    return map;
+  }, [board.items, board.aiNotes, board.judgmentNotes]);
+  const nodeSignaturesRef = useRef(nodeSignatures);
+  nodeSignaturesRef.current = nodeSignatures;
+
+  const getValidCachedHeights = useCallback(
+    (boardId: string, nodes: readonly CanvasNode[], signatures: ReadonlyMap<string, string>): NodeHeights => {
+      const liveIds = nodes.map(n => n.id);
+      const cached = heightCacheRef.current.get(boardId, liveIds);
+      const sigMap = heightSignaturesRef.current.get(boardId);
+      if (!sigMap) return cached;
+      let changed = false;
+      const filtered: Record<string, number> = Object.create(null);
+      for (const node of nodes) {
+        if (!Object.hasOwn(cached, node.id)) continue;
+        if (sigMap.get(node.id) === signatures.get(node.id)) {
+          filtered[node.id] = cached[node.id];
+        } else {
+          changed = true;
+          sigMap.delete(node.id);
+        }
+      }
+      if (!changed) return cached;
+      heightCacheRef.current.set(boardId, filtered);
+      return heightCacheRef.current.get(boardId, liveIds);
+    },
+    [],
+  );
+
+  const measuredHeights: NodeHeights = useMemo(() => {
+    if (measuredState.boardId !== board.id) {
+      return getValidCachedHeights(board.id, allNodes, nodeSignatures);
+    }
+    const sigMap = heightSignaturesRef.current.get(board.id);
+    if (!sigMap) return measuredState.heights;
+    const liveSet = new Set(allNodes.map(n => n.id));
+    let pruned: Record<string, number> | null = null;
+    for (const id of Object.keys(measuredState.heights)) {
+      if (!liveSet.has(id)) {
+        pruned ??= Object.assign(Object.create(null), measuredState.heights);
+        delete pruned![id];
+      }
+    }
+    for (const node of allNodes) {
+      if (Object.hasOwn(measuredState.heights, node.id) && sigMap.get(node.id) !== nodeSignatures.get(node.id)) {
+        pruned ??= Object.assign(Object.create(null), measuredState.heights);
+        delete pruned![node.id];
+      }
+    }
+    return pruned ?? measuredState.heights;
+  }, [measuredState, board.id, allNodes, nodeSignatures, getValidCachedHeights]);
 
   // React keys the wrappers within three separate layers. Coordinates and
   // content can change without replacing any of those DOM elements.
@@ -472,41 +558,98 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   useEffect(() => {
     const root = containerRef.current;
     if (!root) return;
-    // Retain even 1px changes locally. As with a full measurement, the next
-    // change that clears the 2px threshold publishes all the latest heights.
-    let latest: Record<string, number> | undefined;
-    const measure = (entries?: ResizeObserverEntry[]) => {
+    const liveIds = [
+      ...board.items.map(n => n.id),
+      ...board.aiNotes.map(n => n.id),
+      ...board.judgmentNotes.map(n => n.id),
+    ];
+    // Retain even 1px changes locally; coalesce bursty ResizeObserver callbacks per frame.
+    let latest: NodeHeights | undefined = getValidCachedHeights(board.id, allNodesRef.current, nodeSignaturesRef.current);
+    if (Object.keys(latest).length === 0) latest = undefined;
+    const dirtyEls = new Set<HTMLElement>();
+    let pendingFull = false;
+
+    const runMeasure = (full: boolean) => {
       const heights: Record<string, number> = Object.create(null);
       const read = (el: HTMLElement) => {
         const id = el.dataset.nodeWrapper;
         if (id) heights[id] = el.offsetHeight || 220;
       };
-      const partial = entries !== undefined && latest !== undefined;
+      const partial = !full && latest !== undefined && dirtyEls.size > 0;
       if (partial) {
-        for (const entry of entries) read(entry.target as HTMLElement);
+        dirtyEls.forEach(read);
       } else {
         root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(read);
       }
+      dirtyEls.clear();
+      pendingFull = false;
       const keys = Object.keys(heights);
+      if (keys.length === 0) {
+        if (!partial) {
+          heightCacheRef.current.set(board.id, heights);
+          heightSignaturesRef.current.delete(board.id);
+          latest = undefined;
+          setMeasuredState(prev =>
+            prev.boardId !== board.id || shouldCommitHeightPatch(prev.heights, heights, false, 2)
+              ? { boardId: board.id, heights: Object.create(null) }
+              : prev,
+          );
+        }
+        return;
+      }
       if (partial && keys.every(id => heights[id] === latest?.[id])) return;
-      const snapshot = partial ? Object.assign(Object.create(null), latest, heights) : heights;
+      let sigMap = heightSignaturesRef.current.get(board.id);
+      if (!partial || !sigMap) {
+        sigMap = new Map<string, string>();
+        heightSignaturesRef.current.set(board.id, sigMap);
+      }
+      const liveSigs = nodeSignaturesRef.current;
+      for (const id of keys) {
+        const sig = liveSigs.get(id);
+        if (sig !== undefined) sigMap.set(id, sig);
+      }
+      const snapshot = partial
+        ? heightCacheRef.current.merge(board.id, heights, liveIds)
+        : (() => {
+            heightCacheRef.current.set(board.id, heights);
+            return heightCacheRef.current.get(board.id, liveIds);
+          })();
       latest = snapshot;
-      setMeasuredHeights(prev => {
-        if ((partial || keys.length === Object.keys(prev).length) &&
-          keys.every(id => Math.abs(getMeasuredHeight(prev, id, 0) - heights[id]) < 2)) return prev;
-        return snapshot;
-      });
+      setMeasuredState(prev =>
+        prev.boardId !== board.id || shouldCommitHeightPatch(prev.heights, heights, partial, 2)
+          ? { boardId: board.id, heights: snapshot }
+          : prev,
+      );
     };
-    const raf = requestAnimationFrame(() => measure());
-    const timer = window.setTimeout(measure, 250);
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+
+    const scheduleRaf = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame
+      : (cb: () => void) => window.setTimeout(cb, 0);
+    const cancelRaf = typeof cancelAnimationFrame === 'function'
+      ? cancelAnimationFrame
+      : (id: number) => window.clearTimeout(id);
+    const coalescer = createFrameCoalescer(scheduleRaf, cancelRaf);
+
+    const scheduleFull = () => {
+      pendingFull = true;
+      coalescer.schedule(() => runMeasure(true));
+    };
+
+    scheduleFull();
+    const timer = window.setTimeout(scheduleFull, 250);
+    const ro = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(entries => {
+          for (const entry of entries) dirtyEls.add(entry.target as HTMLElement);
+          coalescer.schedule(() => runMeasure(pendingFull));
+        })
+      : null;
     if (ro) root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(el => ro.observe(el));
     return () => {
-      cancelAnimationFrame(raf);
+      coalescer.cancel();
       window.clearTimeout(timer);
       ro?.disconnect();
     };
-  }, [board.id, nodeIdKey]);
+  }, [board.id, nodeIdKey, getValidCachedHeights]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -698,6 +841,18 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     return [(lx - vp.x) / vp.scale, (ly - vp.y) / vp.scale];
   }, []);
 
+  const evictBoardCache = useCallback((targetBoardId: string) => {
+    heightCacheRef.current.delete(targetBoardId);
+    heightSignaturesRef.current.delete(targetBoardId);
+    viewportCacheRef.current.delete(targetBoardId);
+    if (lastBoardIdRef.current === targetBoardId) {
+      lastBoardIdRef.current = null;
+    }
+    setMeasuredState(prev =>
+      prev.boardId === targetBoardId ? { boardId: targetBoardId, heights: Object.create(null) } : prev,
+    );
+  }, []);
+
   useEffect(() => {
     if (!canvasActionsRef) return;
     canvasActionsRef.current = {
@@ -713,23 +868,58 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       focusNode,
       cancelEraserDrag: () => cancelEraserDragRef.current(),
       abortActiveGestures: () => abortActiveGesturesRef.current(),
+      evictBoardCache,
     };
     return () => {
       canvasActionsRef.current = null;
     };
-  }, [canvasActionsRef, clientToWorldExact, fitBoard, zoomBy, focusFrame, focusNode]);
+  }, [canvasActionsRef, clientToWorldExact, fitBoard, zoomBy, focusFrame, focusNode, evictBoardCache]);
 
-  // Apply the opening frame before the first paint, including when switching boards.
+  // Apply the opening frame (or instant cached viewport) before first paint when switching boards.
   useLayoutEffect(() => {
-    userTouchedCameraRef.current = false;
+    const prevBoardId = lastBoardIdRef.current;
+    const el = containerRef.current;
+    if (prevBoardId && prevBoardId !== board.id && el && el.clientWidth > 0 && el.clientHeight > 0) {
+      viewportCacheRef.current.set(prevBoardId, {
+        x: cameraRef.current.x,
+        y: cameraRef.current.y,
+        scale: cameraRef.current.scale,
+        userTouched: userTouchedCameraRef.current,
+        stageWidth: el.clientWidth,
+        stageHeight: el.clientHeight,
+      });
+    }
+    lastBoardIdRef.current = board.id;
+
+    const cachedHeights = getValidCachedHeights(board.id, allNodesRef.current, nodeSignaturesRef.current);
+    const hasCachedHeights = Object.keys(cachedHeights).length > 0;
+    setMeasuredState({ boardId: board.id, heights: cachedHeights });
+
+    const cachedViewport =
+      el && el.clientWidth > 0 && el.clientHeight > 0
+        ? viewportCacheRef.current.get(board.id, el.clientWidth, el.clientHeight)
+        : undefined;
+
     cancelBoardFitTimer();
-    fitBoardOpeningRef.current();
-    boardFitTimerRef.current = window.setTimeout(() => {
-      boardFitTimerRef.current = null;
-      if (!userTouchedCameraRef.current) {
-        fitBoardOpeningRef.current();
+    if (cachedViewport && cachedViewport.userTouched) {
+      userTouchedCameraRef.current = true;
+      focusIndexRef.current = -1;
+      commitCamera(
+        { x: cachedViewport.x, y: cachedViewport.y, scale: cachedViewport.scale },
+        'immediate',
+      );
+    } else {
+      userTouchedCameraRef.current = false;
+      fitBoardOpeningRef.current(hasCachedHeights ? cachedHeights : undefined);
+      if (!cachedViewport) {
+        boardFitTimerRef.current = window.setTimeout(() => {
+          boardFitTimerRef.current = null;
+          if (!userTouchedCameraRef.current) {
+            fitBoardOpeningRef.current();
+          }
+        }, 70);
       }
-    }, 70);
+    }
     return () => cancelBoardFitTimer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [board.id]);
@@ -745,10 +935,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   // Reframe late images/fonts from the observer's measurements. Opening and
   // explicit camera actions still read live layout before their first frame.
   useEffect(() => {
-    if (!userTouchedCameraRef.current && Object.keys(measuredHeights).length) {
-      fitBoardOpeningRef.current(measuredHeights);
+    if (measuredState.boardId === board.id && !userTouchedCameraRef.current && Object.keys(measuredState.heights).length) {
+      fitBoardOpeningRef.current(measuredState.heights);
     }
-  }, [measuredHeights]);
+  }, [board.id, measuredState]);
 
   useEffect(() => {
     if (focusIndexRef.current >= 0 && focusIndexRef.current < board.items.length) {

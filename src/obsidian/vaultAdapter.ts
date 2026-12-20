@@ -336,7 +336,9 @@ export function createObsidianVaultAdapter(
       const lastKnownBoard = structuredClone(board);
       let path = originalPath;
       if (!path || protectedPaths.has(path) || await host.exists(path)) {
-        const targetDir = projectFolderPath(projectKey, host.getSettings().boardsFolder);
+        const targetDir = originalPath
+          ? (originalPath.includes('/') ? originalPath.slice(0, originalPath.lastIndexOf('/')) : '')
+          : projectFolderPath(projectKey, host.getSettings().boardsFolder);
         const base = inFolder(targetDir, filenameStem(board));
         path = base + STORYBOARD_MD_SUFFIX;
         for (let i = 2; protectedPaths.has(path) || await host.exists(path); i++) {
@@ -607,9 +609,10 @@ export function createObsidianVaultAdapter(
       return withBoard(boardId, async entry => {
         if (!entry) throw new Error('Board not found');
         const updated = await saveBoard(boardId, entry, current => renameBoard(current, trimmed));
-        const latest = entries.get(boardId);
-        if (!latest || !host.renameFile) return updated;
+        if (!host.renameFile) return updated;
         return enqueue('index', async () => {
+          const latest = entries.get(boardId);
+          if (!latest) return updated;
           const file = lookup(latest);
           const dir = latest.filePath.includes('/')
             ? latest.filePath.slice(0, latest.filePath.lastIndexOf('/'))
@@ -669,6 +672,34 @@ export function createObsidianVaultAdapter(
       : undefined,
     openVaultFile: host.openVaultFile ? path => host.openVaultFile!(path) : undefined,
     vaultFileExists: path => Boolean(host.getFileByPath(path)),
-    subscribeVaultRename: host.subscribeVaultRename ? listener => host.subscribeVaultRename!(listener) : undefined,
+    subscribeVaultRename: host.subscribeVaultRename
+      ? listener => host.subscribeVaultRename!((oldPath, newPath) => {
+          const rewritePath = (candidate: string): string => {
+            if (candidate === oldPath) return newPath;
+            if (candidate.startsWith(oldPath + '/')) return newPath + candidate.slice(oldPath.length);
+            return candidate;
+          };
+          for (const entry of entries.values()) {
+            const nextPath = rewritePath(entry.filePath);
+            if (nextPath !== entry.filePath) entry.filePath = nextPath;
+          }
+          for (const deleted of deletedEntries.values()) {
+            const nextPath = rewritePath(deleted.filePath);
+            if (nextPath !== deleted.filePath) deleted.filePath = nextPath;
+          }
+          const movedNotices: Array<[string, CorruptBoardNotice]> = [];
+          for (const [key, notice] of protectedPaths.entries()) {
+            const nextPath = rewritePath(key);
+            if (nextPath !== key) {
+              protectedPaths.delete(key);
+              movedNotices.push([nextPath, { ...notice, filePath: nextPath }]);
+            }
+          }
+          for (const [nextPath, notice] of movedNotices) {
+            protectedPaths.set(nextPath, notice);
+          }
+          listener(oldPath, newPath);
+        })
+      : undefined,
   };
 }

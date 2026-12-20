@@ -471,18 +471,22 @@ describe('memoized reader and canvas behavior', () => {
     expect(path()).toBe(expected(0));
     const target = one('[data-node-wrapper="a"]');
     const notify = observers.get(target)!;
+    const resizeFrame = (el: Element) => act(async () => {
+      notify([{ target: el }]);
+      vi.advanceTimersToNextFrame();
+    });
     reads.length = 0;
     const initial = path();
     heights.a = 141;
-    await act(async () => notify([{ target }]));
+    await resizeFrame(target);
     expect(path()).toBe(initial);
     heights.b = 250;
-    await act(async () => notify([{ target: one('[data-node-wrapper="b"]') }]));
+    await resizeFrame(one('[data-node-wrapper="b"]'));
     expect(reads).toEqual(['a', 'b']);
     expect(path()).toBe(expected(0));
     reads.length = 0;
     heights.a = 170;
-    await act(async () => notify([{ target }]));
+    await resizeFrame(target);
     expect(reads).toEqual(['a']);
     expect(path()).toBe(expected(0));
     await act(async () => {
@@ -500,7 +504,7 @@ describe('memoized reader and canvas behavior', () => {
     }
     expect(reads).toEqual([]);
     heights.a = 300;
-    await act(async () => notify([{ target }]));
+    await resizeFrame(target);
     expect(reads).toEqual(['a']);
     expect(path()).toBe(expected(x));
     await act(async () => { window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })); });
