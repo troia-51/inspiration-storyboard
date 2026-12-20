@@ -14,7 +14,9 @@ export interface ProjectGroup {
   boards: BoardDocument[];
 }
 
-const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+export function isWindowsReservedStem(name: string): boolean {
+  return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
+}
 
 /**
  * Normalize a vault-relative POSIX folder path (e.g. 'Storyboard', '' for root '/').
@@ -49,7 +51,7 @@ function validateProjectName(clean: string): string | null {
   if (!clean || clean.length > 80) return null;
   if (clean.startsWith('.') || clean.endsWith('.')) return null;
   if (/[\x00-\x1f\x7f-\x9f<>:"/\\|?*#^[\]]/.test(clean)) return null;
-  if (WINDOWS_RESERVED.test(clean)) return null;
+  if (isWindowsReservedStem(clean)) return null;
   return clean;
 }
 
@@ -98,7 +100,8 @@ export function projectKeyFromBoardPath(filePath: string, boardsFolder: string):
 }
 
 export function projectFolderPath(projectKey: ProjectKey, boardsFolder: string): string {
-  const base = normalizeVaultFolder(boardsFolder) ?? '';
+  const base = normalizeVaultFolder(boardsFolder);
+  if (base === null || !isValidProjectKey(projectKey)) throw new Error('Invalid vault folder');
   if (projectKey === '.') return base;
   const sub = projectKey.slice(2);
   return base ? `${base}/${sub}` : sub;

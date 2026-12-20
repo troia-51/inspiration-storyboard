@@ -26,16 +26,6 @@
   --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-/* Optional 1930s Rubber Hose Vintage Film Paper theme toggled by real <hose-toggle> */
-.sb-app-shell.is-film-mode {
-  --canvas-bg: #ecd7ac;
-  --canvas-dot: rgba(37, 29, 22, 0.22);
-  --ink: #251d16;
-  --ink-muted: #6f5a40;
-  --surface: #fffaf0;
-  --border-soft: rgba(37, 29, 22, 0.25);
-}
-
 *, *::before, *::after {
   box-sizing: border-box;
 }
@@ -62,20 +52,6 @@ html, body, #root {
   height: 100%;
   overflow: hidden;
   background: var(--canvas-bg);
-}
-
-.sb-app-shell.is-film-mode::after {
-  content: '';
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 35;
-  background: radial-gradient(
-    ellipse 82% 78% at 50% 47%,
-    transparent 56%,
-    rgba(64, 40, 16, 0.1) 82%,
-    rgba(30, 16, 6, 0.28) 100%
-  );
 }
 
 .sb-app-shell.is-mobile {
@@ -131,31 +107,6 @@ html, body, #root {
   box-shadow: 0 3px 14px rgba(24, 22, 18, 0.07);
 }
 
-.sb-ws-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-}
-
-.sb-ws-star {
-  color: var(--navy);
-  font-size: 11px;
-  line-height: 1;
-}
-
-.sb-ws-title {
-  display: inline-flex;
-  align-items: center;
-  font-family: var(--font-note);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--ink);
-  white-space: nowrap;
-  max-width: 240px;
-}
-
 .sb-title-trigger {
   appearance: none;
   border: 1px solid transparent;
@@ -185,24 +136,6 @@ html, body, #root {
   white-space: nowrap;
 }
 
-.sb-title-pencil {
-  width: 11px;
-  height: 11px;
-  flex-shrink: 0;
-  fill: none;
-  stroke: var(--navy);
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  opacity: 0;
-  transition: opacity 0.12s ease;
-}
-
-.sb-title-trigger:hover .sb-title-pencil,
-.sb-title-trigger:focus-visible .sb-title-pencil {
-  opacity: 0.65;
-}
-
 .sb-title-input {
   width: 210px;
   max-width: 240px;
@@ -219,13 +152,6 @@ html, body, #root {
   letter-spacing: -0.01em;
   outline: none;
   box-shadow: 0 0 0 2px rgba(36, 34, 122, 0.12);
-}
-
-.sb-ws-sep {
-  color: rgba(30, 29, 27, 0.22);
-  font-size: 12.5px;
-  font-weight: 400;
-  user-select: none;
 }
 
 .sb-board-tabs {
@@ -353,148 +279,6 @@ html, body, #root {
   color: var(--crimson);
 }
 
-.sb-ws-divider {
-  width: 1px;
-  height: 14px;
-  background: rgba(30, 29, 27, 0.10);
-  margin: 0 1px;
-  flex-shrink: 0;
-}
-
-.sb-mode-pill {
-  font-family: var(--font-mono);
-  font-size: 8.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: rgba(36, 34, 122, 0.62);
-  background: transparent;
-  padding: 2px 4px;
-  border-radius: 4px;
-  flex-shrink: 0;
-}
-
-/* Quiet board publish toggle right in the top bar (replaces decorative corner orb & Studio Drawer) */
-.sb-pub-toggle {
-  appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: lowercase;
-  padding: 2px 7px;
-  border-radius: 6px;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-
-.sb-pub-toggle.is-public {
-  color: rgba(36, 34, 122, 0.72);
-}
-
-.sb-pub-toggle.is-public:hover {
-  background: var(--lavender-bg);
-  color: var(--navy);
-}
-
-.sb-pub-toggle.is-draft {
-  color: var(--crimson);
-}
-
-.sb-pub-toggle.is-draft:hover {
-  background: var(--pink-bg);
-}
-
-.sb-board-del-btn {
-  appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--ink-muted);
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-
-.sb-board-del-btn:hover:not(:disabled) {
-  background: rgba(184, 37, 95, 0.10);
-  border-color: rgba(184, 37, 95, 0.24);
-  color: var(--crimson);
-}
-
-.sb-board-del-btn:disabled {
-  opacity: 0.3;
-  cursor: not-allowed;
-}
-
-.sb-board-del-btn svg {
-  width: 13px;
-  height: 13px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.65;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.sb-board-del-confirm-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-}
-
-.sb-board-del-confirm {
-  appearance: none;
-  border: 1px solid rgba(184, 37, 95, 0.45);
-  background: var(--crimson);
-  color: #fff;
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: filter 0.12s ease;
-}
-
-.sb-board-del-confirm:hover {
-  filter: brightness(1.08);
-}
-
-.sb-board-del-cancel {
-  appearance: none;
-  border: 1px solid rgba(30, 29, 27, 0.14);
-  background: rgba(255, 255, 255, 0.8);
-  color: var(--ink-muted);
-  font-size: 12px;
-  line-height: 1;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border-radius: 999px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.sb-board-del-cancel:hover {
-  color: var(--ink);
-  border-color: rgba(30, 29, 27, 0.3);
-}
-
 .sb-new-board-pop {
   position: fixed;
   top: 50%;
@@ -538,10 +322,6 @@ html, body, #root {
   background: rgba(237, 234, 231, 0.72);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
-}
-
-.sb-app-shell.is-film-mode .sb-overlay-backdrop.is-frosted-paper {
-  background: rgba(236, 215, 172, 0.8);
 }
 
 .sb-overlay-backdrop.is-soft-scrim {
@@ -3267,12 +3047,6 @@ html, body, #root {
   padding: 6px 9px;
 }
 
-.sb-fan-deck-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
 .sb-fan-tab-btn {
   appearance: none;
   border: 1px solid rgba(30, 29, 27, 0.12);
@@ -3298,182 +3072,6 @@ html, body, #root {
   background: var(--navy);
   border-color: var(--navy);
   color: #ffffff;
-}
-
-.sb-fan-dock-sep {
-  width: 1px;
-  height: 22px;
-  background: rgba(30, 29, 27, 0.11);
-  flex-shrink: 0;
-}
-
-.sb-fan-hose-slot {
-  position: relative;
-  width: 92px;
-  height: 50px;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  overflow: visible;
-}
-
-.sb-fan-hose-slot hose-button {
-  width: 92px;
-  display: block;
-}
-
-.sb-dock-snip-pop {
-  right: 50%;
-  top: -18px;
-  margin-right: -28px;
-}
-
-/* 1930s Rubber Hose 3-Stop Gloved-Hand Lever Slider (Reject ← Board → Highlight) */
-.sb-fan-verdict-group.sb-hose-verdict-slider {
-  position: relative;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  align-items: center;
-  width: 274px;
-  height: 36px;
-  padding: 3px;
-  border-radius: 999px;
-  background: #f5efe1;
-  border: 2.2px solid #251d16;
-  box-shadow: 0 2.5px 0 #251d16, inset 0 2px 3px rgba(37, 29, 22, 0.08);
-  touch-action: pan-y;
-  cursor: ew-resize;
-  transition: background-color 180ms ease;
-}
-
-.sb-fan-verdict-group.sb-hose-verdict-slider.mode-keep {
-  background: #fff2c7;
-}
-
-.sb-fan-verdict-group.sb-hose-verdict-slider.mode-reject {
-  background: #fde4e6;
-}
-
-.sb-hose-track-ticks {
-  position: absolute;
-  left: 16.66%;
-  right: 16.66%;
-  bottom: 2px;
-  display: flex;
-  justify-content: space-between;
-  pointer-events: none;
-  z-index: 1;
-}
-
-.sb-hose-track-ticks span {
-  width: 2px;
-  height: 5px;
-  border-radius: 1px;
-  background: rgba(37, 29, 22, 0.35);
-}
-
-.sb-hose-verdict-puck {
-  position: absolute;
-  top: 2px;
-  bottom: 2px;
-  left: 2px;
-  width: calc((100% - 4px) / 3);
-  border-radius: 999px;
-  border: 2px solid #251d16;
-  background: #fffdf9;
-  box-shadow: 0 2px 0 #251d16;
-  pointer-events: none;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  padding-left: 5px;
-  transition: transform 240ms cubic-bezier(0.22, 1.28, 0.36, 1), background-color 160ms ease;
-}
-
-.sb-hose-verdict-slider.is-dragging .sb-hose-verdict-puck {
-  transition: background-color 120ms ease;
-}
-
-.sb-hose-verdict-puck.mode-keep {
-  background: linear-gradient(180deg, #ffdf85 0%, #f0b02c 100%);
-}
-
-.sb-hose-verdict-puck.mode-reject {
-  background: linear-gradient(180deg, #ef4758 0%, #d62839 100%);
-}
-
-.sb-hose-glove {
-  flex-shrink: 0;
-  transform: rotate(-8deg);
-  filter: drop-shadow(0 1px 0 rgba(37, 29, 22, 0.25));
-}
-
-.sb-hose-spark {
-  position: absolute;
-  top: -12px;
-  left: 50%;
-  transform: translateX(-50%);
-  pointer-events: none;
-}
-
-.sb-fan-verdict-group .sb-verdict-btn {
-  position: relative;
-  z-index: 3;
-  height: 100%;
-  padding: 0 6px;
-  border: none;
-  background: transparent;
-  color: rgba(37, 29, 22, 0.62);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  border-radius: 999px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  white-space: nowrap;
-  transition: color 140ms ease, padding-left 180ms ease;
-}
-
-.sb-fan-verdict-group .sb-verdict-btn:hover {
-  color: #251d16;
-}
-
-.sb-fan-verdict-group .sb-verdict-btn::before {
-  content: attr(data-glyph);
-  font-size: 10px;
-  line-height: 1;
-}
-
-.sb-fan-verdict-group .sb-verdict-btn.is-active {
-  padding-left: 19px;
-  background: transparent;
-  border-color: transparent;
-}
-
-.sb-fan-verdict-group .sb-verdict-btn.is-active::before {
-  content: none;
-}
-
-.sb-fan-verdict-group .sb-verdict-btn.is-active.v-none {
-  color: #251d16;
-}
-
-.sb-fan-verdict-group .sb-verdict-btn.is-active.v-keep {
-  color: #251d16;
-}
-
-.sb-fan-verdict-group .sb-verdict-btn.is-active.v-reject {
-  color: #ffffff;
-}
-
-.sb-verdict-glyph {
-  font-size: 10px;
-  line-height: 1;
 }
 
 /* Shared Reading Sheet Sub-components (kept clean for Index Fan cards) */
@@ -3547,50 +3145,6 @@ html, body, #root {
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--ink);
-}
-
-.sb-cat-picker {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  background: #f3f1ec;
-  border-radius: 9px;
-}
-
-.sb-cat-btn {
-  appearance: none;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  padding: 4px 8px;
-  cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-
-.sb-cat-btn:hover {
-  color: var(--ink);
-}
-
-.sb-cat-btn.is-active.cat-PRINCIPLE {
-  background: var(--navy);
-  color: #ffffff;
-}
-
-.sb-cat-btn.is-active.cat-ANTI-PATTERN {
-  background: var(--crimson);
-  color: #ffffff;
-}
-
-.sb-cat-btn.is-active.cat-TEST-NEXT {
-  background: var(--pink-bg);
-  border-color: var(--pink-border);
-  color: var(--pink-ink);
 }
 
 .sb-tear-gallery {
@@ -4451,51 +4005,6 @@ html, body, #root {
   gap: 10px;
 }
 
-.sb-verdict-btn {
-  appearance: none;
-  border: 1px solid rgba(30, 29, 27, 0.22);
-  background: #fffdf7;
-  color: var(--ink);
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 7px 6px;
-  border-radius: 7px;
-  cursor: pointer;
-}
-
-.sb-verdict-btn.is-active.v-none {
-  background: var(--ink);
-  color: #ffffff;
-}
-
-.sb-verdict-btn.is-active.v-keep {
-  background: #f0b02c;
-  border-color: #251d16;
-  color: #251d16;
-}
-
-.sb-verdict-btn.is-active.v-reject {
-  background: #d62839;
-  border-color: #251d16;
-  color: #ffffff;
-}
-
-/* Keep slider buttons transparent so the 1930s Rubber Hose gloved-hand puck shines through */
-.sb-fan-verdict-group.sb-hose-verdict-slider .sb-verdict-btn,
-.sb-fan-verdict-group.sb-hose-verdict-slider .sb-verdict-btn.is-active {
-  background: transparent;
-  border: none;
-}
-
-.sb-fan-verdict-group.sb-hose-verdict-slider .sb-verdict-btn.is-active.v-none,
-.sb-fan-verdict-group.sb-hose-verdict-slider .sb-verdict-btn.is-active.v-keep {
-  color: #251d16;
-}
-
-.sb-fan-verdict-group.sb-hose-verdict-slider .sb-verdict-btn.is-active.v-reject {
-  color: #ffffff;
-}
-
 .sb-field-input,
 .sb-field-textarea {
   width: 100%;
@@ -4694,9 +4203,6 @@ html, body, #root {
     gap: 6px;
     padding: 6px 10px;
   }
-  .sb-fan-dock-sep {
-    display: none;
-  }
 }
 
 @container (max-width: 747px) {
@@ -4747,16 +4253,6 @@ html, body, #root {
     max-width: 100%;
     padding: 8px 10px;
     gap: 8px;
-  }
-  .sb-cat-btn {
-    padding: 4px 6px;
-  }
-  .sb-fan-hose-slot {
-    width: 78px;
-    height: 44px;
-  }
-  .sb-fan-hose-slot hose-button {
-    width: 78px;
   }
   .sb-star-chorus.is-compact {
     align-items: flex-start;

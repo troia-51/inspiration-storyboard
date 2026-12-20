@@ -25,12 +25,13 @@ function publicBreakdown(data: AIBreakdown): AIBreakdown {
   }
 }
 
-function publicStroke({ id, points, color, width, kind, seed }: RedlineStroke): RedlineStroke {
+function publicStroke({ id, points, color, width, kind, seed, label }: RedlineStroke): RedlineStroke {
   const stroke: RedlineStroke = { id, points: points.map(([x, y]) => [x, y]) };
   if (color !== undefined) stroke.color = color;
   if (width !== undefined) stroke.width = width;
   if (kind !== undefined) stroke.kind = kind;
   if (seed !== undefined) stroke.seed = seed;
+  if (label !== undefined) stroke.label = label;
   return stroke;
 }
 
@@ -82,13 +83,16 @@ export function buildPublicSnapshot(site: SiteConfig, boards: BoardDocument[]): 
     const { id, slug, title, description, updatedAt } = board;
     // Strip private local Vault note cards and any notes/connections attached to them.
     const removedVaultIds = new Set(board.items.filter(item => Boolean(item.vaultLink)).map(item => item.id));
+    function publicNote(note: { sourceItemId?: string }) {
+      return note.sourceItemId === undefined || !removedVaultIds.has(note.sourceItemId);
+    }
     const items = board.items.filter(item => !item.vaultLink).map(publicItem);
     const aiNotes = board.aiNotes
-      .filter(note => !note.sourceItemId || !removedVaultIds.has(note.sourceItemId))
+      .filter(publicNote)
       .map(({ id, x, y, width, sourceItemId, title, commentary, breakdown }) =>
         ({ id, x, y, width, sourceItemId, title, commentary, breakdown: publicBreakdown(breakdown) }));
     const judgmentNotes = board.judgmentNotes
-      .filter(note => !note.sourceItemId || !removedVaultIds.has(note.sourceItemId))
+      .filter(publicNote)
       .map(({ id, x, y, width, sourceItemId, text }) =>
         ({ id, x, y, width, sourceItemId, text }));
     const keptNodeIds = new Set([
@@ -113,7 +117,7 @@ export function buildPublicSnapshot(site: SiteConfig, boards: BoardDocument[]): 
   const publicSite: SiteConfig = { title, subtitle, author, handle, bio };
   if (site.boardOrder !== undefined) {
     const publishedSlugs = new Set(published.map(board => board.slug));
-    publicSite.boardOrder = site.boardOrder.filter(slug => publishedSlugs.has(slug));
+    publicSite.boardOrder = [...new Set(site.boardOrder.filter(slug => publishedSlugs.has(slug)))];
   }
   return {
     snapshot: { mode: 'public', site: publicSite, boards: orderBoards(published, site.boardOrder), inbox: [] },

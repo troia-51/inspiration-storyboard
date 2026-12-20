@@ -151,7 +151,7 @@ export interface SiteConfig {
 }
 
 export type SiteTitlePatch = Pick<SiteConfig, 'title'>;
-export type SitePatch = { title?: string; boardOrder?: string[] };
+export type SitePatch = Partial<SiteTitlePatch & Pick<SiteConfig, 'boardOrder'>>;
 export const MAX_SITE_TITLE_LENGTH = 80;
 
 export interface WorkspaceState {
@@ -166,8 +166,13 @@ export function isValidBoardSlug(value: unknown): value is string {
 }
 
 export function isBoardOrder(value: unknown): value is string[] {
-  return Array.isArray(value) && value.length <= 200 && value.every(isValidBoardSlug) &&
-    new Set(value).size === value.length;
+  if (!Array.isArray(value) || value.length > 200) return false;
+  const seen = new Set<string>();
+  for (const slug of value) {
+    if (!isValidBoardSlug(slug) || seen.has(slug)) return false;
+    seen.add(slug);
+  }
+  return true;
 }
 
 export function isValidId(value: unknown): value is string {

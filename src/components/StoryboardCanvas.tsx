@@ -483,17 +483,26 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     for (const item of board.items) {
       map.set(
         item.id,
-        `i:${item.width}:${item.title.length}:${item.description?.length ?? 0}:${item.notes?.length ?? 0}:${item.thumbnailAsset ?? ''}:${item.verdict ?? ''}`,
+        `i:${item.width}\0${item.title}\0${item.description ?? ''}\0${item.notes ?? ''}\0${item.thumbnailAsset ?? ''}\0${item.verdict ?? ''}`,
       );
     }
     for (const note of board.aiNotes) {
+      const b = note.breakdown;
+      const bSig =
+        b.sourceKind === 'x'
+          ? `x\0${b.problem}\0${b.tradeoff}\0${b.agentPattern}\0${b.boundary}\0${b.openQuestion ?? ''}`
+          : b.sourceKind === 'pinterest'
+            ? `p\0${b.layout}\0${b.palette}\0${b.typography}\0${b.whyItWorks}`
+            : b.sourceKind === 'github'
+              ? `g\0${b.purpose}\0${b.replaces}\0${b.whenToUse}\0${b.friction}`
+              : `o\0${b.keyTakeaway}\0${b.tradeoff}\0${b.whenToUse}`;
       map.set(
         note.id,
-        `a:${note.width}:${note.title?.length ?? 0}:${note.commentary?.length ?? 0}:${JSON.stringify(note.breakdown).length}`,
+        `a:${note.width}\0${note.title ?? ''}\0${note.commentary ?? ''}\0${bSig}`,
       );
     }
     for (const note of board.judgmentNotes) {
-      map.set(note.id, `j:${note.width}:${note.text.length}`);
+      map.set(note.id, `j:${note.width}\0${note.text}`);
     }
     return map;
   }, [board.items, board.aiNotes, board.judgmentNotes]);
@@ -554,6 +563,41 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       .map(layer => layer.map(node => node.id).join(',')).join('|'),
     [board.items, board.aiNotes, board.judgmentNotes],
   );
+
+  // Re-measure any node whose content/width signature changed before paint so
+  // equal-height edits never flash back to default estimates and same-length reflows drop stale anchors.
+  useLayoutEffect(() => {
+    const root = containerRef.current;
+    if (!root || typeof root.querySelector !== 'function') return;
+    const sigMap = heightSignaturesRef.current.get(board.id);
+    if (!sigMap) return;
+    const changedIds: string[] = [];
+    for (const node of allNodesRef.current) {
+      const prevSig = sigMap.get(node.id);
+      const liveSig = nodeSignatures.get(node.id);
+      if (prevSig !== undefined && prevSig !== liveSig) {
+        changedIds.push(node.id);
+      }
+    }
+    if (changedIds.length === 0) return;
+    const patch: Record<string, number> = Object.create(null);
+    const liveIds = allNodesRef.current.map(n => n.id);
+    for (const id of changedIds) {
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(id)
+        : id.replace(/["\\]/g, '\\$&');
+      const el = root.querySelector<HTMLElement>(`[data-node-wrapper="${escaped}"]`);
+      if (el) {
+        patch[id] = el.offsetHeight || 220;
+        const liveSig = nodeSignatures.get(id);
+        if (liveSig !== undefined) sigMap.set(id, liveSig);
+      } else {
+        sigMap.delete(id);
+      }
+    }
+    const snapshot = heightCacheRef.current.merge(board.id, patch, liveIds);
+    setMeasuredState({ boardId: board.id, heights: snapshot });
+  }, [board.id, nodeSignatures]);
 
   useEffect(() => {
     const root = containerRef.current;
@@ -2006,13 +2050,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                     setEditingEdgeId(null);
                   }}
                   onKeyDown={e => {
+                    if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return;
                     if (e.key === 'Enter') {
-                      if (e.nativeEvent?.isComposing) return;
                       cancelEdgeEditRef.current = false;
                       onUpdateConnectionLabel(edge.id, edgeDraft.trim());
                       setEditingEdgeId(null);
                     } else if (e.key === 'Escape') {
-                      if (e.nativeEvent?.isComposing) return;
                       e.stopPropagation();
                       cancelEdgeEditRef.current = true;
                       setEditingEdgeId(null);
@@ -2393,13 +2436,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                             setEditingStrokeId(null);
                           }}
                           onKeyDown={e => {
+                            if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return;
                             if (e.key === 'Enter') {
-                              if (e.nativeEvent?.isComposing) return;
                               cancelStrokeEditRef.current = false;
                               onUpdateStroke?.(st.id, { label: strokeLabelDraft.trim() });
                               setEditingStrokeId(null);
                             } else if (e.key === 'Escape') {
-                              if (e.nativeEvent?.isComposing) return;
                               e.stopPropagation();
                               cancelStrokeEditRef.current = true;
                               setEditingStrokeId(null);

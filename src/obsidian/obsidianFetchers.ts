@@ -1,9 +1,10 @@
 import type { PasteImageInput } from '../api/storageAdapter';
 import { isHttpUrl, isRecord, isSourceKind } from '../core/types';
-import type { InboxItem, SourceKind, XPostData } from '../core/types';
-import { count, detectSourceKind, hostname, list, parseGitHubUrl, parseXUrl, text, xHosts } from '../core/sourceUrlParsers';
+import type { InboxItem, SourceKind } from '../core/types';
+import { detectSourceKind, text } from '../core/sourceUrlParsers';
+import { captureSource, imageDataPrefix, imageExtension, imageFailureNote, redirectLocation, responseMime } from '../core/sourceFetchCore';
 
-export { count, detectSourceKind, hostname, list, parseGitHubUrl, parseXUrl, text, xHosts };
+export * from '../core/sourceUrlParsers';
 
 interface UrlResponse {
   status: number;
@@ -97,65 +98,10 @@ async function sha256(bytes: Uint8Array<ArrayBuffer>) {
   return sha256Fallback(bytes);
 }
 
-function matches(bytes: Uint8Array, offset: number, signature: string) {
-  for (let i = 0; i < signature.length; i++) {
-    if (bytes[offset + i] !== signature.charCodeAt(i)) return false;
-  }
-  return true;
-}
-
-function findMarker(bytes: Uint8Array, start: number, marker: string) {
-  const first = marker.charCodeAt(0);
-  for (let i = bytes.indexOf(first, start); i !== -1; i = bytes.indexOf(first, i + 1)) {
-    if (matches(bytes, i, marker)) return i;
-  }
-  return -1;
-}
-
-function isWebP(bytes: Uint8Array, view: DataView) {
-  if (bytes.length <= 20 || !matches(bytes, 0, 'RIFF') || !matches(bytes, 8, 'WEBPVP8') ||
-    ![0x20, 0x4c, 0x58].includes(bytes[15])) return false;
-  const end = view.getUint32(4, true) + 8;
-  if (end === bytes.length) return view.getUint32(16, true) <= bytes.length - 20;
-  if (Math.abs(end - bytes.length) !== 1) return false;
-  // An odd final chunk may omit its pad byte from either the file or the RIFF size.
-  for (let offset = 12; offset + 8 <= bytes.length;) {
-    const size = view.getUint32(offset + 4, true);
-    const chunkEnd = offset + 8 + size;
-    if (size % 2 && chunkEnd === Math.min(end, bytes.length)) {
-      return chunkEnd === bytes.length || bytes[chunkEnd] === 0;
-    }
-    offset = chunkEnd + size % 2;
-  }
-  return false;
-}
-
-function imageType(bytes: Uint8Array) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-  if (bytes.length >= 57 && matches(bytes, 0, '\x89PNG\r\n\x1a\n\0\0\0\rIHDR') &&
-    view.getUint32(16) && view.getUint32(20) && findMarker(bytes, 33, 'IDAT') >= 0 &&
-    matches(bytes, bytes.length - 12, '\0\0\0\0IEND\xae\x42\x60\x82')) return 'png';
-  if (bytes.length >= 20 && matches(bytes, 0, '\xff\xd8\xff')) {
-    const scan = findMarker(bytes, 0, '\xff\xda');
-    if (scan >= 0 && findMarker(bytes, scan + 2, '\xff\xd9') >= 0) return 'jpeg';
-  }
-  if (bytes.length >= 26 && (matches(bytes, 0, 'GIF87a') || matches(bytes, 0, 'GIF89a')) &&
-    view.getUint16(6, true) && view.getUint16(8, true) && bytes.includes(0x2c, 13) && bytes.at(-1) === 0x3b) return 'gif';
-  if (isWebP(bytes, view)) return 'webp';
-  return null;
-}
-
-function imageExtension(bytes: Uint8Array, mime?: string) {
-  const type = imageType(bytes);
-  if (mime === 'image/jpg' || mime === 'image/pjpeg') mime = 'image/jpeg';
-  if (!type || (mime && mime !== 'application/octet-stream' && mime !== 'image/' + type)) return;
-  return type === 'jpeg' ? 'jpg' : type;
-}
-
 export function decodeDataUrlImage(dataUrl: string) {
   const invalid = new TypeError('Invalid image data URL. Paste a base64 PNG, JPEG, WebP or GIF.');
   if (typeof dataUrl !== 'string') throw invalid;
-  const prefix = /^data:(image\/(?:png|jpeg|jpg|pjpeg|webp|gif));base64,/.exec(dataUrl);
+  const prefix = imageDataPrefix(dataUrl, 'vault');
   if (!prefix) throw invalid;
   const encoded = dataUrl.slice(prefix[0].length);
   if (encoded.length > 4 * Math.ceil(MAX_BYTES / 3)) throw new RangeError('Image exceeds the 12 MiB limit.');
@@ -169,7 +115,7 @@ export function decodeDataUrlImage(dataUrl: string) {
   checkSize(binary.length);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
-  const ext = imageExtension(bytes, prefix[1]);
+  const ext = imageExtension(bytes, prefix[1], 'vault');
   if (!ext) throw new TypeError('Invalid image or mismatched image type.');
   return { bytes, ext };
 }
@@ -234,13 +180,13 @@ async function download(input: string, deps: ObsidianFetcherDeps) {
     const headers = new Headers(response.headers);
     checkSize(Number(headers.get('content-length')));
     checkSize(response.arrayBuffer.byteLength);
-    const location = headers.get('location');
-    if (location && [301, 302, 303, 307, 308].includes(response.status)) {
+    const location = redirectLocation(response.status, headers);
+    if (location) {
       url = publicUrl(location, url.href);
       continue;
     }
     if (response.status !== 200) throw new HttpError(response.status);
-    const mime = headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+    const mime = responseMime(headers);
     return { response, url: url.href, mime };
   }
   throw new Error('The site redirected too many times.');
@@ -263,40 +209,6 @@ async function metadata(url: string, deps: ObsidianFetcherDeps) {
     // Obsidian may parse JSON lazily. Keep raw response details out of user-facing errors.
   }
   throw new Error('The site returned invalid metadata.');
-}
-
-const entities = new Map(Object.entries({
-  amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', ndash: '–', mdash: '—', hellip: '…',
-  lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', copy: '©',
-}));
-
-function decodeEntities(value: string) {
-  return value.replace(/&(#[0-9]+|#x[0-9a-f]+|\w+);/gi, (whole, key: string) => {
-    if (!key.startsWith('#')) return entities.get(key.toLowerCase()) ?? whole;
-    const n = key[1].toLowerCase() === 'x' ? parseInt(key.slice(2), 16) : Number(key.slice(1));
-    return n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : whole;
-  }).trim();
-}
-
-// Read inert text only. Creating a live HTML document could trigger unguarded image requests.
-function openGraph(html: string) {
-  const meta = new Map<string, string>();
-  const page = html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
-  for (const [tag] of page.matchAll(/<meta\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi)) {
-    const attrs = new Map<string, string>();
-    for (const [, key, double, single, bare] of tag.matchAll(/\s([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
-      attrs.set(key.toLowerCase(), double ?? single ?? bare);
-    }
-    const key = (attrs.get('property') || attrs.get('name'))?.toLowerCase();
-    const value = attrs.get('content');
-    if (key && value && !meta.has(key)) meta.set(key, decodeEntities(value));
-  }
-  return {
-    title: meta.get('og:title') || meta.get('twitter:title') ||
-      decodeEntities(/<title\b[^>]*>([^<]*)<\/title>/i.exec(page)?.[1] ?? ''),
-    description: meta.get('og:description') || meta.get('description') || meta.get('twitter:description'),
-    image: meta.get('og:image') || meta.get('og:image:secure_url') || meta.get('twitter:image') || meta.get('twitter:image:src'),
-  };
 }
 
 async function saveAsset(bytes: Uint8Array, ext: string, hash: string, deps: ObsidianFetcherDeps) {
@@ -325,7 +237,7 @@ function imageCache(item: InboxItem, deps: ObsidianFetcherDeps) {
     }
     if (image) {
       const bytes = new Uint8Array(image.response.arrayBuffer);
-      const ext = imageExtension(bytes, image.mime);
+      const ext = imageExtension(bytes, image.mime, 'vault');
       if (ext) {
         const hash = await sha256(bytes);
         const path = byHash.get(hash) ?? await saveAsset(bytes, ext, hash, deps);
@@ -334,119 +246,8 @@ function imageCache(item: InboxItem, deps: ObsidianFetcherDeps) {
         return path;
       }
     }
-    item.notes = 'Some images failed to download. Try pasting a screenshot.';
+    item.notes = imageFailureNote;
     byUrl.set(url.href, undefined);
-  };
-}
-
-type CacheImage = ReturnType<typeof imageCache>;
-
-function imageUrl(value: unknown): string {
-  while (isRecord(value)) {
-    if (value.type === 'video' || value.type === 'gif') return text(value.thumbnail_url);
-    if (!isRecord(value.media_info)) {
-      return text(value.thumbnail_url) || text(value.original_img_url) || text(value.media_url_https) || text(value.url);
-    }
-    value = value.media_info;
-  }
-  return text(value);
-}
-
-function postText(tweet: Record<string, unknown>, article: Record<string, unknown> | undefined, preview: string) {
-  const caption = text(tweet.full_text) || text(tweet.text);
-  if (!article) return caption;
-  const blocks = isRecord(article.content) ? article.content.blocks : undefined;
-  const paragraphs = list(blocks).map(block => isRecord(block) ? text(block.text) : '').filter(Boolean);
-  const fullText = paragraphs.join('\n\n') || text(article.full_text) || text(article.fullText);
-  if (fullText) return fullText;
-  if (preview && (Array.isArray(blocks) || !caption || /^https?:\/\/t\.co\/\S+$/.test(caption))) return preview;
-  return caption;
-}
-
-async function captureX(
-  { handle, tweetId }: NonNullable<ReturnType<typeof parseXUrl>>, cache: CacheImage, deps: ObsidianFetcherDeps,
-) {
-  const { tweet } = await metadata('https://api.fxtwitter.com/' + handle + '/status/' + tweetId, deps);
-  if (!isRecord(tweet) || (tweet.id !== undefined && String(tweet.id) !== tweetId)) {
-    throw new Error('Could not find the requested X post.');
-  }
-  const author = isRecord(tweet.author) ? tweet.author : {};
-  const article = isRecord(tweet.article) ? tweet.article : undefined;
-  const media = isRecord(tweet.media) ? tweet.media : {};
-  const cover = imageUrl(article?.cover_media);
-  const urls = new Set<string>();
-  for (const group of [media.photos, media.all, media.videos, article?.media_entities]) {
-    for (const entry of list(group)) {
-      if (urls.size === 4) break;
-      const url = imageUrl(entry);
-      if (url && url !== cover) urls.add(url);
-    }
-  }
-
-  const name = text(author.screen_name) || handle;
-  const previewText = text(article?.preview_text);
-  const body = postText(tweet, article, previewText);
-  if (!body && !text(article?.title) && !urls.size) throw new Error('The X post is empty.');
-  const avatar = text(author.avatar_url);
-  // Reject unsafe targets before writing any other asset from this post.
-  for (const url of [avatar, cover, ...urls]) if (url) publicUrl(url);
-  const date = new Date(count(tweet.created_timestamp) * 1000);
-  const xData: XPostData = {
-    tweetId, handle: name, authorName: text(author.name) || name,
-    verified: author.verified === true || (isRecord(author.verification) && author.verification.verified === true),
-    text: body,
-    createdAt: text(tweet.created_at) || (date.getTime() ? date.toISOString() : ''),
-    metrics: {
-      replies: count(tweet.replies), reposts: count(tweet.retweets),
-      likes: count(tweet.likes), views: count(tweet.views),
-    },
-    avatarAsset: await cache(avatar),
-    mediaAssets: [],
-  };
-  if (article) xData.article = { title: text(article.title), previewText, coverAsset: await cache(cover) };
-  for (const url of urls) {
-    const asset = await cache(url);
-    if (asset && !xData.mediaAssets.includes(asset)) xData.mediaAssets.push(asset);
-  }
-  return {
-    title: xData.article?.title || body.split('\n')[0].slice(0, 120) || '@' + name,
-    thumbnailAsset: xData.article?.coverAsset ?? xData.mediaAssets[0], xData,
-  };
-}
-
-async function capturePage(url: string, cache: CacheImage, deps: ObsidianFetcherDeps) {
-  const page = await download(url, deps);
-  const { title, description, image } = openGraph(responseText(page.response));
-  if (!title && !description && !image) throw new Error('The page has no readable title, description or preview.');
-  return { title: title || url, description, thumbnailAsset: await cache(image, page.url) };
-}
-
-async function captureGitHub(
-  { owner, repo }: NonNullable<ReturnType<typeof parseGitHubUrl>>, cache: CacheImage, deps: ObsidianFetcherDeps,
-) {
-  const path = owner + '/' + repo;
-  let data;
-  try {
-    data = await metadata('https://api.github.com/repos/' + path, deps);
-  } catch (error) {
-    if (!(error instanceof HttpError) || ![403, 429].includes(error.status)) throw error;
-    const page = await capturePage('https://github.com/' + path, cache, deps);
-    return {
-      ...page,
-      githubData: { owner, repo, description: page.description ?? '', stars: 0, ogAsset: page.thumbnailAsset },
-      notes: 'GitHub API access was limited. Repository statistics are unavailable.',
-    };
-  }
-  if (!text(data.full_name) && !text(data.name)) throw new Error('Could not find the GitHub repository.');
-  const description = text(data.description);
-  const topics = list(data.topics).map(text).filter(Boolean);
-  const ogAsset = await cache('https://opengraph.githubassets.com/1/' + path);
-  return {
-    title: text(data.full_name) || path, thumbnailAsset: ogAsset, description, tags: topics,
-    githubData: {
-      owner, repo, description, topics, ogAsset, stars: count(data.stargazers_count),
-      forks: count(data.forks_count), language: text(data.language) || undefined,
-    },
   };
 }
 
@@ -459,17 +260,14 @@ export async function captureUrlInObsidian(rawUrl: string, deps: ObsidianFetcher
   const url = text(rawUrl);
   publicUrl(url);
   const item = newItem(detectSourceKind(url), url, url);
-  const cache = imageCache(item, deps);
-  const post = parseXUrl(url);
-  if (post) return Object.assign(item, await captureX(post, cache, deps));
-  const repo = parseGitHubUrl(url);
-  if (repo) return Object.assign(item, await captureGitHub(repo, cache, deps));
-
-  Object.assign(item, await capturePage(url, cache, deps));
-  if (item.sourceKind === 'pinterest') {
-    item.pinterestData = { description: item.description, imageAsset: item.thumbnailAsset };
-  }
-  return item;
+  return Object.assign(item, await captureSource(url, item.sourceKind, 'vault', {
+    metadata: input => metadata(input, deps), cacheImage: imageCache(item, deps), checkImageUrl: publicUrl,
+    isRepositoryRateLimit: error => error instanceof HttpError && [403, 429].includes(error.status),
+    async page(input) {
+      const page = await download(input, deps);
+      return { html: responseText(page.response), url: page.url };
+    },
+  }));
 }
 
 export async function captureImageInObsidian(input: PasteImageInput, deps: ObsidianFetcherDeps): Promise<InboxItem> {

@@ -148,13 +148,12 @@ export function uniqueBoardSlug(input: string, existingIdsOrSlugs: Iterable<stri
   const taken = new Set(existingIdsOrSlugs);
   const base = slugifyBoard(input);
   if (!taken.has(base)) return base;
-  for (let n = 2; n < 10_000; n++) {
+  for (let n = 2; ; n++) {
     const suffix = `-${n}`;
     const trimmedBase = base.slice(0, Math.max(1, 48 - suffix.length)).replace(/-+$/, '') || 'board';
     const candidate = `${trimmedBase}${suffix}`;
     if (!taken.has(candidate)) return candidate;
   }
-  return `board-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
 function boardHasNode(board: BoardDocument | null, nodeId: string): boolean {
@@ -239,10 +238,6 @@ export const App: React.FC<AppProps> = ({
   const [activeProjectKey, setActiveProjectKey] = useState<ProjectKey>('.');
   const [newBoardTargetProject, setNewBoardTargetProject] = useState<ProjectKey>('.');
   const [projectRevision, setProjectRevision] = useState(0);
-  const [confirmDeleteBoardId, setConfirmDeleteBoardId] = useState<string | null>(null);
-  const confirmDeleteBoardIdRef = useRef<string | null>(null);
-  confirmDeleteBoardIdRef.current = confirmDeleteBoardId;
-  const confirmDeleteTimerRef = useRef<number | null>(null);
   const inFlightDeleteRef = useRef<
     Map<string, { cancelledByUndo: boolean; succeeded: boolean | null; latestBoard: BoardDocument | null }>
   >(new Map());
@@ -345,10 +340,6 @@ export const App: React.FC<AppProps> = ({
       if (reactionTimerRef.current !== null && typeof window !== 'undefined') {
         window.clearTimeout(reactionTimerRef.current);
         reactionTimerRef.current = null;
-      }
-      if (confirmDeleteTimerRef.current !== null && typeof window !== 'undefined') {
-        window.clearTimeout(confirmDeleteTimerRef.current);
-        confirmDeleteTimerRef.current = null;
       }
       tabDragCleanupRef.current?.();
       tabDragCleanupRef.current = null;
@@ -1429,11 +1420,6 @@ export const App: React.FC<AppProps> = ({
       }
 
       if (cmd.kind === 'action') {
-        if (cmd.action.type === 'ESCAPE' && confirmDeleteBoardIdRef.current !== null) {
-          e.preventDefault();
-          clearConfirmDelete();
-          return;
-        }
         if (cmd.action.type === 'ESCAPE' && editing && interaction.overlay.kind !== 'new-board') {
           (e.target as HTMLElement | null)?.blur?.();
           return;
@@ -1803,37 +1789,8 @@ export const App: React.FC<AppProps> = ({
     }
   };
 
-  const clearConfirmDelete = useCallback(() => {
-    if (confirmDeleteTimerRef.current !== null && typeof window !== 'undefined') {
-      window.clearTimeout(confirmDeleteTimerRef.current);
-      confirmDeleteTimerRef.current = null;
-    }
-    setConfirmDeleteBoardId(null);
-  }, []);
-
-  useEffect(() => {
-    clearConfirmDelete();
-  }, [activeBoard?.id, clearConfirmDelete]);
-
-  const requestDeleteBoard = useCallback(
-    (boardId: string) => {
-      if (confirmDeleteTimerRef.current !== null && typeof window !== 'undefined') {
-        window.clearTimeout(confirmDeleteTimerRef.current);
-      }
-      setConfirmDeleteBoardId(boardId);
-      if (typeof window !== 'undefined') {
-        confirmDeleteTimerRef.current = window.setTimeout(() => {
-          confirmDeleteTimerRef.current = null;
-          setConfirmDeleteBoardId(cur => (cur === boardId ? null : cur));
-        }, 4000);
-      }
-    },
-    [],
-  );
-
   const handleDeleteBoard = useCallback(
     async (boardId: string) => {
-      clearConfirmDelete();
       const current = workspaceRef.current;
       if (!current || current.mode !== 'local' || current.boards.length <= 1) return;
       const idx = current.boards.findIndex(b => b.id === boardId);
@@ -1954,7 +1911,6 @@ export const App: React.FC<AppProps> = ({
       });
     },
     [
-      clearConfirmDelete,
       disableHashSync,
       enqueueBoardOp,
       persistSiteBoardOrder,
@@ -2333,9 +2289,6 @@ export const App: React.FC<AppProps> = ({
   const undoLabel = nextUndo?.kind === 'board-snapshot' && nextUndo.deleted
     ? `Undo ${nextUndo.deleted.kind} removal`
     : nextUndo && nextUndo.kind !== 'stroke-op' ? 'Undo last action' : 'Undo sketch';
-
-  // Keep confirmDelete helpers used if referenced by Escape handler
-  void requestDeleteBoard;
 
   return (
     <AssetResolverProvider resolver={adapter?.resolveAssetUrl}>

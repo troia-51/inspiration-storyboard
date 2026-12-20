@@ -19,19 +19,26 @@ function boxFor(boxes: Boxes, id: string) {
   return box && validBox(box) ? box : undefined;
 }
 
-export function wouldCreateCycle(board: BoardDocument, parentId: string, childId: string): boolean {
-  if (parentId === childId) return true;
+function outgoingEdges(board: BoardDocument) {
   const outgoing = new Map<string, Set<string>>();
   for (const { fromId, toId } of board.connections) {
     if (!outgoing.has(fromId)) outgoing.set(fromId, new Set());
     outgoing.get(fromId)!.add(toId);
   }
+  return outgoing;
+}
+
+function reaches(outgoing: ReadonlyMap<string, Set<string>>, childId: string, parentId: string) {
   const visited = new Set([childId]);
   for (const id of visited) {
     if (id === parentId) return true;
     for (const next of outgoing.get(id) ?? []) visited.add(next);
   }
   return false;
+}
+
+export function wouldCreateCycle(board: BoardDocument, parentId: string, childId: string): boolean {
+  return parentId === childId || reaches(outgoingEdges(board), childId, parentId);
 }
 
 export function findDropParentTarget(
@@ -114,17 +121,8 @@ export function attachChildToParent(board: BoardDocument, parentId: string, chil
   const target = nodes.get(childId);
   if (!source || !target) return board;
 
-  const outgoing = new Map<string, Set<string>>();
-  for (const { fromId, toId } of board.connections) {
-    if (!outgoing.has(fromId)) outgoing.set(fromId, new Set());
-    outgoing.get(fromId)!.add(toId);
-  }
-  // Set iteration visits new entries in insertion order, so it also serves as the BFS queue.
-  const visited = new Set([childId]);
-  for (const id of visited) {
-    if (id === parentId) return board;
-    for (const next of outgoing.get(id) ?? []) visited.add(next);
-  }
+  const outgoing = outgoingEdges(board);
+  if (reaches(outgoing, childId, parentId)) return board;
 
   const direct = outgoing.get(parentId) ?? new Set<string>();
   let result = direct.has(childId) ? board : addConnection(board, parentId, childId, undefined, 'curved');

@@ -1,3 +1,4 @@
+import { roundCoordinate } from './canvasCoordinates.ts';
 import type { DetailedHTMLProps, HTMLAttributes } from 'react';
 
 const controls = [
@@ -131,7 +132,7 @@ export function formatHoseToastMessage(raw: string, maxLen = 42): string {
 }
 
 function svgPoint(x: number, y: number): string {
-  return `${Math.round(x * 10) / 10} ${Math.round(y * 10) / 10}`;
+  return `${roundCoordinate(x)} ${roundCoordinate(y)}`;
 }
 
 export function smoothStrokeSvgPath(points: ReadonlyArray<readonly [number, number]>): string {
@@ -140,7 +141,7 @@ export function smoothStrokeSvgPath(points: ReadonlyArray<readonly [number, numb
   for (let i = 1; i < points.length - 1; i++) {
     const [x, y] = points[i];
     const [nextX, nextY] = points[i + 1];
-    path += ` Q ${svgPoint(x, y)} ${svgPoint((x + nextX) / 2, (y + nextY) / 2)}`;
+    path += ` Q ${svgPoint(x, y)} ${svgPoint(x / 2 + nextX / 2, y / 2 + nextY / 2)}`;
   }
   if (points.length > 1) path += ` L ${svgPoint(...points[points.length - 1])}`;
   return path;

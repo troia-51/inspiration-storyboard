@@ -10,6 +10,7 @@ const indexHeading = '# Storyboard Data';
 const linkedHeading = '## Linked Files';
 const filesHeading = '## Embedded Files';
 const boardHeading = '## Board Data';
+const conflictMarker = /(?:^\uFEFF?|\n)(?:<<<<<<<|=======|>>>>>>>)/;
 const conflictError = 'Unresolved merge conflict in Storyboard Markdown.';
 const validationError = 'Board Data failed BoardDocument validation.';
 
@@ -29,10 +30,17 @@ function frontmatterEnd(lines: string[]): number {
 
 export function hasStoryboardFrontmatter(markdown: string): boolean {
   if (!/^\uFEFF?---[ \t]*\r?\n/.test(markdown)) return false;
-  const lines = markdown.split(/\r?\n/);
-  const end = frontmatterEnd(lines);
-  const marker = /^storyboard-plugin[ \t]*:[ \t]+(?:parsed|"parsed"|'parsed')(?:[ \t]+#.*)?[ \t]*$/;
-  return end > 0 && lines.slice(1, end).some(line => marker.test(line));
+  let end = markdown.indexOf('\n---');
+  while (end !== -1) {
+    const newline = markdown.indexOf('\n', end + 4);
+    const lineEnd = newline === -1 ? markdown.length : newline;
+    if (/^[ \t]*\r?$/.test(markdown.slice(end + 4, lineEnd))) {
+      return /\nstoryboard-plugin[ \t]*:[ \t]+(?:parsed|"parsed"|'parsed')(?:[ \t]+#[^\r\n]*)?[ \t]*\r?(?:\n|$)/
+        .test(markdown.slice(0, end));
+    }
+    end = markdown.indexOf('\n---', end + 4);
+  }
+  return false;
 }
 
 function yamlString(value: string): string {
@@ -123,48 +131,69 @@ function vaultPath(path: string): string | undefined {
   return isVaultAssetPath(path) ? path : undefined;
 }
 
-function mapItemAssets(item: CanvasItem, map: (path: string, slot: string) => string): CanvasItem {
-  const next = { ...item };
-  const { thumbnailAsset, xData, pinterestData, githubData, screenshotData } = item;
-  if (thumbnailAsset !== undefined) next.thumbnailAsset = map(thumbnailAsset, 'thumbnail');
+// Enumeration borrows each existing field. Only rewriting supplies a destination card.
+function visitItemAssets(item: CanvasItem, visit: (path: string, id: string, slot: string, index?: number) => string,
+  dest?: CanvasItem) {
+  const { id, thumbnailAsset, xData, pinterestData, githubData, screenshotData } = item;
+  if (thumbnailAsset !== undefined) {
+    const path = visit(thumbnailAsset, id, 'thumbnail');
+    if (dest) dest.thumbnailAsset = path;
+  }
   if (xData) {
-    next.xData = { ...xData, mediaAssets: xData.mediaAssets.map((path, i) => map(path, 'media-' + i)) };
-    if (xData.avatarAsset !== undefined) next.xData.avatarAsset = map(xData.avatarAsset, 'avatar');
-    if (xData.article?.coverAsset !== undefined) {
-      next.xData.article = { ...xData.article, coverAsset: map(xData.article.coverAsset, 'cover') };
+    const copy = dest && { ...xData, mediaAssets: new Array<string>(xData.mediaAssets.length) };
+    for (let i = 0; i < xData.mediaAssets.length; i++) {
+      const path = visit(xData.mediaAssets[i], id, 'media', i);
+      if (copy) copy.mediaAssets[i] = path;
     }
+    if (xData.avatarAsset !== undefined) {
+      const path = visit(xData.avatarAsset, id, 'avatar');
+      if (copy) copy.avatarAsset = path;
+    }
+    if (xData.article?.coverAsset !== undefined) {
+      const path = visit(xData.article.coverAsset, id, 'cover');
+      if (copy) copy.article = { ...xData.article, coverAsset: path };
+    }
+    if (dest && copy) dest.xData = copy;
   }
   if (pinterestData?.imageAsset !== undefined) {
-    next.pinterestData = { ...pinterestData, imageAsset: map(pinterestData.imageAsset, 'pin') };
+    const path = visit(pinterestData.imageAsset, id, 'pin');
+    if (dest) dest.pinterestData = { ...pinterestData, imageAsset: path };
   }
   if (githubData?.ogAsset !== undefined) {
-    next.githubData = { ...githubData, ogAsset: map(githubData.ogAsset, 'og') };
+    const path = visit(githubData.ogAsset, id, 'og');
+    if (dest) dest.githubData = { ...githubData, ogAsset: path };
   }
   if (screenshotData) {
-    next.screenshotData = { ...screenshotData, imageAsset: map(screenshotData.imageAsset, 'screenshot') };
+    const path = visit(screenshotData.imageAsset, id, 'screenshot');
+    if (dest) dest.screenshotData = { ...screenshotData, imageAsset: path };
   }
-  return next;
 }
 
 function assetKeys(board: BoardDocument): Map<string, string> {
   const keys = new Map<string, string>();
-  for (const item of board.items) {
-    mapItemAssets(item, (raw, slot) => {
-      const path = vaultPath(raw);
-      if (path) {
-        // Pick the same owner of a shared image regardless of card order or filename.
-        const key = 'asset-' + item.id + '-' + slot;
-        const previous = keys.get(path);
-        if (!previous || key < previous) keys.set(path, key);
-      }
-      return raw;
-    });
+  function collect(raw: string, id: string, slot: string, index?: number) {
+    const path = vaultPath(raw);
+    if (!path) return raw;
+    const key = 'asset-' + id + '-' + slot + (index === undefined ? '' : '-' + index);
+    const previous = keys.get(path);
+    if (!previous || key < previous) keys.set(path, key);
+    return raw;
   }
+  for (const item of board.items) visitItemAssets(item, collect);
   return keys;
 }
 
 export function extractBoardAssetPaths(board: BoardDocument): string[] {
-  return [...assetKeys(board).keys()].sort();
+  const paths = new Set<string>();
+  function collect(raw: string) {
+    if (!paths.has(raw)) {
+      const path = vaultPath(raw);
+      if (path) paths.add(path);
+    }
+    return raw;
+  }
+  for (const item of board.items) visitItemAssets(item, collect);
+  return [...paths].sort();
 }
 
 /** The mapper receives the same vault-relative names as extractBoardAssetPaths. */
@@ -175,7 +204,11 @@ export function rewriteBoardAssetPaths(board: BoardDocument, mapper: (assetPath:
     const replacement = mapper(path);
     return replacement === path ? raw : replacement;
   }
-  return { ...board, items: board.items.map(item => mapItemAssets(item, rewrite)) };
+  return { ...board, items: board.items.map(item => {
+    const copy = { ...item };
+    visitItemAssets(item, rewrite, copy);
+    return copy;
+  }) };
 }
 
 // The core validator permits only simple image names and content/assets paths.
@@ -213,11 +246,10 @@ function writeMarkdown(board: BoardDocument, options: SerializeOptions, validate
   const paths = [...keys.keys()];
   const storageBoard = boardForStorage(board, keys);
   const json = JSON.stringify(storageBoard, null, 2);
-  const userNotes = options.userNotes?.trim();
+  const userNotes = options.userNotes?.trim().replace(/\r\n/g, '\n');
   if (validate) {
-    const marker = /(?:^|\r?\n)(?:<<<<<<<|=======|>>>>>>>)/;
-    if (marker.test(userNotes ?? '') || options.customFrontmatterLines?.some(line => marker.test(line)) ||
-        marker.test(json)) {
+    if (conflictMarker.test(userNotes ?? '') || options.customFrontmatterLines?.some(line => conflictMarker.test(line)) ||
+        conflictMarker.test(json)) {
       throw new Error('Cannot save storyboard: ' + conflictError);
     }
     if (!validateBoardDocument(storageBoard) || paths.some(path => !isVaultAssetPath(path))) {
@@ -233,7 +265,7 @@ function writeMarkdown(board: BoardDocument, options: SerializeOptions, validate
     for (const [run] of json.matchAll(/`{3,}/g)) length = Math.max(length, run.length + 1);
   }
   const fence = '`'.repeat(length);
-  return [
+  const prose = [
     frontmatter(board, options.extraFrontmatter, options.customFrontmatterLines),
     notice,
     userNotes,
@@ -245,8 +277,8 @@ function writeMarkdown(board: BoardDocument, options: SerializeOptions, validate
     section('## Margin Notes', board.judgmentNotes.map(note => bullet(note.text))),
     linkedFileLines.length > 0 ? section(linkedHeading, linkedFileLines) : '',
     section(filesHeading, links),
-    ['%%', boardHeading, fence + 'json', json, fence, '%%', ''].join('\n'),
   ].filter(Boolean).join('\n\n');
+  return [prose, '', '%%', boardHeading, fence + 'json', json, fence, '%%', ''].join('\n');
 }
 
 function readLinkedFiles(lines: string[], knownIds: ReadonlySet<string>, warnings: string[]): Map<string, string> {
@@ -302,35 +334,36 @@ export function parseBoardFromMarkdown(markdown: string): ParseStoryboardResult 
     return { ok: false, error, raw: markdown, conflictDetected };
   }
 
-  const lines = markdown.replace(/^\uFEFF/, '').trimEnd().split(/\r?\n/);
-  if (lines.some(line => /^(?:<<<<<<<|=======|>>>>>>>)/.test(line))) {
-    return failure(conflictError, true);
-  }
-
-  // Anchor both ends of the final comment. An earlier example in the prose must
-  // never become the recovery source when the real board has been truncated.
-  const heading = lines.lastIndexOf(boardHeading);
-  const end = lines.length - 1;
-  if (heading < 1 || lines[heading - 1] !== '%%' || lines[end] !== '%%') {
+  if (conflictMarker.test(markdown)) return failure(conflictError, true);
+  const raw = (markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown).trimEnd();
+  // Work backwards from the final comment. A fenced example in prose is not a recovery source.
+  const heading = raw.lastIndexOf('\n' + boardHeading);
+  const comment = heading - (raw.charCodeAt(heading - 1) === 13 ? 3 : 2);
+  const headingEnd = heading + 1 + boardHeading.length;
+  const opening = headingEnd + (raw.charCodeAt(headingEnd) === 13 ? 2 : 1);
+  if (comment < 0 || !raw.startsWith('%%', comment) || (comment > 0 && raw[comment - 1] !== '\n') ||
+    raw[opening - 1] !== '\n' || !raw.endsWith('\n%%')) {
     return failure('Missing or incomplete Board Data comment.');
   }
-  const opening = /^(`{3,})json[ \t]*$/.exec(lines[heading + 1]);
-  if (!opening || end <= heading + 3 || lines[end - 1].trimEnd() !== opening[1]) {
+  const jsonStart = raw.indexOf('\n', opening) + 1;
+  const closing = raw.lastIndexOf('\n', raw.length - 4) + 1;
+  const fence = /^(`{3,})json[ \t]*\r?$/.exec(raw.slice(opening, jsonStart - 1));
+  if (!fence || jsonStart <= opening || closing <= jsonStart || raw.slice(closing, -3).trimEnd() !== fence[1]) {
     return failure('Missing or incomplete Board Data JSON fence.');
   }
-
   let data: unknown;
   try {
-    data = JSON.parse(lines.slice(heading + 2, end - 1).join('\n'));
+    data = JSON.parse(raw.slice(jsonStart, closing));
   } catch {
     return failure('Malformed Board Data JSON.');
   }
   if (!validateBoardDocument(data)) return failure(validationError);
 
   const warnings: string[] = [];
+  const lines = raw.slice(0, comment).split(/\r?\n/);
   const headerEnd = frontmatterEnd(lines);
   const customFrontmatter = headerEnd > 0 ? customFields(lines.slice(1, headerEnd), managedFields(data)) : [];
-  const body = lines.slice(headerEnd + 1, heading - 1);
+  const body = lines.slice(headerEnd + 1);
   const start = body.indexOf(notice);
   const index = body.lastIndexOf(indexHeading);
   const userNotes = body.slice(start + 1, index < 0 ? body.length : index)

@@ -1,3 +1,4 @@
+import { roundCoordinate } from './canvasCoordinates.ts';
 import { seedFromItemId } from './risoPaper.ts';
 import type { Connection } from './types.ts';
 
@@ -22,7 +23,7 @@ export interface RoutedEdge {
 type Point = [x: number, y: number];
 
 function round(value: number): number {
-  return Math.round(value * 10) / 10 || 0;
+  return roundCoordinate(value) || 0;
 }
 
 function roundedPoint([x, y]: Point): Point {
@@ -45,7 +46,9 @@ export function buildHandDrawnArrowhead(endX: number, endY: number, angleRad: nu
   const overshoot = 0.4 + 0.6 * random();
 
   function point(x: number, y: number) {
-    return `${Number(x.toFixed(3))} ${Number(y.toFixed(3))}`;
+    const roundedX = Math.abs(x) < Number.MAX_SAFE_INTEGER ? Math.round(x * 1000) / 1000 : x;
+    const roundedY = Math.abs(y) < Number.MAX_SAFE_INTEGER ? Math.round(y * 1000) / 1000 : y;
+    return `${roundedX} ${roundedY}`;
   }
 
   function wing(side: -1 | 1, offset: number) {
@@ -68,31 +71,34 @@ export function buildHandDrawnArrowhead(endX: number, endY: number, angleRad: nu
 
 // Evaluate the cubic at t = 0.5, excluding the straight trunk from label placement.
 function midpoint(start: number, c1: number, c2: number, end: number): number {
-  return round((start + 3 * c1 + 3 * c2 + end) / 8);
+  return round(start / 8 + (3 / 8) * c1 + (3 / 8) * c2 + end / 8);
 }
 
-const CHORD_LENGTH = 16;
+const CHORD_LENGTH_SQ = 16 * 16;
 
 function incomingAngle(start: Point, c1: Point, c2: Point, end: Point): number {
-  // Evaluate end - B(1 - t) relative to the tip, walking backwards along the visible stroke.
-  function chord(t: number): Point {
-    const u = 1 - t;
-    const delta = (i: 0 | 1) => t ** 3 * (end[i] - start[i]) +
-      3 * t * t * u * (end[i] - c1[i]) + 3 * t * u * u * (end[i] - c2[i]);
-    return [delta(0), delta(1)];
+  const ax = end[0] - start[0], ay = end[1] - start[1];
+  const bx = end[0] - c1[0], by = end[1] - c1[1];
+  const cx = end[0] - c2[0], cy = end[1] - c2[1];
+  let dx = 0, dy = 0;
+  function chordSquared(t: number) {
+    const u = 1 - t, a = t * t * t, b = 3 * t * t * u, c = 3 * t * u * u;
+    dx = a * ax + b * bx + c * cx;
+    dy = a * ay + b * by + c * cy;
+    return dx * dx + dy * dy;
   }
 
   // Find the first 16px chord even if the curve doubles back, then refine its position.
   const step = 1 / 16;
   for (let t = step; t <= 1; t += step) {
-    if (Math.hypot(...chord(t)) < CHORD_LENGTH) continue;
+    if (chordSquared(t) < CHORD_LENGTH_SQ) continue;
     let near = t - step, far = t;
     for (let i = 0; i < 10; i++) {
       const mid = (near + far) / 2;
-      if (Math.hypot(...chord(mid)) < CHORD_LENGTH) near = mid;
+      if (chordSquared(mid) < CHORD_LENGTH_SQ) near = mid;
       else far = mid;
     }
-    const [dx, dy] = chord(far);
+    chordSquared(far);
     return Math.atan2(dy, dx);
   }
 
@@ -100,7 +106,11 @@ function incomingAngle(start: Point, c1: Point, c2: Point, end: Point): number {
 }
 
 function cubicEdge(id: string, start: Point, c1: Point, c2: Point, end: Point, trunkStart?: Point): RoutedEdge {
-  const [origin, first, second, tip] = [start, c1, c2, end].map(roundedPoint);
+  // An extreme but valid persisted offset can overflow a derived control point.
+  if (![start, c1, c2, end].every(p => Number.isFinite(p[0]) && Number.isFinite(p[1]))) {
+    return { id, d: '', arrowHeadD: '', labelX: 0, labelY: 0, isSharedTrunk: trunkStart !== undefined };
+  }
+  const origin = roundedPoint(start), first = roundedPoint(c1), second = roundedPoint(c2), tip = roundedPoint(end);
   const trunk = trunkStart ? `${roundedPoint(trunkStart).join(' ')} L ` : '';
   const angle = incomingAngle(origin, first, second, tip);
   return {
@@ -150,7 +160,7 @@ function branch(id: string, from: EdgeNodeBox, to: EdgeNodeBox, minGap: number):
   return verticalEdge(id, [sx, trunkY], [ex, ey], 1, [sx, sy]);
 }
 
-function singleEdgeAnchors(from: EdgeNodeBox, to: EdgeNodeBox): { start: Point; end: Point; horizontal: boolean } {
+function singleEdgeAnchors(from: EdgeNodeBox, to: EdgeNodeBox): { start: Point; end: Point; horizontal: boolean; down: boolean } {
   const fx = from.x + from.width / 2;
   const fy = from.y + from.height / 2;
   const tx = to.x + to.width / 2;
@@ -162,56 +172,41 @@ function singleEdgeAnchors(from: EdgeNodeBox, to: EdgeNodeBox): { start: Point; 
     let sx = dx > 0 ? from.x + from.width : from.x;
     const ex = dx > 0 ? to.x - 4 : to.x + to.width + 4;
     if (coincident([sx, fy], [ex, ty])) sx = ex - Math.sign(dx) * 4;
-    return { start: [sx, fy], end: [ex, ty], horizontal: true };
+    return { start: [sx, fy], end: [ex, ty], horizontal: true, down: dy >= 0 };
   }
 
   const down = dy >= 0;
   const sy = down ? bottomAnchorY(from) : from.y - 4;
   const ey = down ? to.y - 4 : bottomAnchorY(to);
-  return { start: [fx, sy], end: [tx, ey], horizontal: false };
+  return { start: [fx, sy], end: [tx, ey], horizontal: false, down };
 }
 
 export function getConnectionStraightMidpoint(from: EdgeNodeBox, to: EdgeNodeBox): [number, number] {
   const { start, end } = singleEdgeAnchors(from, to);
-  return [round((start[0] + end[0]) / 2), round((start[1] + end[1]) / 2)];
+  return [round(start[0] / 2 + end[0] / 2), round(start[1] / 2 + end[1] / 2)];
 }
 
 function bentEdge(id: string, from: EdgeNodeBox, to: EdgeNodeBox, bend: readonly [number, number]): RoutedEdge {
   const { start, end } = singleEdgeAnchors(from, to);
-  const midX = (start[0] + end[0]) / 2 + bend[0];
-  const midY = (start[1] + end[1]) / 2 + bend[1];
-  // Quadratic control point Q so B(0.5) passes literally through (midX, midY)
-  const qx = 2 * midX - (start[0] + end[0]) / 2;
-  const qy = 2 * midY - (start[1] + end[1]) / 2;
-  const c1: Point = [start[0] + (2 / 3) * (qx - start[0]), start[1] + (2 / 3) * (qy - start[1])];
-  const c2: Point = [end[0] + (2 / 3) * (qx - end[0]), end[1] + (2 / 3) * (qy - end[1])];
+  // Elevate the quadratic directly: C1 = (2S + E + 4*bend)/3, C2 reverses S and E.
+  function control(s: number, e: number, offset: number) {
+    const delta = e - s;
+    const third = Number.isFinite(delta) ? s + delta / 3 : (2 / 3) * s + e / 3;
+    return third + offset + offset / 3;
+  }
+  const c1: Point = [control(start[0], end[0], bend[0]), control(start[1], end[1], bend[1])];
+  const c2: Point = [control(end[0], start[0], bend[0]), control(end[1], start[1], bend[1])];
   return cubicEdge(id, start, c1, c2, end);
 }
 
 function singleEdge(id: string, from: EdgeNodeBox, to: EdgeNodeBox): RoutedEdge {
-  const fx = from.x + from.width / 2;
-  const fy = from.y + from.height / 2;
-  const tx = to.x + to.width / 2;
-  const ty = to.y + to.height / 2;
-  const dx = tx - fx;
-  const dy = ty - fy;
-
-  // Keep exact 55% ties vertical, even when multiplying by 0.55 would round up.
-  if (Math.abs(dy) * 100 < Math.abs(dx) * 55) {
-    let sx = dx > 0 ? from.x + from.width : from.x;
-    const ex = dx > 0 ? to.x - 4 : to.x + to.width + 4;
-    if (coincident([sx, fy], [ex, ty])) sx = ex - Math.sign(dx) * 4;
-    const span = ex - sx;
-    const dist = Math.hypot(span, ty - fy);
-    // Keep the handles in order even when the facing sides touch or overlap.
-    const bend = Math.sign(span) * Math.min(Math.abs(span) / 2, 54, Math.max(18, dist * 0.22));
-    return cubicEdge(id, [sx, fy], [sx + bend, fy], [ex - bend, ty], [ex, ty]);
-  }
-
-  const down = dy >= 0;
-  const sy = down ? bottomAnchorY(from) : from.y - 4;
-  const ey = down ? to.y - 4 : bottomAnchorY(to);
-  return verticalEdge(id, [fx, sy], [tx, ey], down ? 1 : -1);
+  const { start, end, horizontal, down } = singleEdgeAnchors(from, to);
+  if (!horizontal) return verticalEdge(id, start, end, down ? 1 : -1);
+  const [sx, sy] = start, [ex, ey] = end;
+  const span = ex - sx, dist = Math.hypot(span, ey - sy);
+  // Keep the handles in order even when the facing sides touch or overlap.
+  const bend = Math.sign(span) * Math.min(Math.abs(span) / 2, 54, Math.max(18, dist * 0.22));
+  return cubicEdge(id, start, [sx + bend, sy], [ex - bend, ey], end);
 }
 
 interface FanOut {
@@ -281,7 +276,7 @@ export function computeRoutedEdges(connections: readonly Connection[],
   return routed;
 }
 
-/** Pass the previous frame, the same immutable connections and every changed box ID. */
+/** Pass the previous frame, the same immutable connections and every box ID whose geometry changed. */
 export function updateRoutedEdgesForMovedNodes(previous: readonly RoutedEdge[], connections: readonly Connection[],
   boxes: Readonly<Record<string, EdgeNodeBox>>, movedNodeIds: Iterable<string>): RoutedEdge[] {
   const topology = topologies.get(previous);
@@ -290,28 +285,31 @@ export function updateRoutedEdgesForMovedNodes(previous: readonly RoutedEdge[], 
     return computeRoutedEdges(connections, boxes);
   }
   const nodes = topology.nodes ??= indexConnections(connections);
+  // Even an endpoint outside the moved fan-outs can disappear and shift route indices.
+  for (const id of nodes.keys()) {
+    if (!Object.hasOwn(boxes, id) || !boxes[id]) return computeRoutedEdges(connections, boxes);
+  }
   const affected = new Set<number>();
   const parents = new Set<string>();
   for (const id of movedNodeIds) {
     const node = nodes.get(id);
     if (!node) continue;
-    if (!Object.hasOwn(boxes, id) || !boxes[id]) return computeRoutedEdges(connections, boxes);
     for (const i of node.outgoing) affected.add(i);
     for (const i of node.incoming) {
       affected.add(i);
       const { fromId } = connections[i];
-      if (!Object.hasOwn(boxes, fromId) || !boxes[fromId]) return computeRoutedEdges(connections, boxes);
       // A child can join a trunk, change its length, or leave it altogether.
-      if (previous[i].isSharedTrunk || isDownward(boxes[fromId], boxes[id])) parents.add(fromId);
+      if (!connections[i].bend && (previous[i].isSharedTrunk || isDownward(boxes[fromId], boxes[id]))) parents.add(fromId);
     }
   }
   for (const parent of parents) {
     for (const i of nodes.get(parent)!.outgoing) {
-      if (isDownward(boxes[parent], boxes[connections[i].toId])) affected.add(i);
+      if (!connections[i].bend && isDownward(boxes[parent], boxes[connections[i].toId])) affected.add(i);
     }
   }
 
   const changed = routeConnections(Array.from(affected, i => connections[i]), boxes);
+  if (changed.length !== affected.size) return computeRoutedEdges(connections, boxes);
   const next = previous.slice();
   let j = 0;
   for (const i of affected) next[i] = changed[j++];

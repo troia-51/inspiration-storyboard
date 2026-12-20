@@ -1,3 +1,4 @@
+import { roundCoordinate } from './canvasCoordinates.ts';
 import type {
   AINoteCard, BoardDocument, CanvasItem, CanvasNode, Connection, InboxItem,
   JudgmentNoteCard, RedlineStroke, SourceKind, StarRating, Verdict,
@@ -123,7 +124,7 @@ export function updateConnectionBend(
 ): BoardDocument {
   const normalized: [number, number] | undefined =
     bend && Number.isFinite(bend[0]) && Number.isFinite(bend[1]) && (Math.abs(bend[0]) > 1 || Math.abs(bend[1]) > 1)
-      ? [Math.round(bend[0] * 10) / 10, Math.round(bend[1] * 10) / 10]
+      ? [roundCoordinate(bend[0]), roundCoordinate(bend[1])]
       : undefined;
   let changed = false;
   const connections = board.connections.map(edge => {
@@ -336,14 +337,15 @@ export function addVaultLinkItem(
   };
 }
 
-export function rewriteVaultLinkPath(board: BoardDocument, oldPath: string, newPath: string): BoardDocument {
+export function rewriteVaultLinkPath(board: BoardDocument, oldPath: string, newPath: string,
+  itemIds?: ReadonlySet<string>): BoardDocument {
   const cleanOld = normalizeVaultLinkPath(oldPath);
   const cleanNew = normalizeVaultLinkPath(newPath);
   if (!cleanOld || !cleanNew || cleanOld === cleanNew) return board;
   let changed = false;
   const prefix = cleanOld + '/';
   const items = board.items.map(item => {
-    if (!item.vaultLink) return item;
+    if (!item.vaultLink || (itemIds && !itemIds.has(item.id))) return item;
     const current = item.vaultLink.path;
     let nextPath: string | null = null;
     if (current === cleanOld) {
@@ -351,7 +353,7 @@ export function rewriteVaultLinkPath(board: BoardDocument, oldPath: string, newP
     } else if (current.startsWith(prefix)) {
       nextPath = cleanNew + current.slice(cleanOld.length);
     }
-    if (!nextPath) return item;
+    if (!nextPath || normalizeVaultLinkPath(nextPath) !== nextPath) return item;
     changed = true;
     const oldAutoTitle = fileTitleFromVaultPath(current);
     const nextTitle = item.title === oldAutoTitle ? fileTitleFromVaultPath(nextPath) : item.title;
@@ -387,6 +389,7 @@ function matchingNotes(board: BoardDocument, query: string) {
     matches.add(note.id);
     if (note.sourceItemId) sources.add(note.sourceItemId);
   }
+  if (!matches.size) return sources;
   for (const { fromId, toId } of board.connections) {
     if (matches.has(fromId)) sources.add(toId);
     if (matches.has(toId)) sources.add(fromId);
@@ -396,20 +399,30 @@ function matchingNotes(board: BoardDocument, query: string) {
 
 export function filterItemsForStream(boards: BoardDocument[], filters: StreamFilters = {}) {
   const { boardId, sourceKind, verdict } = filters;
-  const query = filters.query?.trim().toLowerCase();
-  return boards.flatMap(board => {
-    if (boardId && boardId !== 'all' && board.id !== boardId) return [];
-    const linked = query ? matchingNotes(board, query) : undefined;
-    return board.items.filter(item => {
-      if (sourceKind && sourceKind !== 'all' && item.sourceKind !== sourceKind) return false;
-      if (verdict && verdict !== 'all' && item.verdict !== verdict) return false;
-      if (!query || linked?.has(item.id)) return true;
-      const { xData, githubData } = item;
-      return [item.title, item.description, item.notes, ...item.tags, item.screenshotData?.caption,
-        xData?.text, xData?.authorName, xData && '@' + xData.handle, xData?.article?.title,
-        xData?.article?.previewText, githubData?.description, githubData?.owner, githubData?.repo,
-        githubData?.language, ...(githubData?.topics ?? []), item.pinterestData?.description]
-        .some(field => field?.toLowerCase().includes(query));
-    }).map(item => ({ board, item }));
-  });
+  const query = filters.query?.trim().toLowerCase() ?? '';
+  const contains = (value?: string) => value?.toLowerCase().includes(query);
+  const result: { board: BoardDocument; item: CanvasItem }[] = [];
+  for (const board of boards) {
+    if (boardId && boardId !== 'all' && board.id !== boardId) continue;
+    let linked: Set<string> | undefined;
+    for (const item of board.items) {
+      if (sourceKind && sourceKind !== 'all' && item.sourceKind !== sourceKind) continue;
+      if (verdict && verdict !== 'all' && item.verdict !== verdict) continue;
+      if (query) {
+        const { xData, githubData } = item;
+        const hitsCard = contains(item.title) || contains(item.description) || contains(item.notes) ||
+          item.tags.some(contains) || contains(item.screenshotData?.caption) || contains(xData?.text) ||
+          contains(xData?.authorName) || (xData && contains('@' + xData.handle)) || contains(xData?.article?.title) ||
+          contains(xData?.article?.previewText) || contains(githubData?.description) || contains(githubData?.owner) ||
+          contains(githubData?.repo) || contains(githubData?.language) || githubData?.topics?.some(contains) ||
+          contains(item.pinterestData?.description);
+        if (!hitsCard) {
+          linked ??= matchingNotes(board, query);
+          if (!linked.has(item.id)) continue;
+        }
+      }
+      result.push({ board, item });
+    }
+  }
+  return result;
 }

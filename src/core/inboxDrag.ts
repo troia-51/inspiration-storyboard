@@ -26,9 +26,13 @@ export function computeDropWorldPosition(worldCursor: Point, _sourceKind: InboxI
 export function computeSmartCenterPlacement(center: Point, existingItems: readonly Point[]): Point {
   // The canvas already reports the top-left origin for a centered card.
   let { x, y } = center;
+  // At very large coordinates a pixel step can round back to the same double.
+  // Choose the direction once so every step makes progress, including near MAX_VALUE.
+  const dx = Math.abs(x) > Number.MAX_SAFE_INTEGER ? -Math.sign(x) * Math.max(28, Math.abs(x) * Number.EPSILON) : 28;
+  const dy = Math.abs(y) > Number.MAX_SAFE_INTEGER ? -Math.sign(y) * Math.max(24, Math.abs(y) * Number.EPSILON) : 24;
   while (existingItems.some(item => Math.hypot(item.x - x, item.y - y) <= 24)) {
-    x += 28;
-    y += 24;
+    x += dx;
+    y += dy;
   }
   return { x, y };
 }

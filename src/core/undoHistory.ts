@@ -24,32 +24,44 @@ export type WorkspaceUndoEntry =
 
 export const MAX_UNDO_HISTORY = 50;
 
-// Restore only rows removed by this action. Other missing rows may have been
-// deleted in another pane, and the surviving rows may have newer edits.
+// Insert runs after their nearest surviving predecessor, preserving live edits and order.
+function insertInOriginalOrder<T extends { id: string }>(current: T[], originalIds: readonly string[], additions: Map<string, T>) {
+  if (!additions.size) return current;
+  const existing = new Set(current.map(row => row.id));
+  const after = new Map<string | null, T[]>();
+  let previous: string | null = null;
+  for (const id of originalIds) {
+    if (existing.has(id)) previous = id;
+    else if (additions.has(id)) {
+      const group = after.get(previous) ?? [];
+      group.push(additions.get(id)!);
+      after.set(previous, group);
+    }
+  }
+  const result = after.get(null) ?? [];
+  for (const row of current) {
+    result.push(row);
+    const group = after.get(row.id);
+    if (group) result.push(...group);
+  }
+  return result;
+}
+
 export function restoreDeletion(
   live: BoardDocument, before: BoardDocument, deleted: DeletedTarget,
 ): BoardDocument {
   const { kind, id } = deleted;
+  const strokeIds = new Set(live.strokes?.map(stroke => stroke.id));
+  if (strokeIds.has(id) || (kind !== 'connection' &&
+    [live.items, live.aiNotes, live.judgmentNotes].some(rows => rows.some(row => row.id === id)))) return live;
   function insertMissing<T extends { id: string }>(current: T[], original: T[], include: (row: T) => boolean) {
-    // Anchor each run of restored rows to its nearest surviving predecessor.
-    // Absolute indexes shift if another pane removed an earlier neighbour.
     const existing = new Set(current.map(row => row.id));
-    const after = new Map<string | null, T[]>();
-    let previous: string | null = null;
+    const additions = new Map<string, T>();
     for (const row of original) {
-      if (existing.has(row.id)) previous = row.id;
-      else if (include(row)) {
-        const group = after.get(previous) ?? [];
-        group.push(structuredClone(row));
-        after.set(previous, group);
-      }
+      if (!existing.has(row.id) && include(row)) additions.set(row.id, structuredClone(row));
     }
-    if (!after.size) return current;
-    const result = after.get(null) ?? [];
-    for (const row of current) result.push(row, ...(after.get(row.id) ?? []));
-    return result;
+    return additions.size ? insertInOriginalOrder(current, original.map(row => row.id), additions) : current;
   }
-
   const items = insertMissing(live.items, before.items, item => kind === 'card' && item.id === id);
   function restoreNotes<T extends { id: string; sourceItemId?: string }>(current: T[], original: T[]) {
     if (kind === 'note') {
@@ -71,9 +83,10 @@ export function restoreDeletion(
   const aiNotes = restoreNotes(live.aiNotes, before.aiNotes);
   const judgmentNotes = restoreNotes(live.judgmentNotes, before.judgmentNotes);
   const nodes = new Set([...items, ...aiNotes, ...judgmentNotes].map(node => node.id));
+  const pairs = new Set(live.connections.map(edge => edge.fromId + ':' + edge.toId));
   const connections = insertMissing(live.connections, before.connections, edge =>
     (kind === 'connection' ? edge.id === id : edge.fromId === id || edge.toId === id) &&
-    nodes.has(edge.fromId) && nodes.has(edge.toId));
+    nodes.has(edge.fromId) && nodes.has(edge.toId) && !strokeIds.has(edge.id) && !pairs.has(edge.fromId + ':' + edge.toId));
   return { ...live, items, aiNotes, judgmentNotes, connections, updatedAt: new Date().toISOString() };
 }
 
@@ -81,6 +94,7 @@ type OrderedCollection = 'items' | 'aiNotes' | 'judgmentNotes' | 'connections';
 export interface DeletedPositions {
   collection: OrderedCollection;
   slots: { index: number; value: string }[];
+  originalIds?: string[];
 }
 
 // A deletion undo can append the missing rows to the live document. Recover
@@ -95,7 +109,7 @@ export function reconcileDeletedPositions(
       const remaining = new Set(rows.map(row => row.id));
       const slots = prior.flatMap((row, index) =>
         remaining.has(row.id) ? [] : [{ index, value: JSON.stringify(row) }]);
-      positions.push({ collection, slots });
+      positions.push({ collection, slots, originalIds: prior.map(row => row.id) });
     }
     if (rows.length <= prior.length || prior.some((row, i) => row.id !== rows[i].id)) return rows;
 
@@ -107,6 +121,9 @@ export function reconcileDeletedPositions(
       if (slots.length !== added.length || slots.some((slot, j) => slot.value !== JSON.stringify(added[j]))) continue;
       positions.splice(i, 1);
       const restored = rows.slice(0, prior.length);
+      if (deletion.originalIds) {
+        return insertInOriginalOrder(restored, deletion.originalIds, new Map(added.map(row => [row.id, row])));
+      }
       slots.forEach(({ index }, j) => restored.splice(index, 0, added[j]));
       return restored;
     }

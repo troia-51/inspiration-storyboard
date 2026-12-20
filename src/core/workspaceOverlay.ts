@@ -142,6 +142,7 @@ export function workspaceInteractionReducer(state: WorkspaceInteractionState,
       };
     }
     case 'SET_CONNECT_FROM':
+      if (action.nodeId !== null && (tool !== 'connect' || overlay.kind !== 'none')) return state;
       return connectFromId === action.nodeId ? state : { ...state, connectFromId: action.nodeId };
     case 'COMPLETE_CONNECTION':
       return { ...state, tool: 'select', connectFromId: null };
@@ -174,6 +175,8 @@ export interface KeyEventLike {
   shiftKey?: boolean;
   altKey?: boolean;
   repeat?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
 }
 
 export type CanvasShortcutCommand =
@@ -190,6 +193,7 @@ export function resolveCanvasShortcut(ev: KeyEventLike, ctx: {
   overlayKind: OverlaySurface['kind'];
 }): CanvasShortcutCommand | null {
   const { editable, isEditingText, overlayKind } = ctx;
+  if (ev.isComposing || ev.keyCode === 229) return null;
   if (ev.key === 'Escape') return { kind: 'action', action: { type: 'ESCAPE', isEditingText } };
   if (isEditingText) return null;
 

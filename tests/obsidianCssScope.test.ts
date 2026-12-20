@@ -116,7 +116,7 @@ describe('Obsidian stylesheet generated from src/styles/app.css', () => {
     expect(reset.selector).toBe(`${scope} button`);
     expect(declarations(reset)).toEqual({ 'box-shadow': 'none', height: 'auto' });
     expect(reset.some(node => node.type === 'decl' && node.important === true)).toBe(false);
-    for (const name of ['.sb-btn-primary', '.sb-board-tab', '.sb-tool-btn', '.sb-verdict-btn', '.sb-paper-action']) {
+    for (const name of ['.sb-btn-primary', '.sb-board-tab', '.sb-tool-btn', '.sb-hose-ctx-btn', '.sb-paper-action']) {
       const before = appRules.filter(rule => rule.selectors.includes(name));
       const after = rules.slice(1).filter(rule => rule.selectors.includes(`${scope} ${name}`));
       expect(before.length).toBeGreaterThan(0);

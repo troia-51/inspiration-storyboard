@@ -1,3 +1,5 @@
+import { seedFromItemId as deriveStrokeSeed } from './risoPaper.ts';
+import { roundCoordinate } from './canvasCoordinates.ts';
 import { smoothStrokeSvgPath } from './rubberHoseBridge.ts';
 import type { RedlineStroke, SketchKind } from './types.ts';
 
@@ -17,11 +19,7 @@ const ROUGHNESS = 1.05;
 const MAX_WING = 22;
 const INK_HIT_SLOP = 5;
 
-export function deriveStrokeSeed(id: string): number {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 0x01000193);
-  return 1 + (hash >>> 0) % 2147483646;
-}
+export { deriveStrokeSeed };
 
 export function SeededRandom(seed: number): Random {
   return () => {
@@ -47,11 +45,6 @@ export function constrainShapeEndpoint(kind: Exclude<SketchKind, 'freehand'>, st
   }
   const side = Math.max(Math.abs(dx), Math.abs(dy));
   return [start[0] + (dx < 0 ? -side : side), start[1] + (dy < 0 ? -side : side)];
-}
-
-function roundCoordinate(n: number): number {
-  // Beyond safe integer precision, scaling by ten can overflow without adding any precision.
-  return Math.abs(n) >= Number.MAX_SAFE_INTEGER ? n : Math.round(n * 10) / 10;
 }
 
 function svgPoint([x, y]: Point): string {
@@ -104,11 +97,16 @@ function arrowWings(tip: Point, backAngle: number, length: number): [Point, Poin
   return [end(backAngle - angle), end(backAngle + angle)];
 }
 
-function doubleCurvedArrow(a: Point, mid: Point, tip: Point, length: number, random: Random): [Cubic, Cubic] {
-  const qx = 2 * mid[0] - (a[0] + tip[0]) / 2;
-  const qy = 2 * mid[1] - (a[1] + tip[1]) / 2;
+function quadraticControl(a: number, mid: number, b: number): number {
+  return mid + (mid - (a / 2 + b / 2));
+}
+
+function doubleCurvedArrow(a: Point, mid: Point, tip: Point, length: number, random: Random): [Cubic, Cubic] | undefined {
+  const qx = quadraticControl(a[0], mid[0], tip[0]);
+  const qy = quadraticControl(a[1], mid[1], tip[1]);
   const baseC1: Point = [a[0] + (2 / 3) * (qx - a[0]), a[1] + (2 / 3) * (qy - a[1])];
   const baseC2: Point = [tip[0] + (2 / 3) * (qx - tip[0]), tip[1] + (2 / 3) * (qy - tip[1])];
+  if (![...baseC1, ...baseC2].every(Number.isFinite)) return;
   const gain = ROUGHNESS * roughnessGain(length);
   const offset = Math.min(2 * gain, length / 10);
   function pass(first: boolean): Cubic {
@@ -121,6 +119,7 @@ function doubleCurvedArrow(a: Point, mid: Point, tip: Point, length: number, ran
 
 function arrowPath(a: Point, tip: Point, length: number, random: Random, mid?: Point): string {
   const shaft = mid ? doubleCurvedArrow(a, mid, tip, length, random) : doubleLine(a, tip, random, true);
+  if (!shaft) return '';
   const [start, c1, c2] = shaft[0];
   // Evaluate the reversed cubic at t = 0.3 relative to the tip for a stable backward tangent.
   const t = 0.3;
@@ -135,7 +134,7 @@ export function getArrowMidpoint(stroke: Pick<RedlineStroke, 'points'>): [number
   if (points.length < 2) return null;
   if (points.length === 3) return [points[1][0], points[1][1]];
   const a = points[0], b = points[points.length - 1];
-  return [roundCoordinate((a[0] + b[0]) / 2), roundCoordinate((a[1] + b[1]) / 2)];
+  return [roundCoordinate(a[0] / 2 + b[0] / 2), roundCoordinate(a[1] / 2 + b[1] / 2)];
 }
 
 function ellipseGeometry(a: Point, b: Point) {
@@ -180,7 +179,20 @@ function ellipsePath(a: Point, b: Point, random: Random): string {
   return `${pass(true)} ${pass(false)}`;
 }
 
-export function buildSketchPath(stroke: Pick<RedlineStroke, 'id' | 'points' | 'kind' | 'seed'>): string {
+type SketchStroke = Pick<RedlineStroke, 'id' | 'points' | 'kind' | 'seed'>;
+const sketchPaths = new WeakMap<SketchStroke, SketchStroke & { count: number; path: string }>();
+
+export function buildSketchPath(stroke: SketchStroke): string {
+  const { points, kind, seed, id } = stroke;
+  const cached = sketchPaths.get(stroke);
+  if (cached?.points === points && cached.count === points.length && cached.kind === kind &&
+    cached.seed === seed && cached.id === id) return cached.path;
+  const path = renderSketch(stroke);
+  sketchPaths.set(stroke, { points, count: points.length, kind, seed, id, path });
+  return path;
+}
+
+function renderSketch(stroke: SketchStroke): string {
   const { kind, points } = stroke;
   if (!kind || kind === 'freehand') return smoothStrokeSvgPath(points);
   if (points.length < 2) return '';
@@ -193,7 +205,7 @@ export function buildSketchPath(stroke: Pick<RedlineStroke, 'id' | 'points' | 'k
     const curveLen = mid
       ? Math.hypot(mid[0] - a[0], mid[1] - a[1]) + Math.hypot(b[0] - mid[0], b[1] - mid[1])
       : length;
-    return arrowPath(a, b, curveLen, random, mid);
+    return Number.isFinite(curveLen) ? arrowPath(a, b, curveLen, random, mid) : '';
   }
   if (a[0] === b[0] || a[1] === b[1]) return `M ${svgPoint(a)} L ${svgPoint(b)}`;
   if (kind === 'ellipse') return ellipsePath(a, b, random);
@@ -201,31 +213,82 @@ export function buildSketchPath(stroke: Pick<RedlineStroke, 'id' | 'points' | 'k
   return box.flatMap((p, i) => doubleLine(p, box[(i + 1) % 4], random)).map(cubicPath).join(' ');
 }
 
-function pointToSegmentDistance(p: Point, a: Point, b: Point): number {
-  const dx = b[0] - a[0], dy = b[1] - a[1];
+function pointToSegmentSquared(p: Point, a: Point, b: Point, dx: number, dy: number, lengthSq: number): number {
   const px = p[0] - a[0], py = p[1] - a[1];
   const projection = px * dx + py * dy;
-  if (projection <= 0) return Math.hypot(px, py);
-  const squaredLength = dx * dx + dy * dy;
-  if (projection >= squaredLength) return Math.hypot(p[0] - b[0], p[1] - b[1]);
-  return Math.abs(px * dy - py * dx) / Math.sqrt(squaredLength);
+  if (projection <= 0) return px * px + py * py;
+  if (projection >= lengthSq) {
+    const ex = p[0] - b[0], ey = p[1] - b[1];
+    return ex * ex + ey * ey;
+  }
+  const cross = px * dy - py * dx;
+  return cross * (cross / lengthSq);
 }
 
-export function segmentToSegmentDistance(a1: Point, a2: Point, b1: Point, b2: Point): number {
-  const ax = a2[0] - a1[0], ay = a2[1] - a1[1];
-  const bx = b2[0] - b1[0], by = b2[1] - b1[1];
-  if (ax === 0 && ay === 0) return pointToSegmentDistance(a1, b1, b2);
-  if (bx === 0 && by === 0) return pointToSegmentDistance(b1, a1, a2);
+// A representable distance can have an unrepresentable square. Unit directions avoid
+// squaring tiny gaps to a very long segment. Only exceptional geometry takes this path.
+function extremeDistance(a: Point, b: Point, c: Point, d: Point): number {
+  if (![a, b, c, d].every(p => Number.isFinite(p[0]) && Number.isFinite(p[1]))) return NaN;
+  function component(v: number, origin: number, weight: number) {
+    const delta = v - origin;
+    return Number.isFinite(delta) ? delta * weight : v * weight - origin * weight;
+  }
+  function project(v: Point, origin: Point, x: number, y: number) {
+    const sum = component(v[0], origin[0], x) + component(v[1], origin[1], y);
+    if (!Number.isNaN(sum)) return sum;
+    return 2 * ((v[0] / 2 - origin[0] / 2) * x + (v[1] / 2 - origin[1] / 2) * y);
+  }
+  function line(start: Point, end: Point, p: Point, q: Point) {
+    let dx = end[0] - start[0], dy = end[1] - start[1];
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+      dx = end[0] / 2 - start[0] / 2;
+      dy = end[1] / 2 - start[1] / 2;
+    }
+    const scale = Math.max(Math.abs(dx), Math.abs(dy)) || 1;
+    const norm = Math.hypot(dx / scale, dy / scale) || 1;
+    const ux = dx / scale / norm, uy = dy / scale / norm;
+    function endpoint(v: Point) {
+      const x = v[0] - start[0], y = v[1] - start[1];
+      const ex = v[0] - end[0], ey = v[1] - end[1];
+      const near = Math.max(Math.abs(x), Math.abs(y)) <= Math.max(Math.abs(ex), Math.abs(ey)) ? start : end;
+      const side = project(v, near, uy, -ux);
+      if (project(v, start, ux, uy) <= 0) return { side, distance: Math.hypot(x, y) };
+      if (project(v, end, ux, uy) >= 0) return { side, distance: Math.hypot(ex, ey) };
+      return { side, distance: Math.abs(side) };
+    }
+    const left = endpoint(p), right = endpoint(q);
+    return { crosses: (left.side < 0 && right.side > 0) || (left.side > 0 && right.side < 0),
+      distance: Math.min(left.distance, right.distance) };
+  }
+  const ab = line(a, b, c, d), cd = line(c, d, a, b);
+  return ab.crosses && cd.crosses ? 0 : Math.min(ab.distance, cd.distance);
+}
+
+function segmentDistance(a: Point, b: Point, c: Point, d: Point, squared: boolean): number {
+  const ax = b[0] - a[0], ay = b[1] - a[1], bx = d[0] - c[0], by = d[1] - c[1];
   const det = ax * by - ay * bx;
   if (det !== 0) {
-    const dx = b1[0] - a1[0], dy = b1[1] - a1[1];
-    const t = (dx * by - dy * bx) / det;
-    const u = (dx * ay - dy * ax) / det;
-    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return 0;
+    const rx = c[0] - a[0], ry = c[1] - a[1];
+    const t = rx * by - ry * bx, u = rx * ay - ry * ax;
+    if ((det > 0 ? t >= 0 && t <= det && u >= 0 && u <= det : t <= 0 && t >= det && u <= 0 && u >= det) && Number.isFinite(det)) return 0;
   }
-  // Without a crossing, a closest pair always includes at least one endpoint.
-  return Math.min(pointToSegmentDistance(a1, b1, b2), pointToSegmentDistance(a2, b1, b2),
-    pointToSegmentDistance(b1, a1, a2), pointToSegmentDistance(b2, a1, a2));
+  const aSq = ax * ax + ay * ay, bSq = bx * bx + by * by;
+  if (!Number.isFinite(aSq + bSq)) {
+    const distance = extremeDistance(a, b, c, d);
+    return squared ? distance * distance : distance;
+  }
+  let distanceSq: number;
+  if (ax === 0 && ay === 0) distanceSq = pointToSegmentSquared(a, c, d, bx, by, bSq);
+  else if (bx === 0 && by === 0) distanceSq = pointToSegmentSquared(c, a, b, ax, ay, aSq);
+  else distanceSq = Math.min(pointToSegmentSquared(a, c, d, bx, by, bSq), pointToSegmentSquared(b, c, d, bx, by, bSq),
+    pointToSegmentSquared(c, a, b, ax, ay, aSq), pointToSegmentSquared(d, a, b, ax, ay, aSq));
+  if (Number.isFinite(distanceSq) && (squared || distanceSq > 0)) return squared ? distanceSq : Math.sqrt(distanceSq);
+  const distance = extremeDistance(a, b, c, d);
+  return squared ? distance * distance : distance;
+}
+
+export function segmentToSegmentDistance(a: Point, b: Point, c: Point, d: Point): number {
+  return segmentDistance(a, b, c, d, false);
 }
 
 type ErasableStroke = Pick<RedlineStroke, 'points' | 'kind' | 'width'>;
@@ -254,8 +317,8 @@ function getStrokeBounds(stroke: ErasableStroke, kind: SketchKind) {
     }
     if (kind === 'arrow' && points.length === 3) {
       const mid = points[1];
-      const qx = 2 * mid[0] - (a[0] + b[0]) / 2;
-      const qy = 2 * mid[1] - (a[1] + b[1]) / 2;
+      const qx = quadraticControl(a[0], mid[0], b[0]);
+      const qy = quadraticControl(a[1], mid[1], b[1]);
       minX = Math.min(minX, qx);
       maxX = Math.max(maxX, qx);
       minY = Math.min(minY, qy);
@@ -280,11 +343,19 @@ export function strokeIntersectsEraserSegment(stroke: ErasableStroke,
     Math.max(segStart[1], segEnd[1]) < minY - padding || Math.min(segStart[1], segEnd[1]) > maxY + padding) return false;
 
   const a = points[0], b = points[points.length - 1];
-  const hit = (p: Point, q: Point) => segmentToSegmentDistance(segStart, segEnd, p, q) <= tolerance;
+  const left = Math.min(segStart[0], segEnd[0]), right = Math.max(segStart[0], segEnd[0]);
+  const top = Math.min(segStart[1], segEnd[1]), bottom = Math.max(segStart[1], segEnd[1]);
+  const radiusSq = tolerance * tolerance;
+  function hit(p: Point, q: Point) {
+    if (left - Math.max(p[0], q[0]) > tolerance || Math.min(p[0], q[0]) - right > tolerance ||
+      top - Math.max(p[1], q[1]) > tolerance || Math.min(p[1], q[1]) - bottom > tolerance) return false;
+    return segmentDistance(segStart, segEnd, p, q, true) <= radiusSq;
+  }
   if (points.length === 1) return hit(a, a);
   switch (kind) {
     case 'freehand':
-      return points.some((p, i) => i > 0 && hit(points[i - 1], p));
+      for (let i = 1; i < points.length; i++) if (hit(points[i - 1], points[i])) return true;
+      return false;
     case 'rect': {
       const box = corners(a, b);
       return box.some((p, i) => hit(p, box[(i + 1) % 4]));
@@ -303,8 +374,8 @@ export function strokeIntersectsEraserSegment(stroke: ErasableStroke,
     case 'arrow': {
       if (points.length === 3) {
         const mid = points[1];
-        const qx = 2 * mid[0] - (a[0] + b[0]) / 2;
-        const qy = 2 * mid[1] - (a[1] + b[1]) / 2;
+        const qx = quadraticControl(a[0], mid[0], b[0]);
+        const qy = quadraticControl(a[1], mid[1], b[1]);
         const evalQ = (t: number): Point => {
           const u = 1 - t;
           return [
