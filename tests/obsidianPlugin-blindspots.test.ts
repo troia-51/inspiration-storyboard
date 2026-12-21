@@ -6,7 +6,7 @@ import { compileFunction } from 'node:vm';
 import { createRequire } from 'node:module';
 import { buildSync } from 'esbuild';
 import { act, createElement } from 'react';
-import type { MenuItem, TFile, WorkspaceLeaf, ViewStateResult } from 'obsidian';
+import type { MenuItem, TFile, WorkspaceLeaf, ViewState, ViewStateResult } from 'obsidian';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { createBoard } from '../src/core/store';
@@ -181,11 +181,11 @@ async function fire(target: ElementHost | Window, type: string, init = {}) {
   await act(async () => { event = dispatch(target, type, init); });
   return event;
 }
-async function click(el: ElementHost) {
+async function click(el: ElementHost, detail = 1) {
   expect(el.hasAttribute('disabled') || !!el.closest('[inert]'), 'clickable ' + el.text).toBe(false);
   await act(async () => {
     if (el.tag === 'button') el.focus();
-    dispatch(el, 'click', { button: 0, detail: 1 });
+    dispatch(el, 'click', { button: 0, detail });
   });
 }
 async function input(el: ElementHost, text: string) {
@@ -563,6 +563,9 @@ const obsidian = {
     }
   },
   MarkdownView: class {},
+  WorkspaceLeaf: class {
+    async setViewState(_state: ViewState, ..._rest: unknown[]) {}
+  },
   TFile: class {},
   TFolder: class {},
   PluginSettingTab: class {},
@@ -636,7 +639,7 @@ describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
   ] as const)('leaves %s in a focused external Markdown reading pane', async (_, k, metaKey) => {
     const v = vault();
     const { pane } = await openView(v);
-    if (k === 'z') await click(pane.one('.sb-judgment-del'));
+    if (k === 'z') await click(pane.one('.sb-judgment-del'), 0);
     if (k === 'Escape') await drawer(pane);
     const state = () => ({
       overlay: overlay(pane), tool: tool(pane), notes: v.saved('alpha').judgmentNotes.map(n => n.text),
@@ -755,8 +758,8 @@ describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
     const v = vault();
     const a = await openView(v, { boardId: 'id-alpha' });
     const b = await openView(v, { boardId: 'id-beta' });
-    await click(a.pane.one('.sb-judgment-del'));
-    await click(b.pane.one('.sb-judgment-del'));
+    await click(a.pane.one('.sb-judgment-del'), 0);
+    await click(b.pane.one('.sb-judgment-del'), 0);
     expect(order.map(s => v.saved(s).judgmentNotes.length)).toEqual([0, 0, 1]);
     await undo(a.pane);
     expect(order.map(s => v.saved(s).judgmentNotes.length)).toEqual([1, 0, 1]);
@@ -1468,6 +1471,9 @@ async function pluginFixture(v = vault()) {
     leaves.add(leaf);
     return leaf;
   }
+  function deferLeaf(leaf: ReturnType<typeof leafFor>, state: ViewState = leaf.getViewState()) {
+    return Object.assign(leaf, { isDeferred: true, view: {}, getViewState: () => state });
+  }
   const first = leafFor('alpha');
   const newTabs: ReturnType<typeof leafFor>[] = [];
   const storyboards: { view: unknown; getViewState?(): unknown }[] = [];
@@ -1475,6 +1481,7 @@ async function pluginFixture(v = vault()) {
   const workspace = {
     activeLeaf: first,
     on: (name: string, handler: (...args: unknown[]) => void) => events.set(name, handler),
+    onLayoutReady: (callback: () => void) => events.set('layout-ready', callback),
     getActiveViewOfType: (type: typeof obsidian.MarkdownView) =>
       workspace.activeLeaf.view instanceof type ? workspace.activeLeaf.view : null,
     getActiveFile: vi.fn((): ReturnType<typeof shellFile> | null => workspace.activeLeaf.view.file ?? null),
@@ -1487,7 +1494,7 @@ async function pluginFixture(v = vault()) {
       return tab;
     }),
     getLeavesOfType: vi.fn((type: string) => type === shell.VIEW_TYPE_STORYBOARD ? storyboards :
-      type === 'file-explorer' ? [explorer] : []),
+      type === 'file-explorer' ? [explorer] : type === 'markdown' ? [...leaves] : []),
     revealLeaf: vi.fn(async (_leaf: unknown) => {}),
     setActiveLeaf: vi.fn(),
   };
@@ -1535,7 +1542,7 @@ async function pluginFixture(v = vault()) {
   const host = (plugin as unknown as { createVaultHost(): ObsidianVaultHost }).createVaultHost();
   const clickRibbon = () => ribbon.mock.calls[0][2]({} as MouseEvent);
   const command = (id: string) => commands.mock.calls.find(([cmd]) => cmd.id === id)![0].callback!();
-  function menuFor(target: VaultFileLike) {
+  function menuFor(target: Pick<VaultFileLike, 'path'>) {
     const actions = new Map<string, () => void>();
     emit('file-menu', {
       addItem(build: (item: MenuItem) => void) {
@@ -1550,7 +1557,7 @@ async function pluginFixture(v = vault()) {
     }, target);
     return actions;
   }
-  return { plugin, workspace, first, leafFor, file, host, emit, cachedRead, v, files, newTabs, storyboards,
+  return { plugin, workspace, first, leafFor, deferLeaf, file, host, emit, cachedRead, v, files, newTabs, storyboards,
     explorer, clickRibbon, command, menuFor, rename, vault: app.vault };
 }
 
@@ -2040,6 +2047,354 @@ describe('Round 25 • duplicate tabs, pinned leaves and Markdown overrides', ()
     f.emit('file-open', f.first.view.file);
     await settle();
     expect(f.first.setViewState.mock.calls.map(([s]) => s.state.boardId)).toEqual(['id-replacement']);
+  });
+});
+
+describe('Obsidian main • native WorkspaceLeaf navigation', () => {
+  const prototype = obsidian.WorkspaceLeaf.prototype;
+  const alpha = { type: 'markdown', state: { file: pathFor('alpha') } };
+
+  async function navigation(v = vault()) {
+    const original = vi.spyOn(prototype, 'setViewState');
+    const f = await pluginFixture(v);
+    const leaf = Object.assign(new obsidian.WorkspaceLeaf(), { app: f.plugin.app });
+    return { ...f, original, leaf };
+  }
+
+  it('routes a background tab synchronously, preserving the receiver, flags, extra arguments and return value', async () => {
+    const f = await navigation();
+    const file = pathFor('alpha');
+    const request = Object.freeze({
+      type: 'markdown', active: false, pinned: true, group: f.plugin.app.workspace.activeLeaf!,
+      state: Object.freeze({ file: '  /' + file + '  ', mode: 'source', source: true, backlinks: true }),
+    });
+    const position = { line: 7 };
+    const result = f.leaf.setViewState(request, position, 'extra');
+    expect(f.original).toHaveBeenCalledOnce();
+    expect(f.original.mock.contexts[0]).toBe(f.leaf);
+    expect(f.original.mock.calls[0]).toEqual([{
+      ...request, type: shell.VIEW_TYPE_STORYBOARD, state: { file, filePath: file },
+    }, position, 'extra']);
+    expect(f.original.mock.calls[0][0]).not.toBe(request);
+    expect(result).toBe(f.original.mock.results[0].value);
+    expect(f.cachedRead).not.toHaveBeenCalled();
+    expect(f.vault.read).not.toHaveBeenCalled();
+    expect(f.vault.getMarkdownFiles).not.toHaveBeenCalled();
+  });
+
+  it('uses cached frontmatter for Back/Forward and passes ordinary notes and invalid states through unchanged', async () => {
+    const v = vault();
+    const file = 'Notes/Storyboard.md';
+    v.files.set(file, v.read(pathFor('alpha')));
+    v.files.set('Daily.md', '# Today');
+    const f = await navigation(v);
+    const cache = vi.spyOn(f.plugin.app.metadataCache, 'getFileCache').mockImplementation(note => ({
+      frontmatter: { 'storyboard-plugin': note.path === file ? 'parsed' : 'other' },
+    }));
+    const history = { type: 'markdown', popstate: true, active: true, state: { file, mode: 'preview' } };
+    f.leaf.setViewState(history);
+    expect(cache.mock.calls[0][0]).toBe(f.files.get(file));
+    expect(f.original).toHaveBeenCalledWith({
+      type: shell.VIEW_TYPE_STORYBOARD, popstate: true, active: true, state: { file, filePath: file },
+    });
+    for (const state of [
+      { type: 'markdown', state: { file: 'Daily.md' } },
+      { type: 'markdown', state: { file: '   ' } },
+      { type: 'markdown', state: { file: 123 } },
+      { type: 'markdown' },
+      { type: 'custom', state: alpha.state },
+    ]) {
+      f.leaf.setViewState(state);
+      expect(f.original.mock.calls.at(-1)![0]).toBe(state);
+    }
+    expect(f.cachedRead).not.toHaveBeenCalled();
+    expect(f.vault.read).not.toHaveBeenCalled();
+  });
+
+  it.each(['vault', 'metadataCache'])('passes Markdown through when %s is unavailable', async service => {
+    const v = vault();
+    v.files.set('ordinary.md', '# Ordinary');
+    const f = await navigation(v);
+    Object.assign(f.plugin.app, { [service]: null });
+    const request = { type: 'markdown', state: { file: 'ordinary.md', mode: 'source' } };
+    await f.leaf.setViewState(request);
+    expect(f.original).toHaveBeenCalledOnce();
+    expect(f.original.mock.calls[0][0]).toBe(request);
+    f.deferLeaf(f.first, request);
+    f.emit('layout-ready');
+    await settle();
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+    expect(notices).not.toHaveBeenCalled();
+  });
+
+  it('delegates the untouched request to Obsidian once if storyboard detection throws', async () => {
+    const f = await navigation();
+    const detect = vi.fn(() => { throw new Error('Detection failed'); });
+    Object.assign(f.plugin, { storyboardViewState: detect });
+    const position = { line: 4 };
+    const result = f.leaf.setViewState(alpha, position);
+    expect(detect).toHaveBeenCalledOnce();
+    expect(f.original).toHaveBeenCalledOnce();
+    expect(f.original.mock.contexts[0]).toBe(f.leaf);
+    expect(f.original.mock.calls[0][0]).toBe(alpha);
+    expect(f.original.mock.calls[0][1]).toBe(position);
+    expect(result).toBe(f.original.mock.results[0].value);
+  });
+
+  it('normalizes relative paths and backslashes for both routing and Markdown overrides', async () => {
+    const f = await navigation();
+    const request = { type: 'markdown', state: { file: '  ././Storyboard\\alpha.storyboard.md  ' } };
+    await f.leaf.setViewState(request);
+    expect(f.original).toHaveBeenCalledWith({
+      type: shell.VIEW_TYPE_STORYBOARD, state: { file: alpha.state.file, filePath: alpha.state.file },
+    });
+    f.host.onOpenLeafAsMarkdown!(alpha.state.file, f.first);
+    await settle();
+    const navigate = prototype.setViewState.bind(f.first);
+    await navigate(request);
+    expect(f.original.mock.calls[1][0]).toBe(request);
+    for (const file of ['.', './', '.\\.']) {
+      await navigate({ type: 'markdown', state: { file } });
+    }
+    await navigate(alpha);
+    expect(f.original.mock.calls.at(-1)![0]).toBe(alpha);
+  });
+
+  it('keeps Open as Markdown local to one leaf until it navigates to another storyboard', async () => {
+    const f = await navigation();
+    f.host.onOpenLeafAsMarkdown!(alpha.state.file, f.first);
+    await settle();
+    const navigate = prototype.setViewState.bind(f.first);
+    navigate(alpha);
+    expect(f.original.mock.calls[0][0]).toBe(alpha);
+    new obsidian.WorkspaceLeaf().setViewState(alpha);
+    expect(f.original.mock.calls[1][0].type).toBe(shell.VIEW_TYPE_STORYBOARD);
+    navigate({ type: 'markdown', state: { file: pathFor('beta') } });
+    navigate(alpha);
+    expect(f.original.mock.calls.slice(2).map(([s]) => [s.type, s.state?.file])).toEqual([
+      [shell.VIEW_TYPE_STORYBOARD, pathFor('beta')], [shell.VIEW_TYPE_STORYBOARD, pathFor('alpha')],
+    ]);
+  });
+
+  it.each([
+    { type: 'markdown', state: { file: 'ordinary.md' } },
+    { type: 'empty' },
+    { type: 'pdf', state: { file: 'reference.pdf' } },
+    { type: 'canvas', state: { file: 'ideas.canvas' } },
+  ])('expires the Markdown override after navigating away to $type and back', async away => {
+    const v = vault();
+    v.files.set('ordinary.md', '# Ordinary');
+    const f = await navigation(v);
+    f.host.onOpenLeafAsMarkdown!(alpha.state.file, f.first);
+    await settle();
+    const navigate = prototype.setViewState.bind(f.first);
+    await navigate(alpha);
+    await navigate(away);
+    await navigate(alpha);
+    expect(f.original.mock.calls[0][0]).toBe(alpha);
+    expect(f.original.mock.calls[1][0]).toBe(away);
+    expect(f.original.mock.calls[2][0].type).toBe(shell.VIEW_TYPE_STORYBOARD);
+  });
+
+  it.each([
+    { type: 'empty' },
+    { type: 'markdown', state: { file: 'ordinary.md' } },
+  ])('keeps the override when layout recovery only inspects a deferred $type tab', async saved => {
+    const f = await navigation();
+    f.host.onOpenLeafAsMarkdown!(alpha.state.file, f.first);
+    await settle();
+    f.deferLeaf(f.first, saved);
+    f.emit('layout-ready');
+    await settle();
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+    await prototype.setViewState.call(f.first, alpha);
+    expect(f.original.mock.calls[0][0]).toBe(alpha);
+  });
+
+  it('falls back to the view app when the leaf app is undefined', async () => {
+    const f = await navigation();
+    const local = f.plugin.app;
+    const foreign = {};
+    for (const props of [
+      { app: undefined },
+      { app: undefined, view: { app: local } },
+      { app: local, view: { app: foreign } },
+    ]) {
+      await Object.assign(new obsidian.WorkspaceLeaf(), props).setViewState(alpha);
+      expect(f.original.mock.calls.at(-1)![0].type).toBe(shell.VIEW_TYPE_STORYBOARD);
+    }
+    for (const props of [
+      { view: { app: foreign } },
+      { app: undefined, view: { app: foreign } },
+      { app: foreign, view: { app: local } },
+    ]) {
+      await Object.assign(new obsidian.WorkspaceLeaf(), props).setViewState(alpha);
+      expect(f.original.mock.calls.at(-1)![0]).toBe(alpha);
+    }
+  });
+
+  it('skips foreign apps and disabled auto-open, then restores the native method on unload', async () => {
+    const f = await navigation();
+    Object.assign(new obsidian.WorkspaceLeaf(), { app: {} }).setViewState(alpha);
+    expect(f.original.mock.calls[0][0]).toBe(alpha);
+    f.plugin.settings.autoOpenStoryboardMarkdown = false;
+    f.leaf.setViewState(alpha);
+    expect(f.original.mock.calls[1][0]).toBe(alpha);
+    f.plugin.settings.autoOpenStoryboardMarkdown = true;
+    f.leaf.setViewState(alpha);
+    expect(f.original.mock.calls[2][0].type).toBe(shell.VIEW_TYPE_STORYBOARD);
+    f.plugin.onunload();
+    expect(prototype.setViewState).toBe(f.original);
+  });
+
+  it('restores the original setViewState after two loads and one unload of the same plugin', async () => {
+    const f = await navigation();
+    await f.plugin.onload();
+    await f.leaf.setViewState(alpha);
+    expect(f.original).toHaveBeenCalledOnce();
+    expect(f.original.mock.calls[0][0].type).toBe(shell.VIEW_TYPE_STORYBOARD);
+    f.plugin.onunload();
+    expect(prototype.setViewState).toBe(f.original);
+  });
+
+  it('leaves a later plugin in place and makes its captured wrapper transparent on unload', async () => {
+    const f = await navigation();
+    const wrapped = prototype.setViewState;
+    const later = vi.fn(function (this: typeof f.leaf, state: ViewState, ...rest: unknown[]) {
+      return wrapped.call(this, state, ...rest);
+    });
+    prototype.setViewState = later;
+    try {
+      f.plugin.onunload();
+      expect(prototype.setViewState).toBe(later);
+      const result = f.leaf.setViewState(alpha, 'position');
+      expect(later).toHaveBeenCalledOnce();
+      expect(f.original.mock.contexts[0]).toBe(f.leaf);
+      expect(f.original.mock.calls[0][0]).toBe(alpha);
+      expect(f.original.mock.calls[0][1]).toBe('position');
+      expect(result).toBe(f.original.mock.results[0].value);
+    } finally {
+      f.original.mockRestore();
+    }
+  });
+});
+
+describe('Obsidian main • file-open and layout recovery', () => {
+  it('skips layout recovery when the workspace cannot enumerate leaves', async () => {
+    const f = await pluginFixture();
+    Object.assign(f.workspace, { iterateAllLeaves: undefined });
+    expect(() => f.emit('layout-ready')).not.toThrow();
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+  });
+
+  it('checks the most recent editor even when the explorer owns focus and the tab is missing from the list', async () => {
+    const f = await pluginFixture();
+    Object.assign(f.workspace, { activeLeaf: f.explorer, getMostRecentLeaf: () => f.first });
+    f.workspace.getLeavesOfType.mockReturnValueOnce([]);
+    f.emit('file-open', f.file('alpha'));
+    await settle();
+    expect(f.first.view.addAction).toHaveBeenCalledOnce();
+    expect(f.first.setViewState).toHaveBeenCalledWith({
+      type: shell.VIEW_TYPE_STORYBOARD, active: false,
+      state: { file: pathFor('alpha'), filePath: pathFor('alpha'), boardId: 'id-alpha' },
+    });
+    expect(f.workspace.activeLeaf).toBe(f.explorer);
+  });
+
+  it('handles each matching background split once, skipping deferred tabs and explicit Markdown', async () => {
+    const f = await pluginFixture();
+    const explicit = f.leafFor('beta');
+    f.host.onOpenLeafAsMarkdown!(pathFor('beta'), explicit);
+    await settle();
+    f.workspace.activeLeaf = f.first;
+    const background = f.leafFor('beta');
+    const recent = f.leafFor('beta');
+    const deferred = Object.assign(f.leafFor('beta'), { isDeferred: true });
+    f.workspace.getMostRecentLeaf = () => recent;
+    f.emit('file-open', f.file('beta'));
+    await settle();
+    for (const leaf of [recent, background]) {
+      expect(leaf.view.addAction).toHaveBeenCalledOnce();
+      expect(leaf.setViewState).toHaveBeenCalledOnce();
+      expect(leaf.setViewState).toHaveBeenCalledWith(expect.objectContaining({
+        type: shell.VIEW_TYPE_STORYBOARD, active: false,
+      }));
+    }
+    expect(recent.view.addAction.mock.invocationCallOrder[0]).toBeLessThan(background.view.addAction.mock.invocationCallOrder[0]);
+    expect(f.cachedRead).toHaveBeenCalledTimes(2);
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+    expect(explicit.setViewState).not.toHaveBeenCalled();
+    expect(deferred.setViewState).not.toHaveBeenCalled();
+  });
+
+  it('does not scan or convert a sibling when the matching active tab requested Markdown', async () => {
+    const f = await pluginFixture();
+    const sibling = f.leafFor('alpha');
+    f.host.onOpenAsMarkdown!(pathFor('alpha'));
+    await settle();
+    expect(f.workspace.getLeavesOfType).not.toHaveBeenCalledWith('markdown');
+    expect(f.cachedRead).not.toHaveBeenCalled();
+    expect(sibling.view.addAction).not.toHaveBeenCalled();
+    expect(sibling.setViewState).not.toHaveBeenCalled();
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+  });
+
+  it('restores loaded and deferred storyboards without reading unrelated notes or changing focus', async () => {
+    const f = await pluginFixture();
+    f.first.view.file = shellFile('Daily.md');
+    const loaded = f.leafFor('alpha');
+    const file = pathFor('beta');
+    const saved = Object.freeze({
+      type: 'markdown', active: true, pinned: true, popstate: true, state: { file, mode: 'source' },
+    });
+    const deferred = f.deferLeaf(f.leafFor('beta'), saved);
+    const ordinary = f.deferLeaf(f.leafFor(''), { type: 'markdown', state: { file: 'Daily.md' } });
+    const other = f.deferLeaf(f.leafFor('beta'), { type: 'custom', state: { file } });
+    f.emit('layout-ready');
+    await settle();
+    expect(loaded.view.addAction).toHaveBeenCalledOnce();
+    expect(loaded.setViewState).toHaveBeenCalledWith({
+      type: shell.VIEW_TYPE_STORYBOARD, active: false,
+      state: { file: pathFor('alpha'), filePath: pathFor('alpha'), boardId: 'id-alpha' },
+    });
+    expect(deferred.setViewState).toHaveBeenCalledWith({
+      ...saved, type: shell.VIEW_TYPE_STORYBOARD, active: false, state: { file, filePath: file },
+    });
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+    expect(ordinary.setViewState).not.toHaveBeenCalled();
+    expect(other.setViewState).not.toHaveBeenCalled();
+    expect(f.cachedRead.mock.calls).toEqual([[f.file('alpha')]]);
+    expect(f.vault.getMarkdownFiles).not.toHaveBeenCalled();
+    expect(f.workspace.revealLeaf).not.toHaveBeenCalled();
+    expect(f.workspace.setActiveLeaf).not.toHaveBeenCalled();
+  });
+
+  it.each(['disabled', 'unloaded', 'overridden'])('leaves loaded and deferred Markdown intact when %s', async reason => {
+    const f = await pluginFixture();
+    const second = f.leafFor('beta');
+    if (reason === 'overridden') {
+      f.host.onOpenLeafAsMarkdown!(pathFor('alpha'), f.first);
+      f.host.onOpenLeafAsMarkdown!(pathFor('beta'), second);
+      await settle();
+    } else if (reason === 'unloaded') f.plugin.onunload();
+    else f.plugin.settings.autoOpenStoryboardMarkdown = false;
+    f.deferLeaf(second);
+    f.emit('layout-ready');
+    await settle();
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+    expect(second.setViewState).not.toHaveBeenCalled();
+    expect(f.cachedRead).not.toHaveBeenCalled();
+  });
+
+  it('handles a rejected deferred transition without blocking the other tabs', async () => {
+    const f = await pluginFixture();
+    const failed = f.deferLeaf(f.leafFor('beta'));
+    failed.setViewState.mockRejectedValueOnce(new Error('Tab detached'));
+    const next = f.deferLeaf(f.leafFor('charlie'));
+    f.emit('layout-ready');
+    await settle();
+    expect(notices).toHaveBeenCalledWith(expect.stringContaining('Tab detached'));
+    expect(next.setViewState).toHaveBeenCalledOnce();
   });
 });
 

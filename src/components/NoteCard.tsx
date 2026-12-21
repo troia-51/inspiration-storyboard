@@ -1,5 +1,6 @@
-import React, { useLayoutEffect, useRef } from 'react';
-import type { AIBreakdown, AINoteCard, JudgmentNoteCard } from '../core/types';
+import React, { useEffect, useRef } from 'react';
+import type { AIBreakdown, AINoteCard, JudgmentNoteCard, Verdict } from '../core/types';
+import { CardActionShell } from './CardActionShell';
 
 export function breakdownRows(breakdown: AIBreakdown): Array<{ label: string; value: string }> {
   switch (breakdown.sourceKind) {
@@ -138,73 +139,92 @@ export const AINoteView: React.FC<AINoteProps> = ({
 interface JudgmentNoteProps {
   note: JudgmentNoteCard;
   editable: boolean;
+  measureOnLayout?: boolean;
   selected?: boolean;
   connectingFrom?: boolean;
   onPointerDown?: (e: React.PointerEvent, onTap?: () => void) => void;
   onClick?: (e: React.MouseEvent) => void;
   onOpen?: () => void;
   onChangeText?: (text: string) => void;
+  onSetVerdict?: (verdict: Verdict) => void;
   onDelete?: () => void;
 }
 
 export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({
   note,
   editable,
+  measureOnLayout = false,
   selected = false,
   connectingFrom = false,
   onPointerDown,
   onClick,
   onOpen,
   onChangeText,
+  onSetVerdict,
   onDelete,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    let cancelled = false;
+    let frame: number | undefined;
     const syncHeight = () => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.style.height = 'auto';
       el.style.height = `${Math.max(48, el.scrollHeight + 4)}px`;
     };
-    syncHeight();
-    let cancelled = false;
-    const fonts = typeof document !== 'undefined' ? (document as Document & { fonts?: FontFaceSet }).fonts : undefined;
-    fonts?.ready?.then(() => {
-      if (!cancelled) syncHeight();
-    });
+    const schedule = () => {
+      if (cancelled) return;
+      frame = requestAnimationFrame(() => {
+        if (!el.style.height) return syncHeight();
+        // Let layout shrink the textarea before reading its natural content height.
+        el.style.height = '';
+        frame = requestAnimationFrame(syncHeight);
+      });
+    };
+    const whenReady = () => {
+      const fonts = el.ownerDocument?.fonts;
+      if (fonts?.status === 'loading') void fonts.ready.then(schedule);
+      else schedule();
+    };
+    const observer = measureOnLayout && !el.style.height && typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver((_, obs) => {
+          obs.disconnect();
+          whenReady();
+        })
+      : null;
+    if (observer) observer.observe(el);
+    else whenReady();
     return () => {
       cancelled = true;
+      observer?.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [note.text, editable]);
+  }, [note.text, note.width, editable, measureOnLayout]);
 
   return (
-    <aside
+    <CardActionShell
+      as="aside"
+      nodeId={note.id}
+      cardKind="judgment-note"
+      cardWidth={note.width}
+      verdict={note.verdict ?? 'none'}
       className={`sb-judgment-note ${selected ? 'is-selected' : ''} ${connectingFrom ? 'is-connect-source' : ''}`}
-      data-node-id={note.id}
-      data-card-kind="judgment-note"
+      unitClassName="sb-note-unit"
+      peelAttr="note"
+      plungerScope="note"
+      peelClassName="sb-judgment-del"
+      peelAriaLabel="Delete margin note"
+      peelTitle="Drag left to peel away margin note (⌘Z to undo)"
+      onPeel={editable ? onDelete : undefined}
+      onSetVerdict={editable ? onSetVerdict : undefined}
+      cornerControls={onOpen && <NoteOpenButton id={note.id} onOpen={onOpen} />}
       onPointerDown={e => onPointerDown?.(e, () =>
         onOpen ? onOpen() : textareaRef.current?.focus({ preventScroll: true }),
       )}
       onClick={onClick}
     >
-      {onOpen && <NoteOpenButton id={note.id} onOpen={onOpen} />}
-      {editable && onDelete && (
-        <button
-          type="button"
-          className="sb-mini-x sb-judgment-del"
-          aria-label="Delete margin note"
-          title="Delete margin note"
-          onPointerDown={e => e.stopPropagation()}
-          onClick={e => {
-            e.stopPropagation();
-            onDelete();
-          }}
-        >
-          ×
-        </button>
-      )}
       {editable && onChangeText ? (
         <textarea
           ref={textareaRef}
@@ -242,6 +262,6 @@ export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({
       ) : (
         <p className="sb-judgment-text">{note.text}</p>
       )}
-    </aside>
+    </CardActionShell>
   );
 };

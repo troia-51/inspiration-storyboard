@@ -9,12 +9,13 @@ Infinite dot-grid storyboard canvas: camera pan/zoom/focus, full-card dragging, 
 - full-card-drag: in Select (`V`), drag any source, AI, or unfocused pink card from its text center without selecting text or opening overlays.
 - drag-onto-parent: drop any node onto another node to auto-link parent->child with cycle check, `84px` child placement, and shared-trunk fan-out.
 - manual-connections: Connect tool (`A`) clicks two nodes to draw a curved edge with deterministic hand-drawn open-wing chevron arrowhead; labels edit inline and delete with `⌘Z` undo.
-- verdict-stamp: Stamp tool (`K`) cycles a source card's `data-verdict` (`none` -> `keep` -> `reject` -> `none`).
+- verdict-plunger: Per-card `VerdictPlunger` (top of card and inside `EvidenceDrawer`) updates `data-verdict` (`none` / `keep` / `reject`). The legacy toolbar `Keep / Reject stamp [K]` button and `stamp` tool mode have been removed.
+- local-obsidian-paste: Pasting a same-vault `obsidian://open`, `obsidian://advanced-uri`, `[label](obsidian://...)`, or `[[wikilink]]` on canvas (`⌘V`) or in Inbox `#sb-url-input` creates a content-rich `vaultLink` sticker card directly on the active board (Obsidian plugin mode).
 - margin-note-and-cast: `⌘N` / `Ctrl+N` (or toolbar button) spawns a staggered pink note and rotates 8 non-repeating Rubber Hose reactions at bottom-left.
 
 ## How to get to it (user POV)
 
-Bottom centered `.sb-toolbar` exposes Select (`V`), Pan (`H`/hold `Space`), Stamp (`K`), Focus (`F`), Add margin note (`⌘N`), Connect (`A`), and Inbox (`I`). Bottom-right `.sb-zoom-pill` zooms and resets fit (`⌘0`). Hover a card/note for its delete button or click to open its reader/inspector.
+Bottom centered `.sb-toolbar` exposes Select (`V`), Pan (`H`/hold `Space`), sketch tools, Undo (`⌘Z`), Focus (`F`), Add margin note (`⌘N`), Connect (`A`), and Inbox (`I`). Bottom-right `.sb-zoom-pill` zooms and resets fit (`⌘0`). Hover a card/note for its delete button or click to open its reader/inspector.
 
 ## Driving it with Playwright & Vitest
 

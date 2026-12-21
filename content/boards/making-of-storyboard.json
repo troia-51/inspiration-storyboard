@@ -4,7 +4,7 @@
   "title": "Build Log & Decisions",
   "description": "Step-by-step chronological visual archive of every decision, reference video/frame, rejected anti-pattern, throwaway prototype, and 11-round iteration.",
   "published": true,
-  "updatedAt": "2026-12-20T08:10:00.000Z",
+  "updatedAt": "2026-12-21T04:30:06.885Z",
   "items": [
     {
       "id": "ref-video-loop",
@@ -1224,6 +1224,13 @@
       "x": 1650,
       "y": 7860,
       "width": 420
+    },
+    {
+      "x": 937,
+      "y": 785,
+      "text": "Write your take or next experiment...",
+      "id": "judgment-1",
+      "width": 260
     }
   ],
   "connections": [

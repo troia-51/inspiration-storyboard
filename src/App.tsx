@@ -15,6 +15,7 @@ import {
 import { AssetResolverProvider } from './api/AssetResolverContext';
 import type { WorkspaceAdapter } from './api/storageAdapter';
 import { orderBoards, reorderBoards } from './core/boardOrder';
+import { afterPaint } from './core/boardSwitchCache';
 import {
   computeDropWorldPosition,
   computeSmartCenterPlacement,
@@ -23,6 +24,7 @@ import {
   shouldStartInboxDrag,
 } from './core/inboxDrag';
 import { findLinkedSourceItem } from './core/noteInspector';
+import { isObsidianLocalLink } from './core/obsidianLinkParser';
 import {
   dropStrokeUndoEntriesForBoard,
   latestUndoForBoard,
@@ -58,7 +60,7 @@ import {
   rewriteVaultLinkPath,
   setBoardPublished,
   setItemRating,
-  setItemVerdict,
+  setNodeVerdict,
   undoLastStroke,
   updateAINote,
   updateConnectionBend,
@@ -94,6 +96,7 @@ import {
   workspaceInteractionReducer,
 } from './core/workspaceOverlay';
 import { StoryboardCanvas, type CanvasActions } from './components/StoryboardCanvas';
+import { fileToDataUrl, useCanvasPaste } from './components/useCanvasPaste';
 import { isEditingTarget, isEventOwnedByShell } from './components/workspaceEvents';
 import { EvidenceDrawer } from './components/EvidenceDrawer';
 import { NoteInspector } from './components/NoteInspector';
@@ -101,15 +104,6 @@ import { InboxDragGhost, InboxPanel } from './components/InboxPanel';
 import { MobileStream } from './components/MobileStream';
 import { RubberHoseStage, type ActiveMarginReaction } from './components/RubberHoseStage';
 import { WavyHoseNav } from './components/WavyHoseNav';
-
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Could not read image'));
-    reader.readAsDataURL(file);
-  });
-}
 
 function hasBoardHash(): boolean {
   return typeof window !== 'undefined' && /^#board=/i.test(window.location?.hash ?? '');
@@ -185,6 +179,8 @@ function findFreeNotePosition(
 
 export interface AppProps {
   adapter?: WorkspaceAdapter;
+  initialLoad?: Promise<WorkspaceState>;
+  openingSize?: { width: number; height: number };
   initialBoardId?: string;
   initialFilePath?: string;
   resolveInitialBoardId?: () => string | undefined;
@@ -196,8 +192,17 @@ export interface AppProps {
   singleFileMode?: boolean;
 }
 
+function openingBoard(boards: BoardDocument[], hint: string | undefined, disableHashSync: boolean) {
+  const explicit = hint ? boards.find(b => b.id === hint) ?? boards.find(b => b.slug === hint) : undefined;
+  const hashSlug = disableHashSync ? null : readBoardSlugFromHash();
+  const linked = explicit ?? (hashSlug ? boards.find(b => b.slug === hashSlug) : undefined);
+  return { id: (linked ?? boards[0])?.id ?? null, linkedId: linked?.id ?? null };
+}
+
 export const App: React.FC<AppProps> = ({
   adapter,
+  initialLoad,
+  openingSize,
   initialBoardId,
   resolveInitialBoardId,
   onActiveBoardChange,
@@ -216,9 +221,14 @@ export const App: React.FC<AppProps> = ({
   onActiveBoardChangeRef.current = onActiveBoardChange;
   const tabsLabelId = useId();
   const appShellRef = useRef<HTMLDivElement | null>(null);
-  const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
+  const [workspace, setWorkspace] = useState<WorkspaceState | null>(() => adapter?.peekCachedWorkspace?.() ?? null);
+  const initialRef = useRef<{ adapter?: WorkspaceAdapter; workspace: WorkspaceState | null; initialLoad?: Promise<WorkspaceState> } | null>(
+    { adapter, workspace, initialLoad },
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
+  const [activeBoardId, setActiveBoardId] = useState<string | null>(() =>
+    workspace ? openingBoard(workspace.boards, resolveInitialBoardId?.() ?? initialBoardId, disableHashSync).id : null,
+  );
   const [rawInteraction, dispatchInteraction] = useReducer(
     workspaceInteractionReducer,
     INITIAL_INTERACTION_STATE,
@@ -269,7 +279,7 @@ export const App: React.FC<AppProps> = ({
   } | null>(null);
   const cancelInboxDragRef = useRef<(() => void) | null>(null);
   const suppressedInboxPinRef = useRef<string | null>(null);
-  const workspaceRef = useRef<WorkspaceState | null>(null);
+  const workspaceRef = useRef<WorkspaceState | null>(workspace);
   const overlayKindRef = useRef(rawInteraction.overlay.kind);
   const toastRef = useRef<HoseToastElement | null>(null);
   const saveTimersRef = useRef<Map<string, number>>(new Map());
@@ -282,7 +292,7 @@ export const App: React.FC<AppProps> = ({
   const confirmedTitleRef = useRef<string | null>(null);
   const confirmedBoardOrderRef = useRef<string[]>([]);
   const confirmedServerBoardOrderRef = useRef<string[] | undefined>(undefined);
-  const activeBoardIdRef = useRef<string | null>(null);
+  const activeBoardIdRef = useRef<string | null>(activeBoardId);
   const boardTabsRef = useRef<HTMLElement | null>(null);
   const tabDragCleanupRef = useRef<(() => void) | null>(null);
   const cancelActiveTabDragRef = useRef<(() => boolean) | null>(null);
@@ -349,15 +359,13 @@ export const App: React.FC<AppProps> = ({
     };
   }, []);
 
+  const workspaceReady = workspace !== null;
   useEffect(() => {
-    const opts: Record<string, unknown> = {};
-    if (rubberHoseBasePath) opts.basePath = rubberHoseBasePath;
-    if (resolveRubberHoseUrl) opts.resolveUrl = resolveRubberHoseUrl;
-    void loadAllRubberHoseControls(
-      undefined,
-      Object.keys(opts).length > 0 ? (opts as Parameters<typeof loadAllRubberHoseControls>[1]) : undefined,
-    );
-  }, [rubberHoseBasePath, resolveRubberHoseUrl]);
+    if (!workspaceReady) return;
+    return afterPaint(() => {
+      void loadAllRubberHoseControls(undefined, { basePath: rubberHoseBasePath, resolveUrl: resolveRubberHoseUrl });
+    });
+  }, [workspaceReady, rubberHoseBasePath, resolveRubberHoseUrl]);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 768);
@@ -367,41 +375,54 @@ export const App: React.FC<AppProps> = ({
 
   useEffect(() => {
     let alive = true;
-    const loader = adapterRef.current ? adapterRef.current.loadWorkspace() : loadWorkspace();
-    loader
-      .then(data => {
-        if (!alive) return;
-        const orderedBoards = orderBoards(data.boards, data.site.boardOrder);
-        const normalizedData: WorkspaceState = { ...data, boards: orderedBoards };
-        confirmedTitleRef.current = normalizedData.site.title;
-        confirmedServerBoardOrderRef.current = normalizedData.site.boardOrder;
-        confirmedBoardOrderRef.current = orderedBoards.map(b => b.slug);
-        workspaceRef.current = normalizedData;
-        setWorkspace(normalizedData);
-        if (orderedBoards.length > 0) {
-          const targetHint = resolveInitialBoardIdRef.current?.() ?? initialBoardId;
-          const explicitBoard = targetHint
-            ? orderedBoards.find(b => b.id === targetHint) ??
-              orderedBoards.find(b => b.slug === targetHint)
-            : null;
-          const hashSlug = disableHashSync ? null : readBoardSlugFromHash();
-          const hashBoard = hashSlug ? orderedBoards.find(b => b.slug === hashSlug) : null;
-          const picked = explicitBoard ?? hashBoard ?? orderedBoards[0];
-          activeBoardIdRef.current = picked.id;
-          setActiveBoardId(picked.id);
-          onActiveBoardChangeRef.current?.(picked.id);
-          setMobileLinkedBoard(prev => ({
-            boardId: explicitBoard ? explicitBoard.id : hashBoard ? hashBoard.id : null,
-            seq: prev.seq + 1,
-          }));
-        }
-      })
-      .catch(err => {
+    const initial = initialRef.current?.adapter === adapter ? initialRef.current : null;
+    initialRef.current = null;
+    const cached = initial ? initial.workspace : adapter?.peekCachedWorkspace?.();
+    let cancel: (() => void) | undefined;
+    setLoadError(null);
+    const applyWorkspace = (data: WorkspaceState) => {
+      if (!alive) return;
+      const next = data.boards.length <= 1 ? data : { ...data, boards: orderBoards(data.boards, data.site.boardOrder) };
+      confirmedTitleRef.current = next.site.title;
+      confirmedServerBoardOrderRef.current = next.site.boardOrder;
+      confirmedBoardOrderRef.current = next.boards.map(b => b.slug);
+      workspaceRef.current = next;
+      setWorkspace(next);
+      const { id, linkedId } = openingBoard(next.boards, resolveInitialBoardIdRef.current?.() ?? initialBoardId, disableHashSync);
+      activeBoardIdRef.current = id;
+      setActiveBoardId(id);
+      if (id && !disableHashSync) setMobileLinkedBoard(prev => ({ boardId: linkedId, seq: prev.seq + 1 }));
+    };
+    if (cached) {
+      applyWorkspace(cached);
+      const boardId = activeBoardIdRef.current;
+      // If the native preload finished before React ran, the cache already
+      // contains a fresh vault.read from this very open.
+      if (!initial?.initialLoad && adapter?.revalidateWorkspace && boardId) {
+        const clean = () => alive && adapterRef.current === adapter && (boardRevisionRef.current.get(boardId) ?? 0) === 0 &&
+          !saveTimersRef.current.has(boardId);
+        cancel = afterPaint(() => {
+          void adapter.revalidateWorkspace?.(clean).then(fresh => {
+            if (!fresh?.changed || !clean()) return;
+            canvasActionsRef.current?.evictBoardCache(boardId);
+            applyWorkspace(fresh.workspace);
+          }).catch(error => {
+            if (alive) setStatusMsg(error instanceof Error ? error.message : 'Failed to refresh storyboard');
+          });
+        });
+      }
+    } else {
+      activeBoardIdRef.current = null;
+      setWorkspace(null);
+      const loader = initial?.initialLoad ?? (adapter ? adapter.loadWorkspace() : loadWorkspace());
+      void loader.then(applyWorkspace).catch(err => {
         if (!alive) return;
         setLoadError(err instanceof Error ? err.message : 'Failed to load workspace');
       });
+    }
     return () => {
       alive = false;
+      cancel?.();
     };
   }, [adapter, initialBoardId, disableHashSync]);
 
@@ -849,10 +870,10 @@ export const App: React.FC<AppProps> = ({
   activeBoardIdRef.current = activeBoard?.id ?? activeBoardId;
 
   useEffect(() => {
-    if (activeBoard?.id) {
+    if (activeBoard?.id && activeBoard.id === activeBoardIdRef.current) {
       onActiveBoardChangeRef.current?.(activeBoard.id);
     }
-  }, [activeBoard?.id]);
+  }, [activeBoard?.id, adapter]);
 
   const displayedActiveBoard: BoardDocument | null = useMemo(() => {
     if (!activeBoard) return null;
@@ -934,13 +955,15 @@ export const App: React.FC<AppProps> = ({
       }
       pendingBoardRef.current.delete(boardId);
       const { board: snapshot, rev } = pending;
+      const revisions = boardRevisionRef.current;
+      const currentPane = () => adapter === adapterRef.current && revisions === boardRevisionRef.current;
 
       let succeeded = true;
       return enqueueBoardOp(boardId, async () => {
         try {
-          const storage = adapterRef.current;
-          const saved = storage ? await storage.saveBoard(snapshot) : await saveBoardRemote(snapshot);
-          if ((boardRevisionRef.current.get(boardId) ?? 0) === rev) {
+          const saved = adapter ? await adapter.saveBoard(snapshot) : await saveBoardRemote(snapshot);
+          if (revisions.get(boardId) === rev) {
+            if (!currentPane()) return;
             const applySaved = (prev: WorkspaceState | null) => prev && ({
               ...prev,
               boards: prev.boards.map(b => (b.id === saved.id ? saved : b)),
@@ -950,11 +973,12 @@ export const App: React.FC<AppProps> = ({
           } else {
             // The next revision may already be queued. Keep its merge base in
             // sync with what this pane actually saw before releasing the queue.
-            storage?.onSaveSuperseded?.(snapshot);
+            adapter?.onSaveSuperseded?.(snapshot);
           }
-          setStatusMsg(null);
+          if (currentPane()) setStatusMsg(null);
         } catch (err) {
           succeeded = false;
+          if (!currentPane()) return;
           // Restore unsaved revision to pending map if no newer edit superseded it
           if (!pendingBoardRef.current.has(boardId) && (boardRevisionRef.current.get(boardId) ?? 0) === rev) {
             pendingBoardRef.current.set(boardId, { board: snapshot, rev });
@@ -963,10 +987,10 @@ export const App: React.FC<AppProps> = ({
         }
       }).then(() => succeeded);
     },
-    [enqueueBoardOp],
+    [adapter, enqueueBoardOp],
   );
 
-  // Flush any pending debounced edits on unmount so rapid typing right before leaving is never lost
+  // The outgoing callback owns these edits, even when the next adapter has the same board ID.
   useEffect(() => {
     return () => {
       for (const timer of saveTimersRef.current.values()) {
@@ -977,8 +1001,12 @@ export const App: React.FC<AppProps> = ({
       for (const boardId of pendingIds) {
         void flushBoardSave(boardId);
       }
+      if (adapterRef.current !== adapter) {
+        boardRevisionRef.current = new Map();
+        undoStackRef.current = [];
+      }
     };
-  }, [flushBoardSave]);
+  }, [adapter, flushBoardSave]);
 
   const scheduleBoardSave = useCallback(
     (nextBoard: BoardDocument, immediate = false) => {
@@ -1047,6 +1075,7 @@ export const App: React.FC<AppProps> = ({
           : prev,
       );
       scheduleBoardSave(nextBoard, immediate);
+      return true;
     },
     [scheduleBoardSave],
   );
@@ -1470,79 +1499,76 @@ export const App: React.FC<AppProps> = ({
     popToast,
   ]);
 
-  const handlePasteImageFile = useCallback(
-    async (file: File, caption?: string, onSuccess?: () => void): Promise<void> => {
-      if (!editable) return;
-      const startedFromOverlay = overlayKindRef.current;
-      setBusy(true);
-      setStatusMsg(null);
-      try {
-        const dataUrl = await fileToDataUrl(file);
-        const created = adapterRef.current
-          ? await adapterRef.current.pasteImage({ dataUrl, caption })
-          : await pasteImageRemote({ dataUrl, caption });
-        setWorkspace(prev => {
-          if (!prev) return prev;
-          const next = { ...prev, inbox: [created, ...prev.inbox] };
-          workspaceRef.current = next;
-          return next;
-        });
-        onSuccess?.();
-        // Never hijack Studio or Evidence if the user moved there while upload was in flight
-        if (startedFromOverlay === 'none' && overlayKindRef.current === 'none') {
-          dispatchInteraction({ type: 'OPEN_INBOX', editable: true });
-        }
-        popToast('Screenshot saved to Inbox!');
-      } catch (err) {
-        setStatusMsg(err instanceof Error ? err.message : 'Failed to paste image');
-      } finally {
-        setBusy(false);
-      }
-    },
-    [editable, popToast],
-  );
-
-  useEffect(() => {
-    if (!editable) return;
-    const onPaste = (e: ClipboardEvent) => {
-      if (!isEventOwnedByShell(appShellRef.current, e)) return;
-      // The Inbox now opens on the URL field. Still accept image-only clipboard pastes there.
-      if (isEditingTarget(e.target) && (
-        (e.target as HTMLElement).id !== 'sb-url-input' || e.clipboardData?.getData?.('text/plain')
-      )) return;
-      const files = Array.from(e.clipboardData?.files ?? []);
-      const img = files.find(f => f.type.startsWith('image/'));
-      if (img) {
-        e.preventDefault();
-        void handlePasteImageFile(img);
-      }
-    };
-    window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
-  }, [editable, handlePasteImageFile]);
-
-  const handleCaptureUrl = async (url: string): Promise<boolean> => {
+  const runCapture = async (capture: () => Promise<void>, fallback: string) => {
     if (!editable) return false;
     setBusy(true);
     setStatusMsg(null);
     try {
-      const created = adapterRef.current
-        ? await adapterRef.current.captureUrl(url)
-        : await captureUrlRemote(url);
-      setWorkspace(prev => {
-        if (!prev) return prev;
-        const next = { ...prev, inbox: [created, ...prev.inbox] };
-        workspaceRef.current = next;
-        return next;
-      });
-      popToast('Captured to Inbox!');
+      await capture();
       return true;
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Failed to fetch URL');
+      setStatusMsg(err instanceof Error ? err.message : fallback);
       return false;
     } finally {
       setBusy(false);
     }
+  };
+
+  const prependInboxItem = (created: InboxItem) => {
+    setWorkspace(prev => {
+      if (!prev) return prev;
+      const next = { ...prev, inbox: [created, ...prev.inbox] };
+      workspaceRef.current = next;
+      return next;
+    });
+  };
+
+  const handlePasteImageFile = async (file: File, caption?: string, onSuccess?: () => void) => {
+    const startedFromOverlay = overlayKindRef.current;
+    await runCapture(async () => {
+      const input = { dataUrl: await fileToDataUrl(file), caption };
+      prependInboxItem(adapterRef.current ? await adapterRef.current.pasteImage(input) : await pasteImageRemote(input));
+      onSuccess?.();
+      if (startedFromOverlay === 'none' && overlayKindRef.current === 'none') {
+        dispatchInteraction({ type: 'OPEN_INBOX', editable: true });
+      }
+      popToast('Screenshot saved to Inbox!');
+    }, 'Failed to paste image');
+  };
+
+  const handlePasteObsidianLink = (text: string) => runCapture(async () => {
+    if (!adapter?.resolveVaultNoteLink) throw new Error('Open this board in Obsidian to link a vault note.');
+    if (!activeBoard) throw new Error('Open a board before linking a vault note.');
+    const { id } = activeBoard;
+    const result = await adapter.resolveVaultNoteLink(text, id);
+    if (!result.ok) throw new Error(result.message);
+    const { snapshot } = result;
+    if (!appShellRef.current || adapterRef.current !== adapter || activeBoardIdRef.current !== id) {
+      throw new Error('The active board changed. Paste the link again.');
+    }
+    const added = mutateBoardById(id, b => {
+      const pos = computeSmartCenterPlacement(viewportCenterRef.current, b.items);
+      return addVaultLinkItem(b, snapshot.path, pos, undefined, snapshot).board;
+    }, true, 'Linked vault note');
+    if (!added) throw new Error('Could not add this vault file to the board.');
+    popToast('Vault note added to board!');
+  }, 'Could not read the vault note');
+
+  useCanvasPaste(appShellRef, {
+    editable, overlayKind: interaction.overlay.kind, onPasteImageFile: handlePasteImageFile,
+    onPasteObsidianLink: handlePasteObsidianLink,
+  });
+
+  const handleCaptureUrl = async (url: string): Promise<boolean> => {
+    if (isObsidianLocalLink(url)) {
+      const added = await handlePasteObsidianLink(url);
+      if (added && overlayKindRef.current === 'inbox') dispatchInteraction({ type: 'CLOSE_OVERLAY' });
+      return added;
+    }
+    return runCapture(async () => {
+      prependInboxItem(adapter ? await adapter.captureUrl(url) : await captureUrlRemote(url));
+      popToast('Captured to Inbox!');
+    }, 'Failed to fetch URL');
   };
 
   const handlePromoteInbox = async (inboxItemId: string, exactPos?: { x: number; y: number }) => {
@@ -2114,13 +2140,7 @@ export const App: React.FC<AppProps> = ({
     [adapter, editable, displayedActiveBoard, linkVaultPathsToActiveBoard],
   );
 
-  const handleOpenVaultFile = useCallback(
-    (vaultPath: string) => {
-      if (!adapter?.openVaultFile) return;
-      void adapter.openVaultFile(vaultPath);
-    },
-    [adapter],
-  );
+  const handleOpenVaultFile = useMemo(() => adapter?.openVaultFile?.bind(adapter), [adapter]);
 
   if (loadError) {
     return (
@@ -2217,6 +2237,10 @@ export const App: React.FC<AppProps> = ({
     boardIntentSeqRef.current += 1;
     dispatchInteraction({ type: 'OPEN_NOTE', boardId, noteKind, noteId });
   };
+  const changeStamp = (boardId: string, nodeId: string, verdict: Verdict) => {
+    mutateBoardById(boardId, b => setNodeVerdict(b, nodeId, verdict), true, 'Changed stamp');
+    popToast(verdict === 'keep' ? 'Marked KEEP!' : verdict === 'reject' ? 'Crossed out!' : 'Cleared mark');
+  };
   const noteBoard = noteTarget && workspace.boards.find(b => b.id === noteTarget.boardId);
   const note = noteBoard && noteTarget && (noteTarget.noteKind === 'ai' ? noteBoard.aiNotes : noteBoard.judgmentNotes)
     .find(n => n.id === noteTarget.noteId);
@@ -2229,6 +2253,8 @@ export const App: React.FC<AppProps> = ({
       onClose={() => dispatchInteraction({ type: 'CLOSE_OVERLAY' })}
       onJumpToSource={item => dispatchInteraction({ type: 'OPEN_EVIDENCE', boardId: noteBoard.id, itemId: item.id })}
       onChangeText={text => mutateBoardById(noteBoard.id, b => updateJudgmentNote(b, note.id, text), false)}
+      onSetVerdict={noteTarget.noteKind === 'judgment' && editable && !isMobile
+        ? verdict => changeStamp(noteBoard.id, note.id, verdict) : undefined}
       onUpdateAINoteCommentary={commentary =>
         mutateBoardById(noteBoard.id, b => updateAINote(b, note.id, { commentary }), true, 'Edited AI commentary')
       }
@@ -2276,6 +2302,7 @@ export const App: React.FC<AppProps> = ({
             item={selectedContext.item}
             board={selectedContext.board}
             editable={false}
+            onOpenVaultFile={handleOpenVaultFile}
             onClose={() => dispatchInteraction({ type: 'CLOSE_OVERLAY' })}
           />
         </div>
@@ -2395,6 +2422,8 @@ export const App: React.FC<AppProps> = ({
       {displayedActiveBoard ? (
         <StoryboardCanvas
           board={displayedActiveBoard}
+          openingSize={openingSize}
+          layoutCache={adapter?.getLayoutCache?.() ?? null}
           embedded={embedded}
           editable={editable}
           selectedItemId={selectedContext.item?.id ?? null}
@@ -2537,14 +2566,11 @@ export const App: React.FC<AppProps> = ({
             (strokeHistoryCounts[displayedActiveBoard.id] ?? 0) > 0 ||
             nextUndo !== null
           }
-          onCycleVerdict={(itemId, next) => {
-            mutateActiveBoard(b => setItemVerdict(b, itemId, next), true, 'Changed stamp');
-            popToast(next === 'keep' ? 'Marked KEEP!' : next === 'reject' ? 'Crossed out!' : 'Cleared mark');
-          }}
+          onCycleVerdict={(nodeId, next) => changeStamp(displayedActiveBoard.id, nodeId, next)}
           onToggleInbox={() => dispatchInteraction({ type: 'TOGGLE_INBOX', editable })}
           onPickVaultFile={adapter?.pickVaultFile ? () => void handlePickVaultFile() : undefined}
           onDropVaultFiles={adapter?.resolveDroppedVaultFiles ? handleDropVaultFiles : undefined}
-          onOpenVaultFile={adapter?.openVaultFile ? handleOpenVaultFile : undefined}
+          onOpenVaultFile={handleOpenVaultFile}
           vaultFileExists={adapter?.vaultFileExists}
         />
       ) : (
@@ -2597,12 +2623,13 @@ export const App: React.FC<AppProps> = ({
         item={selectedContext.item}
         board={selectedContext.board}
         editable={editable}
+        onOpenVaultFile={handleOpenVaultFile}
         onClose={() => dispatchInteraction({ type: 'CLOSE_OVERLAY' })}
         onSetVerdict={(verdict: Verdict) => {
           if (!selectedContext.item || !selectedContext.board) return;
           const boardId = selectedContext.board.id;
           const itemId = selectedContext.item.id;
-          mutateBoardById(boardId, b => setItemVerdict(b, itemId, verdict), true, 'Changed stamp');
+          mutateBoardById(boardId, b => setNodeVerdict(b, itemId, verdict), true, 'Changed stamp');
           popToast(verdict === 'keep' ? 'Highlighted!' : verdict === 'reject' ? 'Crossed out!' : 'Back to board');
         }}
         onSetRating={(rating: StarRating) => {

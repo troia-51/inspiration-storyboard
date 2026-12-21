@@ -1,6 +1,7 @@
 import { createRoot, type Root } from 'react-dom/client';
 import { FileView, TFile, normalizePath, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import { App } from '../App';
+import type { WorkspaceState } from '../core/types';
 import {
   createObsidianVaultAdapter,
   type CorruptBoardNotice,
@@ -26,6 +27,8 @@ export class StoryboardView extends FileView {
   private readonly rubberHoseBasePath: string;
   private readonly resolveRubberHoseUrl?: (name: string) => string;
   private adapter: ReturnType<typeof createObsidianVaultAdapter> | null = null;
+  private initialLoad?: Promise<WorkspaceState>;
+  private openingSize?: { width: number; height: number };
   private mountedKey: string | null = null;
   private markdownActionAdded = false;
   private setStateGen = 0;
@@ -184,6 +187,7 @@ export class StoryboardView extends FileView {
       this.root = null;
     }
     this.adapter = null;
+    this.initialLoad = undefined;
     this.mountedKey = null;
     this.requestedFileCorrupt = null;
     this.corruptNotice = null;
@@ -209,6 +213,7 @@ export class StoryboardView extends FileView {
   }
 
   private handleActiveBoardChange = (nextBoardId: string) => {
+    this.initialLoad = undefined;
     this.boardId = nextBoardId;
     const nextPath = this.adapter?.getBoardFilePath(nextBoardId);
     if (nextPath) {
@@ -247,6 +252,17 @@ export class StoryboardView extends FileView {
       },
     });
     this.adapter = adapter;
+    this.initialLoad = undefined;
+    if (isSingleFile && !adapter.peekCachedWorkspace()) {
+      // React may start *after* even an unstamped read has settled. Hand the same
+      // promise to this mount only, keeping subsequent explicit reloads fresh.
+      this.initialLoad = adapter.preloadWorkspace();
+      void this.initialLoad.catch(() => {});
+    }
+    // Read the leaf while it is still empty. Measuring it after mounting every
+    // card would synchronously lay out the entire board during React's commit.
+    const { clientWidth: width, clientHeight: height } = this.contentEl;
+    this.openingSize = isSingleFile && width > 0 && height > 0 ? { width, height } : undefined;
 
     let mountEl = this.contentEl.querySelector<HTMLElement>('.sb-obsidian-root');
     if (!mountEl) {
@@ -309,6 +325,8 @@ export class StoryboardView extends FileView {
       <App
         key={this.mountedKey ?? 'workspace'}
         adapter={this.adapter}
+        initialLoad={this.initialLoad}
+        openingSize={this.openingSize}
         initialBoardId={resolveInitialBoardId()}
         initialFilePath={requestedPath}
         resolveInitialBoardId={resolveInitialBoardId}

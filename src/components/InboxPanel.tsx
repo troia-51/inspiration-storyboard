@@ -173,10 +173,11 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
             ref={urlInputRef}
             {...inputEvents}
             id="sb-url-input"
-            type="url"
+            type="text"
+            inputMode="url"
             className="sb-pocket-input"
-            aria-label="Paste X, GitHub, or Pinterest URL to capture"
-            placeholder="Paste X, GitHub, or Pinterest URL..."
+            aria-label="Paste an X, GitHub, Pinterest or Obsidian link"
+            placeholder="X, GitHub, Pinterest or Obsidian link…"
             value={urlInput}
             onChange={e => setUrlInput(e.target.value)}
             disabled={busy}

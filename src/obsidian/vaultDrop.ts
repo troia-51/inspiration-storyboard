@@ -1,5 +1,6 @@
 import type { App } from 'obsidian';
 import { TFile, normalizePath } from 'obsidian';
+import { parseObsidianLink } from '../core/obsidianLinkParser';
 import { normalizeVaultLinkPath } from '../core/projects';
 import { isStoryboardMarkdownPath } from '../core/storyboardMarkdown';
 
@@ -55,24 +56,16 @@ export function resolveDroppedVaultFilesFromObsidian(
       for (const line of rawText.split(/\r?\n/)) {
         const trimmed = line.trim();
         if (!trimmed.toLowerCase().startsWith('obsidian://open')) continue;
+        const link = parseObsidianLink(trimmed);
+        if (link?.kind !== 'obsidian-uri') continue;
+        if (link.targetVault && vaultName && link.targetVault !== vaultName) continue;
         try {
-          const url = new URL(trimmed);
-          const targetVault = url.searchParams.get('vault');
-          const targetFile = url.searchParams.get('file');
-          if (targetVault && vaultName && targetVault !== vaultName) continue;
-          if (!targetFile) continue;
-          const decoded = normalizePath(targetFile);
+          const decoded = normalizePath(link.file);
           const direct = app.vault.getAbstractFileByPath(decoded);
-          if (direct instanceof TFile) {
-            pushFile(direct);
-            continue;
-          }
-          if (!decoded.toLowerCase().endsWith('.md')) {
-            const withMd = app.vault.getAbstractFileByPath(decoded + '.md');
-            if (withMd instanceof TFile) pushFile(withMd);
-          }
+          if (direct instanceof TFile) pushFile(direct);
+          else if (!decoded.toLowerCase().endsWith('.md')) pushFile(app.vault.getAbstractFileByPath(decoded + '.md'));
         } catch {
-          // Ignore malformed URI lines
+          // A bad path must not discard the remaining files in a multi-file drop.
         }
       }
     }

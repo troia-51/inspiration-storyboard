@@ -9,9 +9,9 @@ import type {
   SketchKind,
   Verdict,
 } from '../core/types';
+import { BoardLayoutCache } from '../core/storyboardBoardCache';
 import {
-  HeightCache,
-  ViewportCache,
+  afterPaint,
   createFrameCoalescer,
   shouldCommitHeightPatch,
   type NodeHeights,
@@ -58,6 +58,8 @@ export interface CanvasActions {
 }
 
 interface StoryboardCanvasProps {
+  layoutCache?: BoardLayoutCache | null;
+  openingSize?: { width: number; height: number };
   site?: SiteConfig;
   embedded?: boolean;
   board: BoardDocument;
@@ -98,7 +100,7 @@ interface StoryboardCanvasProps {
   onUndoStroke?: () => void;
   undoLabel?: string;
   canUndoStroke?: boolean;
-  onCycleVerdict?: (itemId: string, next: Verdict) => void;
+  onCycleVerdict?: (nodeId: string, next: Verdict) => void;
   onToggleInbox: () => void;
   onPickVaultFile?: () => void;
   onDropVaultFiles?: (dataTransfer: DataTransfer | null, worldPos: { x: number; y: number }) => void;
@@ -190,6 +192,8 @@ function isInteractiveSpaceTarget(target: EventTarget | null): boolean {
 
 export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   board,
+  layoutCache,
+  openingSize,
   embedded = false,
   editable,
   selectedItemId,
@@ -257,19 +261,16 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const cameraSyncTimerRef = useRef<number | null>(null);
   const boardFitTimerRef = useRef<number | null>(null);
   const userTouchedCameraRef = useRef(false);
-  const [measuredState, setMeasuredState] = useState<{ boardId: string; heights: NodeHeights }>(() => ({
-    boardId: board.id,
-    heights: Object.create(null),
-  }));
-  const [stageSize, setStageSize] = useState({ width: 1280, height: 800 });
+  const [stageSize, setStageSize] = useState(openingSize ?? { width: 1280, height: 800 });
   const stageSizeRef = useRef(stageSize);
   stageSizeRef.current = stageSize;
   const activeBoardIdRef = useRef(board.id);
   activeBoardIdRef.current = board.id;
   const lastBoardIdRef = useRef<string | null>(null);
-  const heightCacheRef = useRef<HeightCache>(new HeightCache());
-  const heightSignaturesRef = useRef<Map<string, Map<string, string>>>(new Map());
-  const viewportCacheRef = useRef<ViewportCache>(new ViewportCache());
+  const [localLayoutCache] = useState(() => new BoardLayoutCache());
+  const cache = layoutCache ?? localLayoutCache;
+  const { heights: heightCache, heightSignatures, viewports: viewportCache } = cache;
+  const [measurementRevision, resetMeasurements] = React.useReducer((n: number) => n + 1, 0);
   const onMoveNodeRef = useRef(onMoveNode);
   onMoveNodeRef.current = onMoveNode;
   const [activeInk, setActiveInk] = useState<string>(CURATED_SKETCH_INKS[0].hex);
@@ -335,7 +336,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   }, []);
 
   const commitCamera = useCallback(
-    (next: Viewport, mode: 'immediate' | 'gesture' | 'focus') => {
+    (next: Viewport, mode: 'immediate' | 'gesture' | 'focus' | 'opening') => {
       cancelFocus();
       cancelBoardFitTimer();
       if (mode !== 'gesture') {
@@ -373,7 +374,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       syncViewportCenter(next);
       if (mode !== 'gesture' || !worldRef.current) {
         flushCameraDOM();
-        setViewport(next);
+        if (mode !== 'opening' || !worldRef.current) setViewport(next);
         return;
       }
 
@@ -481,9 +482,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const nodeSignatures = useMemo(() => {
     const map = new Map<string, string>();
     for (const item of board.items) {
-      map.set(
-        item.id,
-        `i:${item.width}\0${item.title}\0${item.description ?? ''}\0${item.notes ?? ''}\0${item.thumbnailAsset ?? ''}\0${item.verdict ?? ''}`,
+      const vault = item.vaultLink ? [item.vaultLink.path, ...item.tags.slice(0, 3)].join('\0') : '';
+      map.set(item.id,
+        `i:${item.width}\0${item.title}\0${item.description ?? ''}\0${item.notes ?? ''}\0${item.thumbnailAsset ?? ''}\0${item.verdict ?? ''}\0${vault}`,
       );
     }
     for (const note of board.aiNotes) {
@@ -502,7 +503,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       );
     }
     for (const note of board.judgmentNotes) {
-      map.set(note.id, `j:${note.width}\0${note.text}`);
+      map.set(note.id, `j:${note.width}\0${note.text}\0${note.verdict ?? ''}`);
     }
     return map;
   }, [board.items, board.aiNotes, board.judgmentNotes]);
@@ -512,8 +513,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const getValidCachedHeights = useCallback(
     (boardId: string, nodes: readonly CanvasNode[], signatures: ReadonlyMap<string, string>): NodeHeights => {
       const liveIds = nodes.map(n => n.id);
-      const cached = heightCacheRef.current.get(boardId, liveIds);
-      const sigMap = heightSignaturesRef.current.get(boardId);
+      const cached = heightCache.get(boardId, liveIds);
+      const sigMap = heightSignatures.get(boardId);
       if (!sigMap) return cached;
       let changed = false;
       const filtered: Record<string, number> = Object.create(null);
@@ -527,17 +528,42 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         }
       }
       if (!changed) return cached;
-      heightCacheRef.current.set(boardId, filtered);
-      return heightCacheRef.current.get(boardId, liveIds);
+      viewportCache.delete(boardId);
+      heightCache.set(boardId, filtered);
+      return heightCache.get(boardId, liveIds);
     },
-    [],
+    [heightCache, heightSignatures, viewportCache],
   );
+
+  const [measuredState, setMeasuredState] = useState<{ boardId: string; heights: NodeHeights }>(() => ({
+    boardId: board.id,
+    heights: getValidCachedHeights(board.id, allNodes, nodeSignatures),
+  }));
+
+  // On a tall single-file board, leave cards strictly below the first frame
+  // for the next commit. Never cull from above: an unmeasured card can be tall.
+  // The opening fit starts at or above the topmost node and cannot zoom out
+  // beyond MIN_SCALE. A saved user camera has its own exact bounds.
+  const [opening, setOpening] = useState(() => {
+    if (!openingSize || allNodes.length < 32) return null;
+    const { width, height } = openingSize;
+    const saved = viewportCache.get(board.id, width, height);
+    const top = allNodes.reduce((y, node) => Math.min(y, node.y), Infinity);
+    const bottom = saved?.userTouched
+      ? (height + BOARD_PAD_TOP - saved.y) / saved.scale
+      : top + height / MIN_SCALE;
+    return allNodes.some(node => node.y > bottom) ? { id: board.id, bottom } : null;
+  });
+  const openingBottom = opening?.id === board.id && !userTouchedCameraRef.current ? opening.bottom : Infinity;
+  useEffect(() => {
+    if (opening) return afterPaint(() => setOpening(null));
+  }, [opening]);
 
   const measuredHeights: NodeHeights = useMemo(() => {
     if (measuredState.boardId !== board.id) {
       return getValidCachedHeights(board.id, allNodes, nodeSignatures);
     }
-    const sigMap = heightSignaturesRef.current.get(board.id);
+    const sigMap = heightSignatures.get(board.id);
     if (!sigMap) return measuredState.heights;
     const liveSet = new Set(allNodes.map(n => n.id));
     let pruned: Record<string, number> | null = null;
@@ -548,13 +574,15 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       }
     }
     for (const node of allNodes) {
+      // Keep the last measured anchor while the inspector edits the inert note.
+      if (overlayOpen && 'text' in node) continue;
       if (Object.hasOwn(measuredState.heights, node.id) && sigMap.get(node.id) !== nodeSignatures.get(node.id)) {
         pruned ??= Object.assign(Object.create(null), measuredState.heights);
         delete pruned![node.id];
       }
     }
     return pruned ?? measuredState.heights;
-  }, [measuredState, board.id, allNodes, nodeSignatures, getValidCachedHeights]);
+  }, [measuredState, board.id, allNodes, nodeSignatures, getValidCachedHeights, overlayOpen]);
 
   // React keys the wrappers within three separate layers. Coordinates and
   // content can change without replacing any of those DOM elements.
@@ -569,10 +597,11 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   useLayoutEffect(() => {
     const root = containerRef.current;
     if (!root || typeof root.querySelector !== 'function') return;
-    const sigMap = heightSignaturesRef.current.get(board.id);
+    const sigMap = heightSignatures.get(board.id);
     if (!sigMap) return;
     const changedIds: string[] = [];
     for (const node of allNodesRef.current) {
+      if (overlayOpen && 'text' in node) continue;
       const prevSig = sigMap.get(node.id);
       const liveSig = nodeSignatures.get(node.id);
       if (prevSig !== undefined && prevSig !== liveSig) {
@@ -595,13 +624,14 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         sigMap.delete(id);
       }
     }
-    const snapshot = heightCacheRef.current.merge(board.id, patch, liveIds);
+    const snapshot = heightCache.merge(board.id, patch, liveIds);
     setMeasuredState({ boardId: board.id, heights: snapshot });
-  }, [board.id, nodeSignatures]);
+  }, [board.id, nodeSignatures, heightCache, heightSignatures, overlayOpen]);
 
   useEffect(() => {
     const root = containerRef.current;
-    if (!root) return;
+    // A partial snapshot must never replace the full cached geometry.
+    if (!root || openingBottom !== Infinity) return;
     const liveIds = [
       ...board.items.map(n => n.id),
       ...board.aiNotes.map(n => n.id),
@@ -614,12 +644,16 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     let pendingFull = false;
 
     const runMeasure = (full: boolean) => {
+      if (!liveIds.length || activeBoardIdRef.current !== board.id) return;
+      // After an external invalidation the current pane may still have edits.
+      // Keep its connections measured without publishing stale geometry.
+      const shared = lastBoardIdRef.current === board.id;
       const heights: Record<string, number> = Object.create(null);
       const read = (el: HTMLElement) => {
         const id = el.dataset.nodeWrapper;
         if (id) heights[id] = el.offsetHeight || 220;
       };
-      const partial = !full && latest !== undefined && dirtyEls.size > 0;
+      const partial = shared && !full && latest !== undefined && dirtyEls.size > 0;
       if (partial) {
         dirtyEls.forEach(read);
       } else {
@@ -628,10 +662,15 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       dirtyEls.clear();
       pendingFull = false;
       const keys = Object.keys(heights);
+      if (!shared) {
+        setMeasuredState(prev => shouldCommitHeightPatch(prev.heights, heights, false, 2)
+          ? { boardId: board.id, heights } : prev);
+        return;
+      }
       if (keys.length === 0) {
         if (!partial) {
-          heightCacheRef.current.set(board.id, heights);
-          heightSignaturesRef.current.delete(board.id);
+          heightCache.set(board.id, heights);
+          heightSignatures.delete(board.id);
           latest = undefined;
           setMeasuredState(prev =>
             prev.boardId !== board.id || shouldCommitHeightPatch(prev.heights, heights, false, 2)
@@ -642,10 +681,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         return;
       }
       if (partial && keys.every(id => heights[id] === latest?.[id])) return;
-      let sigMap = heightSignaturesRef.current.get(board.id);
+      let sigMap = heightSignatures.get(board.id);
       if (!partial || !sigMap) {
         sigMap = new Map<string, string>();
-        heightSignaturesRef.current.set(board.id, sigMap);
+        heightSignatures.set(board.id, sigMap);
       }
       const liveSigs = nodeSignaturesRef.current;
       for (const id of keys) {
@@ -653,10 +692,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         if (sig !== undefined) sigMap.set(id, sig);
       }
       const snapshot = partial
-        ? heightCacheRef.current.merge(board.id, heights, liveIds)
+        ? heightCache.merge(board.id, heights, liveIds)
         : (() => {
-            heightCacheRef.current.set(board.id, heights);
-            return heightCacheRef.current.get(board.id, liveIds);
+            heightCache.set(board.id, heights);
+            return heightCache.get(board.id, liveIds);
           })();
       latest = snapshot;
       setMeasuredState(prev =>
@@ -679,7 +718,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       coalescer.schedule(() => runMeasure(true));
     };
 
-    scheduleFull();
     const timer = window.setTimeout(scheduleFull, 250);
     const ro = typeof ResizeObserver !== 'undefined'
       ? new ResizeObserver(entries => {
@@ -687,24 +725,40 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           coalescer.schedule(() => runMeasure(pendingFull));
         })
       : null;
-    if (ro) root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(el => ro.observe(el));
+    // Let textareas finish their initial sizing before observing their
+    // ancestors. Observing both in that layout causes a resize loop.
+    const observe = () => {
+      if (ro) root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(el => ro.observe(el));
+    };
+    const cancelInitial = openingSize ? afterPaint(() => {
+      runMeasure(true);
+      observe();
+    }) : undefined;
+    if (!openingSize) {
+      scheduleFull();
+      observe();
+    }
     return () => {
+      cancelInitial?.();
       coalescer.cancel();
       window.clearTimeout(timer);
       ro?.disconnect();
     };
-  }, [board.id, nodeIdKey, getValidCachedHeights]);
+  }, [board.id, nodeIdKey, getValidCachedHeights, heightCache, heightSignatures, measurementRevision, openingBottom, openingSize]);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const sync = () => setStageSize({ width: el.clientWidth, height: el.clientHeight });
-    sync();
+    const sync = () => {
+      const width = el.clientWidth, height = el.clientHeight;
+      setStageSize(prev => prev.width === width && prev.height === height ? prev : { width, height });
+    };
+    if (!openingSize || typeof ResizeObserver === 'undefined') sync();
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(sync);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [openingSize]);
 
   // Frame the full board cleanly (including ink-only boards with redline strokes)
   const readLiveHeights = useCallback((): Record<string, number> => {
@@ -754,8 +808,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         }
       }
       const padX = 72;
-      const availW = Math.max(80, el.clientWidth - padX * 2);
-      const availH = boardContentHeight(el.clientHeight);
+      const size = preferEditorialWidth && openingSize ? stageSizeRef.current : null;
+      const availW = Math.max(80, (size?.width ?? el.clientWidth) - padX * 2);
+      const availH = boardContentHeight(size?.height ?? el.clientHeight);
       const bw = Math.max(200, maxX - minX);
       const bh = Math.max(200, maxY - minY);
       const fitBoth = Math.min(availW / bw, availH / bh);
@@ -768,7 +823,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       const y = BOARD_PAD_TOP - minY * scale;
       return { x, y, scale };
     },
-    [allNodes, board.strokes, readLiveHeights],
+    [allNodes, board.strokes, readLiveHeights, openingSize],
   );
 
   const computeFitViewport = useCallback((): Viewport => computeBoardViewport(false), [computeBoardViewport]);
@@ -783,7 +838,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const fitBoardOpening = useCallback((heights?: Record<string, number>) => {
     const next = computeBoardViewport(true, heights);
     focusIndexRef.current = -1;
-    commitCamera(next, 'immediate');
+    commitCamera(next, 'opening');
   }, [commitCamera, computeBoardViewport]);
   const fitBoardOpeningRef = useRef(fitBoardOpening);
   fitBoardOpeningRef.current = fitBoardOpening;
@@ -886,16 +941,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   }, []);
 
   const evictBoardCache = useCallback((targetBoardId: string) => {
-    heightCacheRef.current.delete(targetBoardId);
-    heightSignaturesRef.current.delete(targetBoardId);
-    viewportCacheRef.current.delete(targetBoardId);
-    if (lastBoardIdRef.current === targetBoardId) {
-      lastBoardIdRef.current = null;
-    }
+    cache.evict(targetBoardId);
+    if (activeBoardIdRef.current === targetBoardId) resetMeasurements();
     setMeasuredState(prev =>
       prev.boardId === targetBoardId ? { boardId: targetBoardId, heights: Object.create(null) } : prev,
     );
-  }, []);
+  }, [cache]);
 
   useEffect(() => {
     if (!canvasActionsRef) return;
@@ -919,30 +970,29 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     };
   }, [canvasActionsRef, clientToWorldExact, fitBoard, zoomBy, focusFrame, focusNode, evictBoardCache]);
 
+  const emptyBoard = !allNodes.length && !board.strokes?.length;
+  useLayoutEffect(() => {
+    if (emptyBoard) {
+      cache.evict(board.id);
+      setMeasuredState(prev => Object.keys(prev.heights).length
+        ? { boardId: board.id, heights: Object.create(null) } : prev);
+    }
+    lastBoardIdRef.current = emptyBoard ? null : board.id;
+    return cache.onEvict(id => {
+      if (id === undefined || id === board.id) lastBoardIdRef.current = null;
+    });
+  }, [board.id, cache, emptyBoard, measurementRevision]);
+
   // Apply the opening frame (or instant cached viewport) before first paint when switching boards.
   useLayoutEffect(() => {
-    const prevBoardId = lastBoardIdRef.current;
     const el = containerRef.current;
-    if (prevBoardId && prevBoardId !== board.id && el && el.clientWidth > 0 && el.clientHeight > 0) {
-      viewportCacheRef.current.set(prevBoardId, {
-        x: cameraRef.current.x,
-        y: cameraRef.current.y,
-        scale: cameraRef.current.scale,
-        userTouched: userTouchedCameraRef.current,
-        stageWidth: el.clientWidth,
-        stageHeight: el.clientHeight,
-      });
-    }
-    lastBoardIdRef.current = board.id;
-
     const cachedHeights = getValidCachedHeights(board.id, allNodesRef.current, nodeSignaturesRef.current);
-    const hasCachedHeights = Object.keys(cachedHeights).length > 0;
-    setMeasuredState({ boardId: board.id, heights: cachedHeights });
+    setMeasuredState(prev => prev.boardId === board.id && prev.heights === cachedHeights
+      ? prev : { boardId: board.id, heights: cachedHeights });
 
-    const cachedViewport =
-      el && el.clientWidth > 0 && el.clientHeight > 0
-        ? viewportCacheRef.current.get(board.id, el.clientWidth, el.clientHeight)
-        : undefined;
+    const width = openingSize ? stageSizeRef.current.width : el?.clientWidth ?? 0;
+    const height = openingSize ? stageSizeRef.current.height : el?.clientHeight ?? 0;
+    const cachedViewport = width > 0 && height > 0 ? viewportCache.get(board.id, width, height) : undefined;
 
     cancelBoardFitTimer();
     if (cachedViewport && cachedViewport.userTouched) {
@@ -950,23 +1000,29 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       focusIndexRef.current = -1;
       commitCamera(
         { x: cachedViewport.x, y: cachedViewport.y, scale: cachedViewport.scale },
-        'immediate',
+        'opening',
       );
     } else {
       userTouchedCameraRef.current = false;
-      fitBoardOpeningRef.current(hasCachedHeights ? cachedHeights : undefined);
+      fitBoardOpeningRef.current(cachedHeights);
       if (!cachedViewport) {
         boardFitTimerRef.current = window.setTimeout(() => {
           boardFitTimerRef.current = null;
           if (!userTouchedCameraRef.current) {
-            fitBoardOpeningRef.current();
+            fitBoardOpeningRef.current(getValidCachedHeights(board.id, allNodesRef.current, nodeSignaturesRef.current));
           }
         }, 70);
       }
     }
-    return () => cancelBoardFitTimer();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [board.id]);
+    return () => {
+      cancelBoardFitTimer();
+      if (lastBoardIdRef.current !== board.id || !el || el.clientWidth <= 0 || el.clientHeight <= 0) return;
+      viewportCache.set(board.id, {
+        ...cameraRef.current, userTouched: userTouchedCameraRef.current,
+        stageWidth: el.clientWidth, stageHeight: el.clientHeight,
+      });
+    };
+  }, [board.id, viewportCache, getValidCachedHeights, cancelBoardFitTimer, commitCamera, measurementRevision, openingSize]);
 
   // Keep the chosen viewport still when a newly placed card or its image first gets measured.
   useLayoutEffect(() => {
@@ -976,8 +1032,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     focusIndexRef.current = -1;
   }, [board.id, inboxOpen, cancelFocus]);
 
-  // Reframe late images/fonts from the observer's measurements. Opening and
-  // explicit camera actions still read live layout before their first frame.
+  // Refine the opening estimates as actual card, image and font sizes arrive.
   useEffect(() => {
     if (measuredState.boardId === board.id && !userTouchedCameraRef.current && Object.keys(measuredState.heights).length) {
       fitBoardOpeningRef.current(measuredState.heights);
@@ -1746,21 +1801,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const startNodeDrag = (node: CanvasNode, e: React.PointerEvent, onTap?: () => void) => {
     if (e.button !== 0 || e.isPrimary === false || overlayOpen) return;
     if (effectiveTool === 'pan' || isCanvasSketchTool(effectiveTool)) return;
-    if (effectiveTool === 'stamp' && editable) {
-      e.stopPropagation();
-      suppressClickRef.current = true;
-      const sourceItem = board.items.find(i => i.id === node.id);
-      if (sourceItem && onCycleVerdict) {
-        const next: Verdict =
-          sourceItem.verdict === 'none'
-            ? 'keep'
-            : sourceItem.verdict === 'keep'
-              ? 'reject'
-              : 'none';
-        onCycleVerdict(sourceItem.id, next);
-      }
-      return;
-    }
     if (effectiveTool === 'connect') {
       e.stopPropagation();
       suppressClickRef.current = true;
@@ -1898,19 +1938,16 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         cancelActiveNodeDrag();
         return;
       }
-      const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
-      const nextX = Math.round(wx - d.grabOffsetX);
-      const nextY = Math.round(wy - d.grabOffsetY);
-      const liveBoxes = didMove ? buildLiveNodeBoxes({ id: d.id, x: nextX, y: nextY }) : null;
-      const targetParentId =
-        didMove && liveBoxes
-          ? resolveDropTarget(d.id, nextX, nextY, ev.clientX, ev.clientY, liveBoxes)
-          : null;
-      // A captured release can also dispatch a click on the same aside.
+      // A captured release can also dispatch a click on the same node.
       if (didMove || onTap) suppressClickRef.current = true;
       cleanup();
       if (didMove) {
-        if (targetParentId && liveBoxes && onReparentNode) {
+        const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
+        const nextX = Math.round(wx - d.grabOffsetX);
+        const nextY = Math.round(wy - d.grabOffsetY);
+        const liveBoxes = buildLiveNodeBoxes({ id: d.id, x: nextX, y: nextY });
+        const targetParentId = resolveDropTarget(d.id, nextX, nextY, ev.clientX, ev.clientY, liveBoxes);
+        if (targetParentId && onReparentNode) {
           const accepted = onReparentNode(targetParentId, d.id, liveBoxes, d.boardId);
           if (accepted === false) {
             onMoveNodeRef.current(d.id, d.ox, d.oy, true, d.boardId);
@@ -1962,7 +1999,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     const isEditing = editingEdgeId === edge.id;
     const isSelected = selectedEdgeId === edge.id;
     const isBending = draggingEdgeBend?.id === edge.id;
-    const showControls = Boolean(edge.label) || isEditing || canQuickEdit;
+    // Keep all curves (including bends that cross the screen) in the first
+    // frame, but avoid laying out offscreen HTML labels inside SVG.
+    const showControls = routed.labelY - 16 <= openingBottom && (Boolean(edge.label) || isEditing || canQuickEdit);
     const bendHandleY = edge.label || isEditing ? routed.labelY - 22 : routed.labelY;
 
     return (
@@ -2228,11 +2267,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           Stroke eraser: drag across sketches to erase (hold Alt to restore, Esc cancel)
         </div>
       )}
-      {effectiveTool === 'stamp' && (
-        <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
-          Verdict stamp: click any card to cycle Keep / Reject / Clear (Esc exit)
-        </div>
-      )}
 
       <div
         ref={worldRef}
@@ -2248,7 +2282,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           {board.connections.map(renderEdge)}
         </svg>
 
-        {board.items.map(item => (
+        {board.items.map(item => item.y > openingBottom ? null : (
           <div
             key={`${board.id}:${item.id}`}
             className={`sb-node-pos layer-source ${draggingNodeId === item.id ? 'is-dragging' : ''} ${dropTargetId === item.id ? 'is-drop-target' : ''}`}
@@ -2283,7 +2317,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   effectiveTool === 'pan' ||
                   effectiveTool === 'connect' ||
                   isCanvasSketchTool(effectiveTool) ||
-                  effectiveTool === 'stamp' ||
                   dragNodeRef.current?.moved
                 ) {
                   return;
@@ -2294,7 +2327,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           </div>
         ))}
 
-        {board.aiNotes.map(note => (
+        {board.aiNotes.map(note => note.y > openingBottom ? null : (
           <div
             key={`${board.id}:${note.id}`}
             className={`sb-node-pos layer-ai ${draggingNodeId === note.id ? 'is-dragging' : ''} ${dropTargetId === note.id ? 'is-drop-target' : ''}`}
@@ -2314,7 +2347,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           </div>
         ))}
 
-        {board.judgmentNotes.map(note => (
+        {board.judgmentNotes.map(note => note.y > openingBottom ? null : (
           <div
             key={`${board.id}:${note.id}`}
             className={`sb-node-pos layer-pink ${draggingNodeId === note.id ? 'is-dragging' : ''} ${dropTargetId === note.id ? 'is-drop-target' : ''}`}
@@ -2326,11 +2359,13 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             )}
             <JudgmentNoteView
               note={note}
+              measureOnLayout={Boolean(openingSize)}
               {...noteInteractions('judgment', note.id)}
               editable={editable}
               connectingFrom={connectFrom === note.id}
               onPointerDown={(e, onTap) => startNodeDrag(note, e, onTap)}
               onChangeText={text => onUpdateJudgmentNote(note.id, text)}
+              onSetVerdict={canQuickEdit && onCycleVerdict ? next => onCycleVerdict(note.id, next) : undefined}
               onDelete={canQuickEdit ? () => onDeleteNode(note.id) : undefined}
             />
           </div>
@@ -2647,20 +2682,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M9 14L4 9l5-5" />
                 <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
-              </svg>
-            </button>
-
-            <button
-              type="button"
-              className={`sb-tool-btn ${effectiveTool === 'stamp' ? 'is-active' : ''}`}
-              data-tip="Keep / Reject stamp [K]"
-              aria-label="Keep or reject stamp"
-              aria-pressed={effectiveTool === 'stamp'}
-              onClick={() => toggleTool('stamp')}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 20s6-5.2 6-10.2A6 6 0 1 0 6 9.8C6 14.8 12 20 12 20Z" />
-                <circle cx="12" cy="9.8" r="2.2" />
               </svg>
             </button>
           </>

@@ -1,3 +1,5 @@
+import type { VaultNoteCaptureResult } from '../core/obsidianLinkParser';
+import type { BoardLayoutCache } from '../core/storyboardBoardCache';
 import { normalizeAssetPath } from '../core/types';
 import type { BoardDocument, InboxItem, SiteConfig, SitePatch, SourceKind, WorkspaceState } from '../core/types';
 import type { ProjectKey } from '../core/projects';
@@ -12,6 +14,10 @@ export interface PasteImageInput {
 
 export interface WorkspaceAdapter {
   loadWorkspace(): Promise<WorkspaceState>;
+  peekCachedWorkspace?(): WorkspaceState | null;
+  revalidateWorkspace?(canApply?: () => boolean): Promise<{ changed: boolean; workspace: WorkspaceState } | null>;
+  preloadWorkspace?(): Promise<WorkspaceState>;
+  getLayoutCache?(): BoardLayoutCache | null;
   saveBoard(board: BoardDocument): Promise<BoardDocument>;
   /** The pane kept editing the submitted snapshot without adopting the save result. */
   onSaveSuperseded?(submitted: BoardDocument): void;
@@ -44,6 +50,7 @@ export interface WorkspaceAdapter {
   revealBoardInVault?(boardId: string): Promise<boolean>;
   pickVaultFile?(): Promise<string | null>;
   resolveDroppedVaultFiles?(dataTransfer: DataTransfer | null, activeBoardId?: string): string[];
+  resolveVaultNoteLink?(rawInput: string, activeBoardId?: string): Promise<VaultNoteCaptureResult>;
   openVaultFile?(vaultPath: string): Promise<void>;
   vaultFileExists?(vaultPath: string): boolean;
   subscribeVaultRename?(listener: (oldPath: string, newPath: string) => void): () => void;

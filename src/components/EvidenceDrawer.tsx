@@ -30,6 +30,7 @@ import {
 import { formatCompactCount, formatShortDate } from './SourceCard';
 import { AINoteView } from './NoteCard';
 import { InspectorClose, useInspectorKeys, ZoomControls } from './InspectorControls';
+import { useDeckSwipe } from './useDeckSwipe';
 import { VerdictPlunger } from './VerdictPlunger';
 import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
 
@@ -198,6 +199,7 @@ interface EvidenceDrawerProps {
   onSetRating?: (rating: StarRating) => void;
   onUpdateNotes?: (notes: string) => void;
   onUpdateTags?: (tags: string[]) => void;
+  onOpenVaultFile?: (vaultPath: string) => void;
   onDeleteItem?: () => void;
   onAddLinkedJudgment?: () => void;
   onClipQuote?: (quoteText: string, category: ClipCategory) => void;
@@ -214,6 +216,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   onSetRating,
   onUpdateNotes,
   onUpdateTags,
+  onOpenVaultFile,
   onDeleteItem,
   onAddLinkedJudgment,
   onClipQuote,
@@ -225,6 +228,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   const tagDirtyRef = useRef(false);
   const tagComposingRef = useRef(false);
   const drawerRef = useRef<HTMLElement | null>(null);
+  const deckRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(DEFAULT_INSPECTOR_ZOOM);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
   const galleryTrigger = useRef<HTMLElement | null>(null);
@@ -286,6 +290,10 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   // Keyboard riffle shortcuts (1 / 2 / 3 / [ / ]) while the Index Fan deck is open
   const isOpen = Boolean(item && board);
   useInspectorKeys(drawerRef, setZoom, { active: isOpen && !lightbox });
+  useDeckSwipe(deckRef, {
+    active: isOpen && !lightbox,
+    onStep: dir => setDeckOrder(prev => stepDeckCard(prev, dir)),
+  });
   useLayoutEffect(() => {
     if (!lightbox && galleryTrigger.current) {
       galleryTrigger.current.focus({ preventScroll: true });
@@ -458,11 +466,12 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     .map(src => resolveAsset(src) ?? src)
     .filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
 
-  const whoLabel = item.xData
+  const whoLabel = item.vaultLink ? 'VAULT NOTE' : item.xData
     ? `@${item.xData.handle}`
     : item.githubData
       ? `${item.githubData.owner}/${item.githubData.repo}`
       : item.sourceKind.toUpperCase();
+  const removeLabel = item.vaultLink ? 'Remove from board (⌘Z to undo)' : 'Return card to Inbox (⌘Z to undo)';
 
   const screenshotCaption =
     item.screenshotData?.caption &&
@@ -527,7 +536,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       <span id={drawerLabelId} className="sb-sr-only">Source detail and clipped notes</span>
       <span id={dockLabelId} className="sb-sr-only">Index deck controls</span>
       {/* Physical 3-Card Excalidraw Riso Zine Index Deck */}
-      <div className="sb-fan-deck" inert={Boolean(lightbox) || undefined}>
+      <div ref={deckRef} className="sb-fan-deck" inert={Boolean(lightbox) || undefined}>
         {editable && onSetVerdict && (
           <VerdictPlunger
             itemId={item.id}
@@ -609,6 +618,18 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                 >
                   ✕ Reject
                 </span>
+              )}
+              {item.vaultLink && onOpenVaultFile && (
+                <button
+                  type="button"
+                  className="sb-tear-orig-link"
+                  onClick={e => {
+                    e.stopPropagation();
+                    onOpenVaultFile(item.vaultLink!.path);
+                  }}
+                >
+                  Open in Obsidian ↗
+                </button>
               )}
               {item.url && (
                 <a
@@ -996,11 +1017,11 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                         type="button"
                         className="sb-paper-action is-danger"
                         data-source-remove
-                        aria-label="Return card to Inbox (⌘Z to undo)"
-                        title="Return card to Inbox (⌘Z to undo)"
+                        aria-label={removeLabel}
+                        title={removeLabel}
                         onClick={onDeleteItem}
                       >
-                        Return to Inbox
+                        {item.vaultLink ? 'Remove from board' : 'Return to Inbox'}
                       </button>
                     )}
                   </div>

@@ -90,6 +90,10 @@ export class ViewportCache {
   delete(boardId: string): boolean {
     return this.boards.delete(boardId);
   }
+
+  clear(): void {
+    this.boards.clear();
+  }
 }
 
 export function shouldCommitHeightPatch(prev: NodeHeights, next: NodeHeights, partial: boolean, tolerancePx = 2): boolean {
@@ -127,6 +131,19 @@ export function resolveEagerProjectIndex(
 interface PendingFrame {
   callback: () => void;
   handle?: number;
+}
+
+/** Run outside the frame that presents the canvas. Cancel both stages on teardown. */
+export function afterPaint(run: () => void) {
+  let timer: number | undefined;
+  const frame = typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function'
+    ? requestAnimationFrame(() => { timer = window.setTimeout(run, 0); })
+    : undefined;
+  if (frame === undefined) timer = window.setTimeout(run, 0);
+  return () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    if (timer !== undefined) window.clearTimeout(timer);
+  };
 }
 
 /** Each frame runs the latest scheduled callback. flush() runs pending work immediately. */

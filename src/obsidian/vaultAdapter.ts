@@ -2,6 +2,10 @@ import type { WorkspaceAdapter } from '../api/storageAdapter';
 import { assetFilename } from '../core/sourceFetchCore';
 import { orderBoards } from '../core/boardOrder';
 import {
+  fileStampFromStat, stampsEqual, type BoardLayoutCache, type StoryboardBoardCache,
+} from '../core/storyboardBoardCache';
+import type { VaultNoteCaptureResult } from '../core/obsidianLinkParser';
+import {
   isValidProjectKey,
   normalizeVaultFolder,
   fileBasename,
@@ -38,9 +42,13 @@ export const DEFAULT_OBSIDIAN_SETTINGS: ObsidianStoryboardSettings = {
 
 export interface VaultFileLike {
   path: string;
+  stat?: { mtime: number; size: number };
 }
 
 export interface ObsidianVaultHost {
+  boardCache?: StoryboardBoardCache;
+  layoutCache?: BoardLayoutCache;
+  markInternalWrite?(filePath: string, raw: string, expectedSize?: number): void;
   getMarkdownFiles(): VaultFileLike[];
   getFileByPath(path: string): VaultFileLike | null;
   readFile(file: VaultFileLike): Promise<string>;
@@ -61,6 +69,7 @@ export interface ObsidianVaultHost {
   revealFile?(filePath: string): Promise<boolean>;
   pickVaultFile?(): Promise<string | null>;
   resolveDroppedVaultFiles?(dataTransfer: DataTransfer | null, currentBoardPath?: string | null): string[];
+  resolveVaultNoteLink?(rawInput: string, currentBoardPath?: string | null): Promise<VaultNoteCaptureResult>;
   openVaultFile?(vaultPath: string): Promise<void>;
   subscribeVaultRename?(listener: (oldPath: string, newPath: string) => void): () => void;
 }
@@ -248,6 +257,10 @@ export function createObsidianVaultAdapter(
   Required<
     Pick<
       WorkspaceAdapter,
+      | 'peekCachedWorkspace'
+      | 'preloadWorkspace'
+      | 'revalidateWorkspace'
+      | 'getLayoutCache'
       | 'onSaveSuperseded'
       | 'demoteToInbox'
       | 'resolveAssetUrl'
@@ -276,6 +289,7 @@ export function createObsidianVaultAdapter(
   const pending = hostQueues.get(host) ?? new Map<string, Promise<unknown>>();
   hostQueues.set(host, pending);
   let loaded = false;
+  let loading: Promise<WorkspaceState> | undefined;
   const initialRenames: Pick<LinkRename, 'oldPath' | 'newPath'>[] = [];
 
   // A failed operation rejects its own caller but does not block the next operation.
@@ -290,6 +304,73 @@ export function createObsidianVaultAdapter(
 
   function getCorruptBoards() {
     return Array.from(protectedPaths.values(), notice => ({ ...notice }));
+  }
+
+  function invalidate(filePath: string) {
+    const evicted = host.boardCache?.invalidatePath(filePath);
+    if (evicted) host.layoutCache?.evict(evicted);
+  }
+
+  function moveCachedPath(oldPath: string, newPath: string) {
+    for (const id of host.boardCache?.renamePath(oldPath, newPath) ?? []) host.layoutCache?.evict(id);
+  }
+
+  function cacheEntry(file: VaultFileLike, entry: BoardEntry) {
+    const stamp = fileStampFromStat(file.stat);
+    if (!host.boardCache || !stamp || entry.lastWrittenRaw === undefined) return;
+    host.boardCache.set({
+      filePath: file.path, stamp, raw: entry.lastWrittenRaw, board: entry.lastKnownBoard,
+      userNotes: entry.userNotes, customFrontmatter: entry.customFrontmatterLines,
+    });
+  }
+
+  function singleWorkspace(board: BoardDocument): WorkspaceState {
+    const { site, inbox } = host.getSettings();
+    return { mode: 'local', site: structuredClone(site), boards: [board], inbox: structuredClone(inbox) };
+  }
+
+  function peekCachedWorkspace(): WorkspaceState | null {
+    if (activeSingleFilePath === undefined || !host.boardCache) return null;
+    const file = host.getFileByPath(activeSingleFilePath);
+    const stamp = fileStampFromStat(file?.stat);
+    if (!file || !stamp) return null;
+    const cached = host.boardCache.get(file.path, stamp);
+    if (!cached) return null;
+    const current = entries.get(cached.board.id);
+    // A later peek must never advance a live pane's merge base behind its back.
+    if (loaded && current && (current.lastWrittenRaw !== cached.raw || current.linkRenames.length)) return null;
+    if (!current) {
+      entries.clear();
+      entries.set(cached.board.id, {
+        filePath: file.path, userNotes: cached.userNotes,
+        customFrontmatterLines: cached.customFrontmatter ? [...cached.customFrontmatter] : undefined,
+        lastKnownBoard: structuredClone(cached.board), lastWrittenRaw: cached.raw, linkRenames: [],
+      });
+    }
+    loaded = true;
+    if (protectedPaths.size) {
+      protectedPaths.clear();
+      options.onCorruptBoards?.([]);
+    }
+    return singleWorkspace(cached.board);
+  }
+
+  // Never pair the bytes from before a Sync operation with the stamp from after it.
+  async function readSnapshot(file: VaultFileLike) {
+    const path = file.path;
+    const stamp = fileStampFromStat(file.stat);
+    const finish = host.boardCache?.track(path);
+    try {
+      const raw = await host.readFile(file);
+      if ((finish?.() === false && host.boardCache) || path !== file.path ||
+          (stamp && !stampsEqual(stamp, fileStampFromStat(file.stat)))) {
+        return null;
+      }
+      return raw;
+    } catch (error) {
+      finish?.();
+      throw error;
+    }
   }
 
   function workspaceFiles(boardsFolder: string) {
@@ -313,9 +394,11 @@ export function createObsidianVaultAdapter(
     for (const file of workspaceFiles(boardsFolder)) {
       const filePath = file.path;
       try {
-        const raw = await host.readFile(file);
+        const raw = await readSnapshot(file);
+        if (raw === null) return scanWorkspace();
         const parsed = parseBoardFromMarkdown(raw);
         if (!parsed.ok) {
+          invalidate(filePath);
           notices.set(filePath, { filePath, error: parsed.error, conflictDetected: parsed.conflictDetected });
           continue;
         }
@@ -326,12 +409,15 @@ export function createObsidianVaultAdapter(
           board = recordLinkRename(board, linkRenames, oldPath, newPath);
         }
         if (index.has(board.id)) throw new Error('Duplicate storyboard ID: ' + board.id);
-        index.set(board.id, {
+        const entry: BoardEntry = {
           filePath, userNotes, customFrontmatterLines: customFrontmatter,
           lastKnownBoard: structuredClone(board), lastWrittenRaw: raw, linkRenames,
-        });
+        };
+        index.set(board.id, entry);
+        if (activeSingleFilePath === pathAtStart) cacheEntry(file, entry);
         boards.push(board);
       } catch (error) {
+        invalidate(filePath);
         notices.set(filePath, { filePath, error: String(error), conflictDetected: false });
       }
     }
@@ -343,6 +429,63 @@ export function createObsidianVaultAdapter(
     loaded = true;
     options.onCorruptBoards?.(getCorruptBoards());
     return { mode: 'local' as const, site, boards: orderBoards(boards, site.boardOrder), inbox };
+  }
+
+  function loadWorkspace() {
+    return loading ??= enqueue('index', scanWorkspace).finally(() => { loading = undefined; });
+  }
+
+  function revalidateWorkspace(canApply?: () => boolean) {
+    if (activeSingleFilePath === undefined) return Promise.resolve(null);
+    const path = activeSingleFilePath;
+    const id = entries.keys().next().value;
+    return enqueue(id ? 'board:' + id : 'index', async () => {
+      if (activeSingleFilePath !== path) return null;
+      let file = host.getFileByPath(path);
+      if (!file) {
+        invalidate(path);
+        return null;
+      }
+      const entry = id ? entries.get(id) : undefined;
+      let raw = await readSnapshot(file);
+      // Sync may replace the file during the verification read. Check the
+      // replacement once, without looping on a continuously changing file.
+      if (raw === null && activeSingleFilePath === path) {
+        file = host.getFileByPath(path);
+        if (!file) return null;
+        raw = await readSnapshot(file);
+      }
+      if (raw === null || activeSingleFilePath !== path || (id && entries.get(id) !== entry)) return null;
+      const linkRenames = entry?.linkRenames ?? [];
+      if (entry?.lastWrittenRaw === raw) {
+        const board = applyLinkRenames(entry.lastKnownBoard, linkRenames);
+        cacheEntry(file, { ...entry, lastKnownBoard: board });
+        return { changed: false, workspace: singleWorkspace(structuredClone(board)) };
+      }
+      const parsed = parseBoardFromMarkdown(raw);
+      invalidate(path);
+      if (id) host.layoutCache?.evict(id);
+      if (!parsed.ok) {
+        if (entry) entry.lastWrittenRaw = undefined;
+        protectedPaths.set(path, { filePath: path, error: parsed.error, conflictDetected: parsed.conflictDetected });
+        options.onCorruptBoards?.(getCorruptBoards());
+        return null;
+      }
+      const board = applyLinkRenames(parsed.board, linkRenames);
+      const fresh: BoardEntry = {
+        filePath: path, userNotes: parsed.userNotes, customFrontmatterLines: parsed.customFrontmatter,
+        lastKnownBoard: structuredClone(board), lastWrittenRaw: raw, linkRenames,
+      };
+      cacheEntry(file, fresh);
+      if (board.id !== id) host.layoutCache?.evict(board.id);
+      if (protectedPaths.delete(path)) options.onCorruptBoards?.(getCorruptBoards());
+      // The global cache tracks disk. A dirty pane must still merge against what it saw.
+      if (canApply && !canApply()) return null;
+      entries.clear();
+      entries.set(board.id, fresh);
+      loaded = true;
+      return { changed: true, workspace: singleWorkspace(board) };
+    });
   }
 
   function withBoard<T>(id: string, operation: (entry?: BoardEntry) => Promise<T>) {
@@ -362,6 +505,7 @@ export function createObsidianVaultAdapter(
     if (entry) entry.lastWrittenRaw = undefined;
     const parsed = parseBoardFromMarkdown(raw);
     if (!parsed.ok) {
+      invalidate(filePath);
       protectedPaths.set(filePath, { filePath, error: parsed.error, conflictDetected: parsed.conflictDetected });
       options.onCorruptBoards?.(getCorruptBoards());
       const reason = parsed.conflictDetected ? 'conflicted' : 'corrupt';
@@ -419,7 +563,10 @@ export function createObsidianVaultAdapter(
       if (folder) await host.ensureFolder(folder);
       if (activeSingleFilePath !== undefined && path !== activeSingleFilePath) throw new Error('Storyboard moved during restore');
       const file = await host.createFile(path, raw);
-      entries.set(board.id, { filePath: file.path, userNotes, customFrontmatterLines, lastKnownBoard, lastWrittenRaw: raw, linkRenames: [] });
+      const entry = { filePath: file.path, userNotes, customFrontmatterLines, lastKnownBoard, lastWrittenRaw: raw, linkRenames: [] };
+      host.layoutCache?.evict(board.id);
+      cacheEntry(file, entry);
+      entries.set(board.id, entry);
       deletedEntries.delete(board.id);
       return board;
     });
@@ -444,6 +591,27 @@ export function createObsidianVaultAdapter(
     id: string, entry: BoardEntry, update: (current: BoardDocument) => BoardDocument,
     commitInbox?: () => Promise<void>,
   ) {
+    const finish = host.boardCache?.track(entry.filePath);
+    try {
+      const saved = await writeBoard(id, entry, update, commitInbox);
+      const next = entries.get(id);
+      if (finish?.() && next) {
+        const freshFile = host.getFileByPath(next.filePath);
+        if (freshFile?.stat) cacheEntry(freshFile, next);
+        else invalidate(next.filePath);
+      }
+      return saved;
+    } catch (error) {
+      finish?.();
+      invalidate(entry.filePath);
+      throw error;
+    }
+  }
+
+  async function writeBoard(
+    id: string, entry: BoardEntry, update: (current: BoardDocument) => BoardDocument,
+    commitInbox?: () => Promise<void>,
+  ) {
     const file = lookup(entry);
     let saved: BoardDocument | undefined;
     let next: BoardEntry | undefined;
@@ -465,6 +633,7 @@ export function createObsidianVaultAdapter(
         ...entry, filePath: file.path, userNotes, customFrontmatterLines,
         lastKnownBoard: structuredClone(saved), lastWrittenRaw,
       };
+      host.markInternalWrite?.(file.path, lastWrittenRaw, new TextEncoder().encode(lastWrittenRaw).byteLength);
       return lastWrittenRaw;
     });
     if (!saved || !next) throw new Error('Storyboard file was not updated');
@@ -585,7 +754,11 @@ export function createObsidianVaultAdapter(
       return entry ? structuredClone(applyLinkRenames(entry.deletedBoard, entry.linkRenames)) : null;
     },
     getCorruptBoards,
-    loadWorkspace: () => enqueue('index', scanWorkspace),
+    loadWorkspace,
+    preloadWorkspace: loadWorkspace,
+    peekCachedWorkspace,
+    revalidateWorkspace,
+    getLayoutCache: () => host.layoutCache ?? null,
     onSaveSuperseded(submitted) {
       // Disk has the merge, but newer edits in this pane descend from the
       // submitted snapshot. Diff them against that snapshot on the next save.
@@ -618,6 +791,8 @@ export function createObsidianVaultAdapter(
         const { board, userNotes, customFrontmatter } = currentBoard(id, file.path, await host.readFile(file));
         const filePath = file.path;
         await host.trashFile(file);
+        invalidate(filePath);
+        host.layoutCache?.evict(id);
         deletedEntries.set(id, {
           filePath, userNotes, customFrontmatterLines: customFrontmatter,
           lastKnownBoard: entry.lastKnownBoard, deletedBoard: board, linkRenames: entry.linkRenames,
@@ -750,7 +925,9 @@ export function createObsidianVaultAdapter(
           const base = inFolder(dir, filenameStem(updated));
           const destPath = await renameDestination(base, latest.filePath);
           if (destPath !== latest.filePath) {
+            const previousPath = latest.filePath;
             const renamed = await host.renameFile!(file, destPath);
+            moveCachedPath(previousPath, renamed.path);
             setSingleFilePath(renamed.path);
             latest.filePath = renamed.path;
             entries.set(boardId, latest);
@@ -775,7 +952,9 @@ export function createObsidianVaultAdapter(
           const base = inFolder(targetDir, name.slice(0, -STORYBOARD_MD_SUFFIX.length));
           const destPath = await renameDestination(base, latest.filePath, name.slice(-STORYBOARD_MD_SUFFIX.length));
           if (destPath !== latest.filePath) {
+            const previousPath = latest.filePath;
             const moved = await host.renameFile!(file, destPath);
+            moveCachedPath(previousPath, moved.path);
             setSingleFilePath(moved.path);
             latest.filePath = moved.path;
             entries.set(boardId, latest);
@@ -794,6 +973,9 @@ export function createObsidianVaultAdapter(
     pickVaultFile: host.pickVaultFile ? () => host.pickVaultFile!() : undefined,
     resolveDroppedVaultFiles: host.resolveDroppedVaultFiles
       ? (dt, activeBoardId) => host.resolveDroppedVaultFiles!(dt, activeBoardId ? entries.get(activeBoardId)?.filePath ?? null : null)
+      : undefined,
+    resolveVaultNoteLink: host.resolveVaultNoteLink
+      ? (raw, id) => host.resolveVaultNoteLink!(raw, id ? entries.get(id)?.filePath ?? null : null)
       : undefined,
     openVaultFile: host.openVaultFile ? path => host.openVaultFile!(path) : undefined,
     vaultFileExists: path => Boolean(host.getFileByPath(path)),
