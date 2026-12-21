@@ -1,0 +1,316 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../src/App';
+import { defaultWebAdapter, type WorkspaceAdapter } from '../src/api/storageAdapter';
+import * as rubberHose from '../src/core/rubberHoseBridge';
+import { strokeIntersectsEraserSegment } from '../src/core/sketchGeometry';
+import { createBoard } from '../src/core/store';
+import { parseBoardFromMarkdown, serializeBoardToMarkdown } from '../src/core/storyboardMarkdown';
+import { validateBoardDocument, type BoardDocument, type RedlineStroke, type WorkspaceState } from '../src/core/types';
+
+type Point = [number, number];
+const stamp = '2026-12-21T01:00:00Z';
+const arrow: RedlineStroke = { id: 'arrow', kind: 'arrow', seed: 37, points: [[100, 120], [420, 120]] };
+const movedArrow: RedlineStroke = { ...arrow, points: [[200, 170], [520, 170]] };
+const bent: RedlineStroke = { ...arrow, points: [[100, 200], [260, 120], [420, 200]], label: 'Cut here' };
+const pen: RedlineStroke = { id: 'pen', points: [[80, 100], [160, 110], [260, 100]] };
+const shapes: RedlineStroke[] = [
+  { id: 'ellipse', kind: 'ellipse', seed: 7, points: [[80, 100], [260, 220]] },
+  { id: 'rect', kind: 'rect', seed: 9, points: [[80, 100], [260, 220]] },
+];
+const board = (strokes = [arrow], slug = 'alpha'): BoardDocument => ({
+  ...createBoard({ slug, title: slug, updatedAt: stamp, published: true }),
+  strokes: structuredClone(strokes),
+});
+
+let root: Root;
+let host: HTMLElement;
+let writes: BoardDocument[];
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+  vi.spyOn(rubberHose, 'loadAllRubberHoseControls').mockResolvedValue([]);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1024);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(760);
+  host = document.body.appendChild(document.createElement('div'));
+  root = createRoot(host);
+  writes = [];
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+async function mount(boards = [board()], mode: WorkspaceState['mode'] = 'local') {
+  const adapter: WorkspaceAdapter = {
+    ...defaultWebAdapter,
+    loadWorkspace: async () => ({
+      boards, mode, inbox: [], site: { title: 'Studio', subtitle: '', author: '', handle: '', bio: '' },
+    }),
+    saveBoard: async next => {
+      writes.push(structuredClone(next));
+      return next;
+    },
+  };
+  await act(async () => root.render(<App adapter={adapter} disableHashSync />));
+  await advance(100);
+}
+
+function one<T extends Element = HTMLElement>(selector: string) {
+  const el = host.querySelector<T>(selector);
+  expect(el, 'Missing ' + selector).not.toBeNull();
+  return el!;
+}
+
+const hit = (id: string) => one<SVGPathElement>(`[data-stroke-hit="${id}"]`);
+function path(id: string) {
+  const d = one<SVGPathElement>(`[data-stroke-id="${id}"]`).getAttribute('d');
+  expect(d).toBeTruthy();
+  return d;
+}
+
+function camera() {
+  const { transform } = one('.sb-world').style;
+  const match = transform.match(/translate3d\(([^,]+)px, ([^,]+)px, 0\) scale\(([^)]+)\)/);
+  if (!match) throw new Error('Unexpected transform ' + transform);
+  const [, x, y, scale] = match.map(Number);
+  return { x, y, scale };
+}
+
+function client([x, y]: Point): Point {
+  const cam = camera();
+  const rect = one('.sb-canvas-stage').getBoundingClientRect();
+  return [rect.left + cam.x + x * cam.scale, rect.top + cam.y + y * cam.scale];
+}
+
+const dispatch = (target: EventTarget, event: Event) => act(async () => { target.dispatchEvent(event); });
+const click = (selector: string) => act(async () => one(selector).click());
+const key = (key: string, init: KeyboardEventInit = {}) => dispatch(document.activeElement ?? document.body,
+  new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+const pointer = (target: EventTarget, type: string, [clientX, clientY]: Point) => dispatch(target,
+  new PointerEvent(type, {
+    bubbles: true, cancelable: true, clientX, clientY, pointerId: 7, pointerType: 'mouse',
+    isPrimary: true, button: 0, buttons: type === 'pointerdown' || type === 'pointermove' ? 1 : 0,
+  }));
+
+async function drag(target: Element, from: Point, to: Point) {
+  await pointer(target, 'pointerdown', client(from));
+  const end = client(to);
+  await pointer(window, 'pointermove', end);
+  await advance(16);
+  await pointer(window, 'pointerup', end);
+}
+
+async function select(id: string, point: Point, jitter = 0) {
+  const [x, y] = client(point);
+  await pointer(hit(id), 'pointerdown', [x, y]);
+  if (jitter) await pointer(window, 'pointermove', [x + jitter, y]);
+  await pointer(window, 'pointerup', [x + jitter, y]);
+  await dispatch(hit(id), new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x + jitter, clientY: y }));
+  expect(one<SVGPathElement>(`[data-stroke-id="${id}"]`).closest('.sb-stroke-group.is-selected')).not.toBeNull();
+}
+
+async function reopenFromMarkdown(expected: RedlineStroke) {
+  expect(writes).toHaveLength(1);
+  const [saved] = writes;
+  expect(validateBoardDocument(saved)).toBe(true);
+  expect(saved.strokes).toEqual([expected]);
+  const parsed = parseBoardFromMarkdown(serializeBoardToMarkdown(saved));
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(parsed.board.strokes).toEqual([expected]);
+  const committed = path(expected.id);
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await mount([parsed.board]);
+  expect(path(expected.id)).toBe(committed);
+  expect(writes).toHaveLength(1);
+  return parsed.board.strokes![0];
+}
+
+describe('moving canvas strokes in Select mode', () => {
+  it('previews vertical and horizontal arrow movement, saves on release and reopens the moved .storyboard.md', async () => {
+    await mount();
+    await key('-');
+    expect(camera().scale).not.toBe(1);
+    expect(one('.sb-canvas-stage').classList.contains('tool-select')).toBe(true);
+    const original = path('arrow');
+    await pointer(hit('arrow'), 'pointerdown', client([180, 120]));
+    await pointer(window, 'pointermove', client([180, 170]));
+    await advance(16);
+    const vertical = path('arrow');
+    const end = client([280, 170]);
+    await pointer(window, 'pointermove', end);
+    await advance(16);
+    const preview = path('arrow');
+    expect(writes).toHaveLength(0);
+    await pointer(window, 'pointerup', end);
+    expect(vertical, 'The first pointermove should move the arrow vertically').not.toBe(original);
+    expect(preview, 'The second pointermove should move the arrow horizontally').not.toBe(vertical);
+    expect(preview).not.toBe(original);
+    expect(path('arrow')).toBe(preview);
+    await reopenFromMarkdown(movedArrow);
+  });
+
+  it.each([
+    ['a pen drawing', pen], ['an explicit freehand stroke', { ...pen, kind: 'freehand' }],
+  ] as const)('moves every point of %s and detects the eraser only at the new position after reload', async (_, stroke) => {
+    await mount([board([stroke])]);
+    const original = path('pen');
+    await drag(hit('pen'), [160, 110], [210, 210]);
+    expect(path('pen')).not.toBe(original);
+    const restored = await reopenFromMarkdown({ ...stroke, points: [[130, 200], [210, 210], [310, 200]] });
+    expect(strokeIntersectsEraserSegment(restored, [210, 190], [210, 230], camera().scale)).toBe(true);
+    expect(strokeIntersectsEraserSegment(restored, [160, 90], [160, 130], camera().scale)).toBe(false);
+  });
+
+  it.each(shapes)('moves the entire $kind outline and preserves both corners in .storyboard.md', async shape => {
+    await mount([board([shape])]);
+    const original = path(shape.id);
+    await drag(hit(shape.id), [170, 100], [120, 150]);
+    expect(path(shape.id)).not.toBe(original);
+    await reopenFromMarkdown({ ...shape, points: [[30, 150], [210, 270]] });
+  });
+
+  it('translates the start, bend and tip of a labelled arrow together', async () => {
+    await mount([board([bent])]);
+    await drag(hit('arrow'), [140, 165], [90, 265]);
+    expect(one('[data-stroke-label="arrow"]').textContent).toBe(bent.label);
+    await reopenFromMarkdown({ ...bent, points: [[50, 300], [210, 220], [370, 300]] });
+  });
+
+  it('bends only the midpoint with the handle and opens the label on double-click without moving the arrow', async () => {
+    await mount([board([bent])]);
+    await select('arrow', [140, 165]);
+    const handle = one<SVGCircleElement>('[data-stroke-bend-handle="arrow"]');
+    await drag(handle, [Number(handle.getAttribute('cx')), Number(handle.getAttribute('cy'))], [260, 160]);
+    await reopenFromMarkdown({ ...bent, points: [[100, 200], [260, 160], [420, 200]] });
+    const afterBend = path('arrow');
+    const [clientX, clientY] = client([140, 182.5]);
+    await dispatch(hit('arrow'), new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2, clientX, clientY }));
+    expect(one<HTMLInputElement>('.sb-edge-input').value).toBe(bent.label);
+    expect(path('arrow')).toBe(afterBend);
+    expect(writes).toHaveLength(1);
+  });
+
+  it.each([0, 2])('selects with %i px of pointer travel without changing or saving points', async jitter => {
+    const initial = board();
+    await mount([initial]);
+    const original = path('arrow');
+    await select('arrow', [180, 120], jitter);
+    await advance(500);
+    expect(path('arrow')).toBe(original);
+    expect(initial.strokes).toEqual([arrow]);
+    expect(writes).toHaveLength(0);
+  });
+
+  it('discards the live preview on pointercancel and ignores a late pointerup', async () => {
+    await mount();
+    const original = path('arrow');
+    await pointer(hit('arrow'), 'pointerdown', client([180, 120]));
+    const end = client([280, 170]);
+    await pointer(window, 'pointermove', end);
+    await advance(16);
+    const preview = path('arrow');
+    await pointer(window, 'pointercancel', end);
+    expect(path('arrow')).toBe(original);
+    await pointer(window, 'pointerup', end);
+    await advance(500);
+    expect(path('arrow')).toBe(original);
+    expect(writes).toHaveLength(0);
+    expect(preview, 'There must be a live drag to cancel').not.toBe(original);
+  });
+
+  it('abandons a drag on board switch even when both boards have the same stroke ID', async () => {
+    const beta = board([{ ...arrow, points: [[40, 80], [340, 80]] }], 'beta');
+    await mount([board(), beta]);
+    const original = path('arrow');
+    await click('[data-board-tab-slug="beta"]');
+    const other = path('arrow');
+    expect(other).not.toBe(original);
+    await click('[data-board-tab-slug="alpha"]');
+    await pointer(hit('arrow'), 'pointerdown', client([180, 120]));
+    const end = client([280, 170]);
+    await pointer(window, 'pointermove', end);
+    await advance(16);
+    const preview = path('arrow');
+    await click('[data-board-tab-slug="beta"]');
+    await pointer(window, 'pointerup', end);
+    await advance(500);
+    expect(path('arrow')).toBe(other);
+    await click('[data-board-tab-slug="alpha"]');
+    expect(path('arrow')).toBe(original);
+    expect(writes).toHaveLength(0);
+    expect(preview, 'There must be a live drag when switching boards').not.toBe(original);
+  });
+
+  it('renders strokes without drag targets on a public board', async () => {
+    await mount([board([arrow, pen, ...shapes])], 'public');
+    expect(host.querySelectorAll('[data-stroke-id]')).toHaveLength(4);
+    expect(host.querySelector('[data-stroke-hit]')).toBeNull();
+  });
+
+  it.each([
+    ['pen', 'p'], ['arrow', 'l'], ['erase', 'e'], ['pan', 'h'], ['text', 't'], ['ellipse', 'o'], ['rect', 'r'],
+  ])('hides stroke drag targets with the %s tool', async (tool, shortcut) => {
+    await mount([board([arrow, pen, ...shapes])]);
+    expect(host.querySelector('[data-stroke-hit]')).not.toBeNull();
+    await key(shortcut);
+    expect(one('.sb-canvas-stage').classList.contains('tool-' + tool)).toBe(true);
+    expect(host.querySelectorAll('[data-stroke-id]')).toHaveLength(4);
+    expect(host.querySelector('[data-stroke-hit]')).toBeNull();
+  });
+
+  it('undoes and redoes the entire move with Cmd+Z and Cmd+Shift+Z', async () => {
+    await mount();
+    const original = path('arrow');
+    await drag(hit('arrow'), [180, 120], [280, 170]);
+    const moved = path('arrow');
+    expect(writes, 'Releasing the arrow should save the move before undo').toHaveLength(1);
+    expect(writes[0].strokes).toEqual([movedArrow]);
+    await key('z', { metaKey: true });
+    expect(path('arrow')).toBe(original);
+    expect(writes.at(-1)?.strokes).toEqual([arrow]);
+    await key('Z', { metaKey: true, shiftKey: true });
+    expect(path('arrow')).toBe(moved);
+    expect(writes.at(-1)?.strokes).toEqual([movedArrow]);
+  });
+
+  it.each(['Backspace', 'Delete'])('removes only the selected freehand stroke with %s', async name => {
+    await mount([board([arrow, pen])]);
+    await select('pen', [80, 100]);
+    await key(name);
+    expect(host.querySelector('[data-stroke-id="pen"]')).toBeNull();
+    expect(writes).toHaveLength(1);
+    expect(writes[0].strokes).toEqual([arrow]);
+  });
+
+  it('still drags a SourceCard and opens the Margin Note menu alongside free text after a stroke move', async () => {
+    const note = { id: 'note', x: 400, y: 300, width: 260, text: 'Margin Note' };
+    const caption = { id: 'caption', x: 520, y: 80, text: 'Frame', fontSize: 24 };
+    await mount([{
+      ...board(), texts: [caption], judgmentNotes: [note],
+      items: [{ id: 'card', x: 0, y: 240, width: 240, sourceKind: 'other', createdAt: stamp, title: 'Shot', verdict: 'none', tags: [] }],
+    }]);
+    await drag(hit('arrow'), [180, 120], [280, 170]);
+    await drag(one('[data-node-id="card"]'), [60, 280], [160, 330]);
+    expect(writes.at(-1)?.items[0]).toMatchObject({ id: 'card', x: 100, y: 290 });
+    const [clientX, clientY] = client([430, 330]);
+    await dispatch(one('[data-node-id="note"]'), new MouseEvent('contextmenu', {
+      button: 2, bubbles: true, cancelable: true, clientX, clientY,
+    }));
+    expect(one('[data-note-ctx-menu="note"]').getAttribute('aria-label')).toBe('Margin note actions');
+    expect(one('[data-free-text-id="caption"]').textContent).toBe(caption.text);
+    expect(writes.at(-1)?.judgmentNotes).toEqual([note]);
+    expect(writes.at(-1)?.texts).toEqual([caption]);
+    expect(writes.at(-1)?.strokes).toEqual([movedArrow]);
+  });
+});
