@@ -84,7 +84,12 @@ function vault(singleFileMode: boolean) {
     getResourcePath: path => 'app://vault/' + path,
     pickVaultFile: async () => 'Notes/Reference.md', openVaultFile: vi.fn(),
     createFile: vi.fn(), createBinary: vi.fn(), trashFile: vi.fn(), ensureFolder: vi.fn(),
-    processFile: vi.fn(), saveSettings: vi.fn(), requestUrl: vi.fn(),
+    processFile: async (file, update) => {
+      const raw = update(files.get(file.path)!);
+      files.set(file.path, raw);
+      return raw;
+    },
+    saveSettings: vi.fn(), requestUrl: vi.fn(),
   }, { singleFilePath: singleFileMode ? path : undefined });
 }
 
@@ -155,8 +160,14 @@ const webTools: Record<string, string> = {
   'Redline pen': 'Freehand pen [P]', 'Sketch circle': 'Sketch circle [O]',
   'Sketch box': 'Sketch box [R]', 'Sketch arrow': 'Sketch arrow [L]',
   'Text tool': 'Text [T]', Eraser: 'Eraser [E]', 'Undo sketch': 'Undo sketch [⌘Z]',
-  'Fit board or step through cards': 'Fit / Step focus [F]', 'Add margin note': 'Add margin note [⌘N]',
+  'Fit board or step through cards': 'Fit / Step focus [F]', 'Add margin note': 'Add margin note [N]',
   'Draw curved arrow': 'Connect cards [A]', 'Inbox (1)': 'Inbox (1) [I]',
+};
+
+const shortcutKeys: Record<string, string> = {
+  'Select and drag': 'V', 'Pan canvas': 'H', 'Redline pen': 'P', 'Sketch circle': 'O',
+  'Sketch box': 'R', 'Sketch arrow': 'L', 'Text tool': 'T', Eraser: 'E',
+  'Fit board or step through cards': 'F', 'Add margin note': 'N', 'Draw curved arrow': 'A', 'Inbox (1)': 'I',
 };
 
 function assertWebTooltipSources(root: ParentNode) {
@@ -186,6 +197,19 @@ function checkCanvas(embedded: boolean) {
   const tools = Object.keys(webTools);
   if (embedded) tools.push('Link local Vault file');
   expectNames('.sb-toolbar .sb-tool-btn', tools);
+  for (const label of tools) {
+    const button = one(`.sb-toolbar .sb-tool-btn[aria-label="${label}"]`);
+    const key = shortcutKeys[label];
+    const caps = button.querySelectorAll('.sb-tool-key');
+    expect(button.classList.contains('has-shortcut'), label).toBe(Boolean(key));
+    expect(caps, label).toHaveLength(key ? 1 : 0);
+    if (!key) continue;
+    expect(caps[0].localName, label).toBe('span');
+    expect(caps[0].textContent, label).toBe(key);
+    expect(caps[0].getAttribute('aria-hidden'), label).toBe('true');
+    expect(caps[0].matches('[aria-label], [title], [data-tip]'), label).toBe(false);
+  }
+  expect(one('.sb-tool-inbox .sb-tool-badge').textContent).toBe('1');
   expectNames('.sb-toolbar .sb-ink-group .sb-ink-btn', [
     'Crimson Red ink', 'Blueprint Navy ink', embedded ? 'Charcoal Ink' : 'Charcoal Ink ink', 'Terracotta ink',
   ]);
@@ -287,6 +311,8 @@ async function exerciseWorkspace(mode: 'Obsidian' | 'Single file' | 'Web') {
   expectNames('.card-cuts button, .card-cuts hose-rating', [
     'Remove clipped note from board', '+ Margin Note', 'Return card to Inbox (⌘Z to undo)', 'Conviction rating for Field notes',
   ]);
+  expect(one('.card-cuts [aria-label="+ Margin Note"]').getAttribute('title'))
+    .toBe(embedded ? null : 'Add margin note on canvas (N)');
   if (embedded) {
     await click('.sb-fan-close-pin');
     await click('[data-node-id="local"]');
@@ -296,6 +322,37 @@ async function exerciseWorkspace(mode: 'Obsidian' | 'Single file' | 'Web') {
 }
 
 describe('Storyboard hover hints and accessible names', () => {
+  it('handles N, I and T in a focused Obsidian canvas and leaves ⌘N to Obsidian', async () => {
+    await act(async () => root.render(createElement(App, { adapter: vault(false), disableHashSync: true })));
+    const shell = one('.sb-app-shell');
+    async function press(key: string, metaKey = false) {
+      const event = new KeyboardEvent('keydown', { key, metaKey, bubbles: true, cancelable: true });
+      await act(async () => {
+        shell.focus();
+        shell.dispatchEvent(event);
+      });
+      return event.defaultPrevented;
+    }
+
+    const notes = () => shell.querySelectorAll('.sb-judgment-note');
+    expect(notes()).toHaveLength(1);
+    expect(await press('n')).toBe(true);
+    expect(notes()).toHaveLength(2);
+    expect(await press('n', true)).toBe(false);
+    expect(notes()).toHaveLength(2);
+
+    expect(await press('i')).toBe(true);
+    expect(one('.sb-tool-inbox').getAttribute('aria-expanded')).toBe('true');
+    one('[data-inbox-panel]');
+    expect(await press('i')).toBe(true);
+    expect(one('.sb-tool-inbox').getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('[data-inbox-panel]')).toBeNull();
+
+    expect(await press('t')).toBe(true);
+    expect(one('[aria-label="Text tool"]').getAttribute('aria-pressed')).toBe('true');
+    one('.sb-canvas-stage.tool-text');
+  });
+
   it.each(['Web', 'Obsidian'])('labels board options and the last-board restriction on %s', async mode => {
     const embedded = mode === 'Obsidian';
     await act(async () => root.render(createElement(App, {

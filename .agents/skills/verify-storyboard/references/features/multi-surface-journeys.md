@@ -22,7 +22,7 @@ npm run build:obsidian                    # verify Obsidian offline CJS bundle &
 ```
 
 - Overlay precedence: open `EvidenceDrawer` -> open image lightbox -> press `Esc` (only lightbox closes) -> press `Esc` (drawer closes) -> verify `[data-overlay="none"]`.
-- Focus & multi-pane safety: in `obsidianPlugin-blindspots.test.ts` and `round15-ux-polish.test.ts`, confirm shortcuts (`⌘N`, `⌘Z`, `I`, `Space`, `Esc`) and `⌘V` paste never fire when focus sits in a sibling pane outside `.sb-app-shell`.
+- Focus & multi-pane safety: in `obsidianPlugin-blindspots.test.ts` and `round15-ux-polish.test.ts`, confirm shortcuts (`N`, `⌘Z`, `I`, `Space`, `Esc`) and `⌘V` paste never fire when focus sits in a sibling pane outside `.sb-app-shell`.
 - Publish isolation: verify a draft board + Inbox item added in local mode never leak into `dist/public-data.json` or `dist/content/assets/`.
 
 ## Gotchas

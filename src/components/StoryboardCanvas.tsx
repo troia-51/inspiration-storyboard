@@ -2784,7 +2784,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       >
         <button
           type="button"
-          className={`sb-tool-btn ${effectiveTool === 'select' ? 'is-active' : ''}`}
+          className={`sb-tool-btn has-shortcut ${effectiveTool === 'select' ? 'is-active' : ''}`}
           {...toolButtonProps(
             editable ? 'Select and drag' : 'Select card',
             editable ? 'Select & drag [V]' : 'Select card [V]',
@@ -2795,11 +2795,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M5.5 4.2L18.2 11.2L12.5 13L10.2 19L5.5 4.2Z" />
           </svg>
+          <span className="sb-tool-key" aria-hidden="true">V</span>
         </button>
 
         <button
           type="button"
-          className={`sb-tool-btn ${effectiveTool === 'pan' ? 'is-active' : ''}`}
+          className={`sb-tool-btn has-shortcut ${effectiveTool === 'pan' ? 'is-active' : ''}`}
           {...toolButtonProps('Pan canvas', 'Pan canvas [H / Space]')}
           aria-pressed={effectiveTool === 'pan'}
           onClick={() => setTool('pan')}
@@ -2807,6 +2808,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M18 11V6a1.5 1.5 0 0 0-3 0v4M15 10V4.5a1.5 1.5 0 0 0-3 0V10M12 10V5.5a1.5 1.5 0 0 0-3 0V12M9 12v-2a1.5 1.5 0 0 0-3 0v4.5A5.5 5.5 0 0 0 11.5 20h1A5.5 5.5 0 0 0 18 14.5V11" />
           </svg>
+          <span className="sb-tool-key" aria-hidden="true">H</span>
         </button>
 
         <span className="sb-tool-divider" aria-hidden="true" />
@@ -2815,7 +2817,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           <>
             <button
               type="button"
-              className={`sb-tool-btn pen-nib ${effectiveTool === 'pen' ? 'is-active' : ''}`}
+              className={`sb-tool-btn pen-nib has-shortcut ${effectiveTool === 'pen' ? 'is-active' : ''}`}
               {...toolButtonProps('Redline pen', 'Freehand pen [P]')}
               aria-pressed={effectiveTool === 'pen'}
               onClick={() => toggleTool('pen')}
@@ -2824,11 +2826,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M15.8 4.8l3.4 3.4L8.6 18.8 4.5 19.5l.7-4.1L15.8 4.8Z" />
                 <path d="M4.5 19.5l2.8-.5-2.3-2.3-.5 2.8Z" fill={activeInk} stroke={activeInk} />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">P</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn ${effectiveTool === 'ellipse' ? 'is-active' : ''}`}
+              className={`sb-tool-btn has-shortcut ${effectiveTool === 'ellipse' ? 'is-active' : ''}`}
               {...toolButtonProps('Sketch circle', 'Sketch circle [O]')}
               aria-pressed={effectiveTool === 'ellipse'}
               onClick={() => toggleTool('ellipse')}
@@ -2836,11 +2839,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M12.4 4.6c4.6.2 7.5 3.4 7.3 7.4-.2 4.3-3.7 7.4-8.1 7.3-4.3-.1-7.4-3.3-7.2-7.5.2-4.1 3.7-7.4 8.5-7.1" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">O</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn ${effectiveTool === 'rect' ? 'is-active' : ''}`}
+              className={`sb-tool-btn has-shortcut ${effectiveTool === 'rect' ? 'is-active' : ''}`}
               {...toolButtonProps('Sketch box', 'Sketch box [R]')}
               aria-pressed={effectiveTool === 'rect'}
               onClick={() => toggleTool('rect')}
@@ -2848,11 +2852,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M5.2 6.1c4.5-.4 9.1-.3 13.7-.1.2 4.1.3 8.1.1 12.1-4.5.3-9.2.2-13.9 0-.2-4-.1-8 .1-12Z" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">R</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn ${effectiveTool === 'arrow' ? 'is-active' : ''}`}
+              className={`sb-tool-btn has-shortcut ${effectiveTool === 'arrow' ? 'is-active' : ''}`}
               {...toolButtonProps('Sketch arrow', 'Sketch arrow [L]')}
               aria-pressed={effectiveTool === 'arrow'}
               onClick={() => toggleTool('arrow')}
@@ -2861,11 +2866,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M5.5 18.2c3.8-4.1 7.9-8 12.6-12.1" />
                 <path d="M11.6 6.2l6.6-.2-.6 6.5" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">L</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn sb-tool-text ${effectiveTool === 'text' ? 'is-active' : ''}`}
+              className={`sb-tool-btn sb-tool-text has-shortcut ${effectiveTool === 'text' ? 'is-active' : ''}`}
               {...toolButtonProps('Text tool', 'Text [T]')}
               aria-pressed={effectiveTool === 'text'}
               onClick={() => toggleTool('text')}
@@ -2874,11 +2880,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M5.5 19L12 4.8L18.5 19" />
                 <path d="M7.9 14.2h8.2" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">T</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn eraser-btn ${effectiveTool === 'erase' ? 'is-active' : ''}`}
+              className={`sb-tool-btn eraser-btn has-shortcut ${effectiveTool === 'erase' ? 'is-active' : ''}`}
               {...toolButtonProps('Eraser', 'Eraser [E]')}
               aria-pressed={effectiveTool === 'erase'}
               onClick={() => toggleTool('erase')}
@@ -2888,6 +2895,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M10.2 10.4l4.8 4.8" />
                 <path d="M13 19.3h6.5" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">E</span>
             </button>
 
             <span className="sb-tool-divider" aria-hidden="true" />
@@ -2939,21 +2947,22 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
         <button
           type="button"
-          className="sb-tool-btn"
+          className="sb-tool-btn has-shortcut"
           {...toolButtonProps('Fit board or step through cards', 'Fit / Step focus [F]')}
           onClick={() => focusFrame(1)}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="7.5" strokeDasharray="3.2 2.8" />
           </svg>
+          <span className="sb-tool-key" aria-hidden="true">F</span>
         </button>
 
         {editable && (
           <>
             <button
               type="button"
-              className="sb-tool-btn pink-accent"
-              {...toolButtonProps('Add margin note', 'Add margin note [⌘N]')}
+              className="sb-tool-btn pink-accent has-shortcut"
+              {...toolButtonProps('Add margin note', 'Add margin note [N]')}
               onClick={() =>
                 onAddJudgmentNote(viewportCenterRef.current.x, viewportCenterRef.current.y)
               }
@@ -2962,11 +2971,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M5 4.5h14v10.2L14.7 19.5H5V4.5Z" />
                 <path d="M14.5 19.5v-5h5" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">N</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn ${effectiveTool === 'connect' ? 'is-active' : ''}`}
+              className={`sb-tool-btn has-shortcut ${effectiveTool === 'connect' ? 'is-active' : ''}`}
               {...toolButtonProps('Draw curved arrow', 'Connect cards [A]')}
               aria-pressed={effectiveTool === 'connect'}
               onClick={() => toggleTool('connect')}
@@ -2974,6 +2984,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M6 18L18 6M10 6h8v8" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">A</span>
             </button>
 
             {onPickVaultFile && (
@@ -2992,7 +3003,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
             <button
               type="button"
-              className={`sb-tool-btn sb-tool-inbox ${inboxOpen ? 'is-active' : ''}`}
+              className={`sb-tool-btn sb-tool-inbox has-shortcut ${inboxOpen ? 'is-active' : ''}`}
               {...toolButtonProps(`Inbox (${inboxCount})`, `Inbox (${inboxCount}) [I]`)}
               aria-expanded={inboxOpen}
               onClick={onToggleInbox}
@@ -3002,6 +3013,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <circle cx="9.2" cy="9.8" r="1.3" />
                 <path d="M4.8 16.5l4.4-4.2 3.2 3.1 2.4-2.2 4.4 4.3" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">I</span>
               {inboxCount > 0 && <span className="sb-tool-badge">{inboxCount}</span>}
             </button>
           </>

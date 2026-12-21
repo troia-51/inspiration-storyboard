@@ -865,7 +865,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
               type="button"
               className="sb-paper-action"
               {...buildTooltipProps(tooltipMode, {
-                ariaLabel: '+ Margin Note', title: 'Add margin note on canvas (⌘N)',
+                ariaLabel: '+ Margin Note', title: 'Add margin note on canvas (N)',
               })}
               onClick={() => {
                 focusNewestNoteRef.current = true;

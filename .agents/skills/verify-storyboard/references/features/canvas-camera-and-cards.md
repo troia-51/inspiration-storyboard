@@ -13,11 +13,11 @@ Infinite dot-grid storyboard canvas: camera pan/zoom/focus, full-card dragging, 
 - Editable source cards, margin notes and collaborator reads share `CardActionShell` and `VerdictPlunger`. Tap to highlight or clear, hold 440 ms to reject, and check `data-verdict` on the card and its reader.
 - top-right-peel-delete: Dragging the top-right folded corner (`[data-source-peel]` / `[data-note-peel]`) leftward past the peel threshold (`0.52`) peels the card away with curved paper underside; single pointer click never deletes, keyboard Enter/Space activates removal, and `⌘Z` restores the node with verdict and edges.
 - local-obsidian-paste: Pasting a same-vault `obsidian://open`, `obsidian://advanced-uri`, `[label](obsidian://...)`, or `[[wikilink]]` on canvas (`⌘V`) or in Inbox `#sb-url-input` creates a content-rich `vaultLink` sticker card directly on the active board (Obsidian plugin mode).
-- margin-note-and-cast: `⌘N` / `Ctrl+N` (or toolbar button) spawns a staggered pink note and rotates 8 non-repeating Rubber Hose reactions at bottom-left.
+- margin-note-and-cast: single-key `N` (or toolbar button) spawns a staggered pink note and rotates 8 non-repeating Rubber Hose reactions at bottom-left (`⌘N` / `Ctrl+N` is left to Obsidian/browser).
 
 ## How to get to it (user POV)
 
-Bottom centered `.sb-toolbar` exposes Select (`V`), Pan (`H`/hold `Space`), sketch tools, Undo (`⌘Z`), Focus (`F`), Add margin note (`⌘N`), Connect (`A`), and Inbox (`I`). Bottom-right `.sb-zoom-pill` zooms and resets fit (`⌘0`). Hover any source card, pink margin note or blue collaborator read to tap/hold its top brass plunger or drag its top-right corner left to peel it away; click its body to open its reader or inspector.
+Bottom centered `.sb-toolbar` exposes Select (`V`), Pan (`H`/hold `Space`), sketch tools, Undo (`⌘Z`), Focus (`F`), Add margin note (`N`), Connect (`A`), and Inbox (`I`), with Excalidraw-style bottom-right corner keycaps on all 12 single-key tools. Bottom-right `.sb-zoom-pill` zooms and resets fit (`⌘0`). Hover any source card, pink margin note or blue collaborator read to tap/hold its top brass plunger or drag its top-right corner left to peel it away; click its body to open its reader or inspector.
 
 ## Driving it with Playwright & Vitest
 
@@ -33,7 +33,7 @@ npm run verify   # drives full-card drag, drag-onto-parent, hand-drawn arrowhead
 ## Gotchas
 
 - A single pointer click on `[data-source-peel]` or `[data-note-peel]` must leave the node in place; test peel removal via leftward drag past `0.52` or keyboard activation (`detail === 0`), then verify `⌘Z` restores the note's verdict and connections.
-- Bare `N` is intentionally disabled to prevent accidental note creation; always test `Meta+n` / `Control+n`.
+- Bare `N` triggers Add margin note (guarded against inputs, IME, Shift/Alt/Cmd/Ctrl, and read-only mode); `⌘N` / `Ctrl+N` is intentionally left unhandled so Obsidian retains native new-note creation.
 - Unfocused pink note `<textarea>` passes pointer events through so dragging works; use a real mouse click at center rather than `.focus()` to open `NoteInspector`.
 - `Space`-hold pan is ignored when an overlay is open or an interactive control/input has focus.
 - Highlighted (`data-pinned="true"`) cards intentionally reject plain drags; test moving them via `Alt`-held drag or unhighlight first, and verify `.sb-highlight-sticker` text remains strictly `✦ KEY`.

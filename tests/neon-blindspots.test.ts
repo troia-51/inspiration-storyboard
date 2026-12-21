@@ -432,7 +432,7 @@ describe('workspace top bar', () => {
     expect(app.all('button').some(b => b['aria-label'] === 'New board')).toBe(false);
     expect(app.all('button').some(b => b.className?.includes('sb-pub-toggle'))).toBe(false);
     expect(app.all(InboxPanel)).toHaveLength(0);
-    for (const init of [{ metaKey: true }, { ctrlKey: true }]) {
+    for (const init of [{}, { metaKey: true }, { ctrlKey: true }]) {
       expect((await keyDown('n', init)).defaultPrevented).toBe(false);
     }
     expect(app.canvas().board.judgmentNotes).toHaveLength(1);
@@ -608,7 +608,7 @@ describe('inbox handoff and interaction reconciliation', () => {
   it('keeps both the promoted item and a pink note added during promotion, on screen and on disk', async () => {
     const { app, finish, stored } = await startPromotion(board('alpha'));
     await keyDown('Escape');
-    await keyDown('n', { metaKey: true });
+    await keyDown('n');
     const notes = app.canvas().board.judgmentNotes;
     expect(notes).toHaveLength(2);
     await finish();
@@ -665,15 +665,17 @@ describe('desktop shortcuts and pink notes', () => {
     expect(app.canvas().tool).toBe('pen');
   });
 
-  it('leaves bare N alone, including repeat, while a tool or Inbox is active', async () => {
+  it('leaves modified and repeating N alone while a tool or Inbox is active', async () => {
     const app = await editor();
     const { show, hide } = attachToast(app);
-    for (const key of ['n', 'N']) expect((await keyDown(key)).defaultPrevented).toBe(false);
     await keyDown('p');
+    for (const init of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }, { shiftKey: true }]) {
+      expect((await keyDown('n', init)).defaultPrevented).toBe(false);
+    }
     expect((await keyDown('n', { repeat: true })).defaultPrevented).toBe(false);
     expect(app.canvas().tool).toBe('pen');
     await keyDown('i');
-    expect((await keyDown('n')).defaultPrevented).toBe(false);
+    expect((await keyDown('n', { metaKey: true })).defaultPrevented).toBe(false);
     expect(app.one(InboxPanel).open).toBe(true);
     expect(app.canvas().board.judgmentNotes).toHaveLength(1);
     expect(app.save).not.toHaveBeenCalled();
@@ -681,21 +683,20 @@ describe('desktop shortcuts and pink notes', () => {
     expect(hide).not.toHaveBeenCalled();
   });
 
-  it.each(['metaKey', 'ctrlKey'] as const)('adds once per %s + N press on the current board', async modifier => {
+  it.each(['n', 'N'])('adds once per bare %s press on the current board', async key => {
     const app = await editor([board('alpha'), board('beta')]);
-    const chord = { [modifier]: true };
     const { show, hide } = attachToast(app);
     for (const target of [{ tagName: 'INPUT' }, { tagName: 'TEXTAREA' }, { isContentEditable: true }]) {
-      expect((await keyDown('n', chord, target)).defaultPrevented).toBe(false);
+      expect((await keyDown(key, {}, target)).defaultPrevented).toBe(false);
     }
-    expect((await keyDown('N', { ...chord, shiftKey: true })).defaultPrevented).toBe(false);
-    expect((await keyDown('n', { ...chord, isComposing: true })).defaultPrevented).toBe(false);
+    expect((await keyDown(key, { shiftKey: true })).defaultPrevented).toBe(false);
+    expect((await keyDown(key, { isComposing: true })).defaultPrevented).toBe(false);
     expect(app.save).not.toHaveBeenCalled();
     await keyDown('i');
     for (const id of ['alpha', 'beta']) {
-      expect((await keyDown('n', chord)).defaultPrevented).toBe(true);
+      expect((await keyDown(key)).defaultPrevented).toBe(true);
       expect(app.canvas()).toMatchObject({ overlayOpen: false, tool: 'select', board: { id } });
-      await keyDown('n', { ...chord, repeat: true });
+      await keyDown(key, { repeat: true });
       expect(app.canvas().board.judgmentNotes).toHaveLength(2);
       if (id === 'alpha') await selectBoard(app, 1);
     }
@@ -716,7 +717,7 @@ describe('desktop shortcuts and pink notes', () => {
     const addHere = () => act(async () => app.canvas().onAddJudgmentNote(120, 80));
     await addHere();
     await selectBoard(app, 1);
-    for (let n = 0; n < 4; n++) await keyDown('n', { metaKey: true });
+    for (let n = 0; n < 4; n++) await keyDown('n');
     await selectBoard(app, 0);
     await addHere();
     const [first, second] = app.canvas().board.judgmentNotes.slice(1);
@@ -976,13 +977,13 @@ describe('canvas controls and node events', () => {
     expect(canvas.app.save).not.toHaveBeenCalled();
   });
 
-  it('does not persist a cancelled drag as part of adding a note with Cmd+N', async () => {
+  it('does not persist a cancelled drag as part of adding a note with N', async () => {
     const canvas = await mountedCanvas();
     const original = canvas.app.canvas().board.items[0].x;
     await act(async () => canvas.one(SourceCard).onPointerDown!(canvas.point(420)));
     await canvas.pointer('onPointerMove', 500);
     expect(canvas.app.canvas().board.items[0].x).toBeGreaterThan(original);
-    await canvas.press('n', { metaKey: true });
+    await canvas.press('n');
     await canvas.pointer('onPointerCancel', 500);
     await settleTimers();
     expect(canvas.app.canvas().board.items[0].x).toBe(original);
@@ -1151,12 +1152,12 @@ async function mountReactions(app: Editor) {
 }
 
 describe('Rubber Hose margin reactions', () => {
-  it('cycles two full bags on successive Cmd+N presses with exactly one active reaction', async () => {
+  it('cycles two full bags on successive N presses with exactly one active reaction', async () => {
     const app = await editor();
     const { read, toast } = await mountReactions(app);
     const seen: MarginCharacterKind[] = [];
     for (let i = 0; i < 16; i++) {
-      await keyDown('n', { metaKey: true });
+      await keyDown('n');
       expect(app.canvas().board.judgmentNotes).toHaveLength(i + 2);
       const kind = await read();
       expect(kind).not.toBe(seen.at(-1));
@@ -1175,7 +1176,7 @@ describe('Rubber Hose margin reactions', () => {
     for (let i = 0; i < 8; i++) {
       if (i === 4) await selectBoard(c.app, 1);
       await c.refresh();
-      if (i % 2) await keyDown('n', { ctrlKey: true });
+      if (i % 2) await keyDown('n');
       else await click(c.one('button', b => b['aria-label'] === 'Add margin note'));
       seen.add(await read());
     }
@@ -1193,7 +1194,7 @@ describe('Rubber Hose margin reactions', () => {
     await click(drawer.one('button', b => b.children === '+ Margin Note'));
     expect(app.canvas().board.judgmentNotes.at(-1)?.sourceItemId).toBe('post');
     const first = await read();
-    await keyDown('n', { metaKey: true });
+    await keyDown('n');
     expect(await read()).not.toBe(first);
   });
 
@@ -1201,7 +1202,7 @@ describe('Rubber Hose margin reactions', () => {
     const app = await editor();
     const { stage, read, pops, toast } = await mountReactions(app);
     vi.spyOn(Math, 'random').mockReturnValue(0);
-    const add = () => keyDown('n', { metaKey: true });
+    const add = () => keyDown('n');
     await add();
     const first = await read();
     expect(first).not.toBe('toast');
@@ -1499,10 +1500,10 @@ describe('late completions and empty workspaces', () => {
     expect(app.save.mock.calls.at(-1)?.[0].judgmentNotes[0].text).toBe('final change');
   });
 
-  it('skips the Cmd+N reaction and publish toggle when there is no board', async () => {
+  it('skips the N reaction and publish toggle when there is no board', async () => {
     const app = await editor([]);
     const { show, hide } = attachToast(app);
-    await keyDown('n', { metaKey: true });
+    await keyDown('n');
     expect(app.save).not.toHaveBeenCalled();
     expect(show).not.toHaveBeenCalled();
     expect(hide).not.toHaveBeenCalled();
@@ -1636,13 +1637,13 @@ describe('Sprint 2 camera', () => {
     expect(before.y - c.camera().y).toBe(c.target.clientHeight);
   });
 
-  it('places a Cmd+N note on the new board during the first frame after a switch', async () => {
+  it('adds a note with N on the new board during the first frame after a switch', async () => {
     const c = await liveCanvas([board('alpha'), distantBoard()]);
     const { x } = c.app.canvas().viewportCenterRef.current;
     await c.wheel(92, 0);
     await c.switchTo(1);
     await advance(8);
-    await keyDown('n', { metaKey: true });
+    await keyDown('n');
     const saved = c.app.save.mock.calls.at(-1)![0];
     expect(saved.id).toBe('beta');
     // Identical layouts, translated by exactly 4,200 world units.
@@ -1866,11 +1867,11 @@ describe('Sprint 2 drag onto parent', () => {
     expect(preview).toBe(90);
   });
 
-  it('excludes a pending drag from the save triggered by Cmd+N', async () => {
+  it('excludes a pending drag from the save triggered by N', async () => {
     const c = await liveCanvas();
     const drag = await grabNote(c);
     await drag.move(90);
-    await c.press('n', { metaKey: true });
+    await c.press('n');
     const duringDrag = saved(c);
     expect(duringDrag.judgmentNotes).toHaveLength(2);
     await drag.cancel();
