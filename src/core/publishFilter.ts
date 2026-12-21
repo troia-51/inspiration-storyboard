@@ -93,8 +93,8 @@ export function buildPublicSnapshot(site: SiteConfig, boards: BoardDocument[]): 
         ({ id, x, y, width, sourceItemId, title, commentary, breakdown: publicBreakdown(breakdown) }));
     const judgmentNotes = board.judgmentNotes
       .filter(publicNote)
-      .map(({ id, x, y, width, sourceItemId, text }) =>
-        ({ id, x, y, width, sourceItemId, text }));
+      .map(({ id, x, y, width, sourceItemId, text, verdict }) =>
+        ({ id, x, y, width, sourceItemId, text, ...(verdict === 'keep' || verdict === 'reject' ? { verdict } : {}) }));
     const keptNodeIds = new Set([
       ...items.map(n => n.id),
       ...aiNotes.map(n => n.id),

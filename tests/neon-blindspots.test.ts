@@ -19,6 +19,7 @@ import { InboxPanel } from '../src/components/InboxPanel';
 import { MobileStream } from '../src/components/MobileStream';
 import { AINoteView, JudgmentNoteView } from '../src/components/NoteCard';
 import { SourceCard } from '../src/components/SourceCard';
+import { CardActionShell } from '../src/components/CardActionShell';
 import { RubberHoseStage } from '../src/components/RubberHoseStage';
 import { MARGIN_NOTE_CAST, type MarginCharacterKind } from '../src/core/characterCast';
 import type { DeckCardId } from '../src/core/indexDeck';
@@ -100,7 +101,11 @@ async function mount<P extends object>(
       }
     });
     elements = [];
-    collectInto(elements, Component(props()) as ReactNode);
+    const rendered = Component(props()) as ReactNode;
+    if (isValidElement(rendered) && rendered.type === CardActionShell) {
+      return createElement(SubProbe, { el: rendered });
+    }
+    collectInto(elements, rendered);
     const navEl = elements.find(el => el.type === WavyHoseNav);
     if (!navEl) navElements = [];
     return navEl ? createElement(SubProbe, { el: navEl }) : null;
@@ -247,7 +252,7 @@ describe('local editor', () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Disk full' }, { status: 500 })));
     await act(async () => app.canvas().onToggleInbox());
     const panel = await mount(InboxPanel, () => app.one(InboxPanel));
-    const field = () => panel.one('input', input => input.type === 'url');
+    const field = () => panel.one('input', input => input.id === 'sb-url-input');
     const url = 'https://example.test/retry';
     await change(field(), url);
     await submit(panel.one('form'));
@@ -309,7 +314,7 @@ describe('canvas pointers', () => {
     const { app, canvas, down, pointer } = await startDrag();
     const note = await mount(JudgmentNoteView, () => canvas.one(JudgmentNoteView));
     const originalX = app.canvas().board.judgmentNotes[0].x;
-    await act(async () => note.one('aside').onPointerDown!(down as React.PointerEvent<HTMLElement>));
+    await act(async () => note.one('div', d => d.className === 'sb-note-unit').onPointerDown!(down as React.PointerEvent<HTMLDivElement>));
     await pointer('pointercancel', 1);
     await pointer('pointermove', 2);
     await pointer('pointerup', 2);
@@ -471,7 +476,7 @@ describe('Inbox pocket', () => {
       expect(markup.replace(/<[^>]+>/g, ' ')).not.toMatch(/PRIVATE INBOX|NEVER PUBLISHED|[A-Z]{3,}\s+[A-Z]{3,}/);
     };
     expectCompact();
-    expect(field().type).toBe('url');
+    expect(field()).toMatchObject({ type: 'text', inputMode: 'url' });
     await change(field(), '  ');
     expect(add().disabled).toBe(true);
     await submit(panel.one('form'));
@@ -958,13 +963,13 @@ describe('canvas controls and node events', () => {
     const note = kind === 'ai'
       ? await mount(AINoteView, () => canvas.one(AINoteView))
       : await mount(JudgmentNoteView, () => canvas.one(JudgmentNoteView));
-    const capture = await pressNestedButton(note.one('button'), note.one('aside'));
+    const parent = kind === 'ai' ? note.one('aside') : note.one('div', d => d.className === 'sb-note-unit');
+    const capture = await pressNestedButton(note.one('button'), parent);
     expect(capture).not.toHaveBeenCalled();
   });
 
-  it('does not stamp and save a card on a secondary click', async () => {
+  it('leaves the card verdict unchanged and skips saving on a secondary click', async () => {
     const canvas = await mountedCanvas();
-    await canvas.press('k');
     const right = { ...canvas.point(150), button: 2, buttons: 2 };
     await act(async () => canvas.one(SourceCard).onPointerDown!(right));
     expect(canvas.app.canvas().board.items[0].verdict).toBe('none');
@@ -1474,8 +1479,8 @@ describe('late completions and empty workspaces', () => {
     const panel = await mount(InboxPanel, () => app.one(InboxPanel));
     const image = panel.one('label', l => l.className === 'sb-pocket-upload');
     await act(async () => image.onClick?.({} as React.MouseEvent<HTMLLabelElement>));
-    const caption = () => panel.one('input', input => input.type === 'text');
-    expect(panel.all('input').some(input => input.type === 'text'),
+    const caption = () => panel.one('input', input => input.className === 'sb-pocket-caption-input');
+    expect(panel.all('input').some(input => input.className === 'sb-pocket-caption-input'),
       'The Image control should make the optional caption reachable before upload').toBe(true);
     await change(caption(), 'Screenshot title');
     const file = panel.one('input', input => input.type === 'file');
@@ -2499,18 +2504,19 @@ async function pinkCanvas(local = board('alpha')) {
     };
   }, false, { 'sb-judgment-input': area });
   const field = () => note.one('textarea');
+  const unit = () => note.one('div', d => d.className === 'sb-note-unit');
   const pointer = cardPointer(c, c.one(JudgmentNoteView).note);
   const start = async () => {
     await note.refresh();
-    await pointer.start(note.one('aside').onPointerDown!);
+    await pointer.start(unit().onPointerDown!);
   };
-  // A captured release can be followed by a click on the capturing aside.
+  // A captured release can be followed by a click on the capturing unit.
   // Count focus calls across the whole gesture, including that click.
   const release = async (dx = 0, dy = 0) => {
     await pointer.send('pointerup', dx, dy);
     await pointer.send('lostpointercapture', dx, dy);
     await note.refresh();
-    await pointer.click(note.one('aside').onClick);
+    await pointer.click(unit().onClick);
   };
   const expectNoTap = () => {
     expect(tap).not.toHaveBeenCalled();

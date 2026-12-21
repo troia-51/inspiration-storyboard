@@ -274,7 +274,9 @@ function writeMarkdown(board: BoardDocument, options: SerializeOptions, validate
     section('## AI Reads', board.aiNotes.map(note => bullet(
       note.title, note.commentary, ...breakdownText(note.breakdown),
     ))),
-    section('## Margin Notes', board.judgmentNotes.map(note => bullet(note.text))),
+    section('## Margin Notes', board.judgmentNotes.map(note => bullet(
+      note.text, note.verdict && note.verdict !== 'none' ? note.verdict : undefined,
+    ))),
     linkedFileLines.length > 0 ? section(linkedHeading, linkedFileLines) : '',
     section(filesHeading, links),
   ].filter(Boolean).join('\n\n');

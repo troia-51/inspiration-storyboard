@@ -200,6 +200,21 @@ describe('Round 23 · board measurements, camera and project navigation', () => 
     expect(edgeY()).toBe(246);
   });
 
+  it.each<[string, Partial<CanvasItem>]>([
+    ['path', { vaultLink: { path: 'Research/Reference material/Note.md' } }],
+    ['tags', { tags: ['research', 'reference', 'storyboard'] }],
+  ])('updates the edge anchor before paint after changing only the vault card %s', async (_, change) => {
+    const a = connectedBoard('alpha', 'Preview');
+    const post = { ...a.items[0], vaultLink: { path: 'Note.md' } };
+    await show({ ...a, items: [post, a.items[1]] });
+    await frame();
+    expect(edgeY()).toBe(246);
+
+    heights.set('post', 280);
+    await show({ ...a, items: [{ ...post, ...change }, a.items[1]] });
+    expect(edgeY()).toBe(286);
+  });
+
   it('drops the last deleted note measurement before its generated ID is reused', async () => {
     const note = { text: longCaption, x: 0, y: 0 };
     const a = addJudgmentNote(board('alpha'), note);

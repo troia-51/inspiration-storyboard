@@ -3,7 +3,7 @@ import type {
   AINoteCard, BoardDocument, CanvasItem, CanvasNode, Connection, InboxItem,
   JudgmentNoteCard, RedlineStroke, SourceKind, StarRating, Verdict,
 } from './types.ts';
-import { isCanvasItem, isRedlineStroke, isStarRating, isValidBoardSlug, isValidId } from './types.ts';
+import { isCanvasItem, isRedlineStroke, isStarRating, isValidBoardSlug, isValidId, isVerdict } from './types.ts';
 import { INBOX_CARD_WIDTH } from './inboxDrag.ts';
 import { fileTitleFromVaultPath, normalizeVaultLinkPath } from './projects.ts';
 
@@ -72,6 +72,21 @@ export function updateItem(board: BoardDocument, itemId: string, patch: Patch<Ca
 
 export function setItemVerdict(board: BoardDocument, itemId: string, verdict: Verdict): BoardDocument {
   return updateItem(board, itemId, { verdict });
+}
+
+export function setNodeVerdict(board: BoardDocument, nodeId: string, verdict: Verdict): BoardDocument {
+  if (!isVerdict(verdict)) return board;
+  const updated = setItemVerdict(board, nodeId, verdict);
+  if (updated !== board) return updated;
+
+  const index = board.judgmentNotes.findIndex(note => note.id === nodeId);
+  if (index < 0) return board;
+  const note = board.judgmentNotes[index];
+  if (verdict === 'none' ? !Object.hasOwn(note, 'verdict') : note.verdict === verdict) return board;
+  const judgmentNotes = board.judgmentNotes.slice();
+  judgmentNotes[index] = { ...note, verdict };
+  if (verdict === 'none') delete judgmentNotes[index].verdict;
+  return { ...board, judgmentNotes };
 }
 
 export function setItemRating(board: BoardDocument, itemId: string, rating: StarRating): BoardDocument {
@@ -253,7 +268,7 @@ function validNote(board: BoardDocument, note: AINoteCard | JudgmentNoteCard) {
 export function addJudgmentNote(board: BoardDocument, input: NoteInput<JudgmentNoteCard>): BoardDocument {
   const ids = drawableIds(board);
   const note = { ...input, id: input.id ?? nextId('judgment-', ids), width: input.width ?? 260 };
-  if (ids.has(note.id) || !validNote(board, note)) return board;
+  if (ids.has(note.id) || !validNote(board, note) || (note.verdict !== undefined && !isVerdict(note.verdict))) return board;
   return { ...board, judgmentNotes: [...board.judgmentNotes, note] };
 }
 
@@ -313,6 +328,7 @@ export function addVaultLinkItem(
   rawVaultPath: string,
   pos: Position,
   createdAt = new Date().toISOString(),
+  snapshot?: Partial<Pick<CanvasItem, 'title' | 'description' | 'tags'>>,
 ): { board: BoardDocument; item: CanvasItem | null } {
   const cleanPath = normalizeVaultLinkPath(rawVaultPath);
   if (!cleanPath || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
@@ -322,9 +338,10 @@ export function addVaultLinkItem(
   const item: CanvasItem = {
     id,
     sourceKind: 'other',
-    title: fileTitleFromVaultPath(cleanPath),
+    title: snapshot?.title?.trim() ? snapshot.title : fileTitleFromVaultPath(cleanPath),
+    ...(snapshot?.description && { description: snapshot.description }),
     vaultLink: { path: cleanPath },
-    tags: [],
+    tags: snapshot?.tags?.slice() ?? [],
     createdAt,
     verdict: 'none',
     x: pos.x,

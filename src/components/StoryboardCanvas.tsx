@@ -482,9 +482,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const nodeSignatures = useMemo(() => {
     const map = new Map<string, string>();
     for (const item of board.items) {
+      const vault = item.vaultLink ? [item.vaultLink.path, ...item.tags.slice(0, 3)].join('\0') : '';
       map.set(
         item.id,
-        `i:${item.width}\0${item.title}\0${item.description ?? ''}\0${item.notes ?? ''}\0${item.thumbnailAsset ?? ''}\0${item.verdict ?? ''}`,
+        `i:${item.width}\0${item.title}\0${item.description ?? ''}\0${item.notes ?? ''}\0${item.thumbnailAsset ?? ''}\0${item.verdict ?? ''}\0${vault}`,
       );
     }
     for (const note of board.aiNotes) {
@@ -503,7 +504,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       );
     }
     for (const note of board.judgmentNotes) {
-      map.set(note.id, `j:${note.width}\0${note.text}`);
+      map.set(note.id, `j:${note.width}\0${note.text}\0${note.verdict ?? ''}`);
     }
     return map;
   }, [board.items, board.aiNotes, board.judgmentNotes]);
@@ -575,7 +576,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     }
     for (const node of allNodes) {
       const prevSig = sigMap.get(node.id);
-      // Retain the anchor during modal edits only while the note width is unchanged.
       if (overlayOpen && prevSig?.startsWith(`j:${node.width}\0`)) continue;
       if (Object.hasOwn(measuredState.heights, node.id) && prevSig !== nodeSignatures.get(node.id)) {
         pruned ??= Object.assign(Object.create(null), measuredState.heights);
@@ -726,8 +726,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           coalescer.schedule(() => runMeasure(pendingFull));
         })
       : null;
-    // Let textareas finish their initial sizing before observing their
-    // ancestors. Observing both in that layout causes a resize loop.
+    // Defer wrapper measurement and observation until after the opening paint.
     const observe = () => {
       if (ro) root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(el => ro.observe(el));
     };
@@ -1800,23 +1799,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   };
 
   const startNodeDrag = (node: CanvasNode, e: React.PointerEvent, onTap?: () => void) => {
+    suppressClickRef.current = false;
     if (e.button !== 0 || e.isPrimary === false || overlayOpen) return;
     if (effectiveTool === 'pan' || isCanvasSketchTool(effectiveTool)) return;
-    if (effectiveTool === 'stamp' && editable) {
-      e.stopPropagation();
-      suppressClickRef.current = true;
-      const sourceItem = board.items.find(i => i.id === node.id);
-      if (sourceItem && onCycleVerdict) {
-        const next: Verdict =
-          sourceItem.verdict === 'none'
-            ? 'keep'
-            : sourceItem.verdict === 'keep'
-              ? 'reject'
-              : 'none';
-        onCycleVerdict(sourceItem.id, next);
-      }
-      return;
-    }
     if (effectiveTool === 'connect') {
       e.stopPropagation();
       suppressClickRef.current = true;
@@ -1869,7 +1854,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     target.setPointerCapture?.(e.pointerId);
     const activePointerId = e.pointerId;
     const [downWorldX, downWorldY] = clientToWorldExact(e.clientX, e.clientY);
-    suppressClickRef.current = false;
     dragNodeRef.current = {
       id: node.id,
       boardId: activeBoardIdRef.current,
@@ -2283,11 +2267,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           Stroke eraser: drag across sketches to erase (hold Alt to restore, Esc cancel)
         </div>
       )}
-      {effectiveTool === 'stamp' && (
-        <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
-          Verdict stamp: click any card to cycle Keep / Reject / Clear (Esc exit)
-        </div>
-      )}
 
       <div
         ref={worldRef}
@@ -2338,7 +2317,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   effectiveTool === 'pan' ||
                   effectiveTool === 'connect' ||
                   isCanvasSketchTool(effectiveTool) ||
-                  effectiveTool === 'stamp' ||
                   dragNodeRef.current?.moved
                 ) {
                   return;
@@ -2381,12 +2359,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             )}
             <JudgmentNoteView
               note={note}
-              measureOnLayout={Boolean(openingSize)}
               {...noteInteractions('judgment', note.id)}
               editable={editable}
               connectingFrom={connectFrom === note.id}
               onPointerDown={(e, onTap) => startNodeDrag(note, e, onTap)}
               onChangeText={text => onUpdateJudgmentNote(note.id, text)}
+              onSetVerdict={canQuickEdit && onCycleVerdict ? next => onCycleVerdict(note.id, next) : undefined}
               onDelete={canQuickEdit ? () => onDeleteNode(note.id) : undefined}
             />
           </div>
@@ -2703,20 +2681,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M9 14L4 9l5-5" />
                 <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
-              </svg>
-            </button>
-
-            <button
-              type="button"
-              className={`sb-tool-btn ${effectiveTool === 'stamp' ? 'is-active' : ''}`}
-              data-tip="Keep / Reject stamp [K]"
-              aria-label="Keep or reject stamp"
-              aria-pressed={effectiveTool === 'stamp'}
-              onClick={() => toggleTool('stamp')}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 20s6-5.2 6-10.2A6 6 0 1 0 6 9.8C6 14.8 12 20 12 20Z" />
-                <circle cx="12" cy="9.8" r="2.2" />
               </svg>
             </button>
           </>

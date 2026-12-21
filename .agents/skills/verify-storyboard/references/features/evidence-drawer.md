@@ -5,7 +5,7 @@ Opened source card reader: 3-card fan deck (`source`, `ai`, `cuts`), zoom & imag
 ## Sub-features
 
 - three-card-fan: `[data-evidence-drawer]` renders `[data-deck-card="source"|"ai"|"cuts"]`; front card has `data-pos="0"`.
-- deck-navigation: riffle cards via `[data-deck-tab="source"|"ai"|"cuts"]`, clicking peeking back cards, or pressing `1`/`2`/`3`/`[`/`]`.
+- deck-navigation: riffle cards via clicking peeking back cards, pressing `1`/`2`/`3`/`[`/`]`, or two-finger horizontal trackpad/mouse swipe (`deltaX > 0` right-to-left promotes right card; `deltaX < 0` left-to-right promotes left card; cycles all 3 cards with inertia lockout and vertical-scroll protection).
 - zoom-and-lightbox: reader zoom (`Zoom out` / `Reset zoom to 100%` / `Zoom in` or `+`/`-`/`0`); clicking gallery images opens `[data-image-lightbox]` with 100%↔175% toggle.
 - verbatim-quote-clipping: on Card 01 (`source`), pick `PRINCIPLE` / `ANTI-PATTERN` / `TEST-NEXT` and click `[data-clip-para]` to highlight, trigger ink burst, and add a linked pink note.
 - legal-pad-filing: on Card 03 (`cuts`), edit borderless `Tags` and `Margin thoughts` fields, `+ Margin Note` (pops Rubber Hose cast), or delete clipped notes.
@@ -19,7 +19,7 @@ Click any `.sb-source-card` on desktop canvas or mobile stream. Switch between `
 ## Driving it with Playwright & Vitest
 
 ```bash
-npm test -- tests/indexDeck.test.ts tests/risoPaper.test.ts tests/round11-blindspots.test.ts
+npm test -- tests/indexDeck.test.ts tests/deckSwipeGesture.test.ts tests/risoPaper.test.ts tests/round11-blindspots.test.ts
 npm run verify   # opens [data-node-id="guide"], checks >5000 char article, deck tabs, KEEP stamp, borderless Cuts fields, + Margin Note
 ```
 
