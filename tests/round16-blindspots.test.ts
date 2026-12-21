@@ -337,6 +337,7 @@ describe('Obsidian tooltip ownership', () => {
       await click(dialog, 'button[aria-label="Edit AI commentary"]');
       auditButtons(dialog, [...noteLabels, 'Cancel editing', 'Save AI commentary']);
     }
+    expect(one(dialog, 'textarea').closest('[aria-label]')).toBeNull();
   });
 
   it('isolates the deck zoom group and every lightbox control, including the toggled image', async () => {

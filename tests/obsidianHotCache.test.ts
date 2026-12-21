@@ -399,7 +399,7 @@ async function pluginFixture(seed = desk()) {
   const note = () => contentEl.querySelector<HTMLTextAreaElement>('.sb-judgment-input')?.value;
   async function edit(text: string) {
     await act(async () => contentEl.querySelector<HTMLTextAreaElement>('.sb-judgment-input')!.click());
-    const input = contentEl.querySelector<HTMLTextAreaElement>('[aria-label="Edit note text"]')!;
+    const input = contentEl.querySelector<HTMLTextAreaElement>('[data-note-inspector] .sb-note-inspector-input')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, text);
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -823,7 +823,7 @@ describe('opening a single Obsidian file', () => {
     const secondRaw = b.files.get(filePath);
     await show(a.open());
     await act(async () => view.querySelector<HTMLTextAreaElement>('.sb-judgment-input')!.click());
-    const input = view.querySelector<HTMLTextAreaElement>('[aria-label="Edit note text"]')!;
+    const input = view.querySelector<HTMLTextAreaElement>('[data-note-inspector] .sb-note-inspector-input')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'first only');
       input.dispatchEvent(new Event('input', { bubbles: true }));
