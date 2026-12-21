@@ -15,12 +15,11 @@ interface NoteInspectorProps {
   onChangeText?: (value: string) => void;
   onSetVerdict?: (verdict: Verdict) => void;
   onUpdateAINoteCommentary?: (value: string) => void;
-  onDelete?: () => void;
 }
 
 export function NoteInspector({
   note, editable, linkedSource, onJumpToSource, onClose, onLocateOnBoard,
-  onChangeText, onSetVerdict, onUpdateAINoteCommentary, onDelete,
+  onChangeText, onSetVerdict, onUpdateAINoteCommentary,
 }: NoteInspectorProps) {
   const dialog = useRef<HTMLElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -31,7 +30,7 @@ export function NoteInspector({
   const [draft, setDraft] = useState<string | null>(null);
   const isJudgment = 'text' in note;
   const noteKind = isJudgment ? 'judgment' : 'ai';
-  const verdict = isJudgment ? note.verdict ?? 'none' : undefined;
+  const verdict = note.verdict ?? 'none';
   const editingAI = editable && Boolean(onUpdateAINoteCommentary) && draft !== null;
 
   useEffect(() => {
@@ -77,7 +76,7 @@ export function NoteInspector({
       <span id={labelId} className="sb-sr-only">
         {noteKind === 'judgment' ? 'My note' : 'Collaborator read'}
       </span>
-      {verdict !== undefined && editable && onSetVerdict && (
+      {editable && onSetVerdict && (
         <VerdictPlunger
           itemId={note.id}
           verdict={verdict}
@@ -99,16 +98,6 @@ export function NoteInspector({
           )}
         </div>
         <div className="sb-note-head-actions">
-          {noteKind === 'ai' && editable && onDelete && (
-            <button
-              type="button" className="sb-source-remove-btn" data-note-remove
-              aria-label="Remove from board (⌘Z to undo)" title="Remove from board (⌘Z to undo)"
-              onClick={onDelete}
-            >
-              <span className="sb-source-remove-glyph" aria-hidden="true">×</span>
-              <span>Remove from Board</span>
-            </button>
-          )}
           <InspectorClose label="Close note inspector" onClose={onClose} />
         </div>
       </header>

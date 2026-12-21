@@ -1,24 +1,39 @@
 // @vitest-environment happy-dom
-import { act, createElement, StrictMode } from 'react';
+import { act, createElement, StrictMode, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { defaultWebAdapter } from '../src/api/storageAdapter';
-import { JudgmentNoteView } from '../src/components/NoteCard';
+import { AINoteView, JudgmentNoteView } from '../src/components/NoteCard';
+import { StoryboardCanvas } from '../src/components/StoryboardCanvas';
 import { buildPublicSnapshot } from '../src/core/publishFilter';
 import * as rubberHose from '../src/core/rubberHoseBridge';
-import { addJudgmentNote, deleteNode, setItemVerdict, setNodeVerdict, updateJudgmentNote } from '../src/core/store';
+import {
+  addAINote, addJudgmentNote, deleteNode, setItemVerdict, setNodeVerdict, updateAINote, updateJudgmentNote,
+} from '../src/core/store';
 import { parseBoardFromMarkdown, serializeAndValidateBoardToMarkdown } from '../src/core/storyboardMarkdown';
-import { isVerdict, validateBoardDocument, type BoardDocument, type Verdict } from '../src/core/types';
+import { isVerdict, validateBoardDocument, type AINoteCard, type BoardDocument, type Verdict } from '../src/core/types';
 import { restoreDeletion } from '../src/core/undoHistory';
 import { boardWithIds, memoryVault, site } from './propertyFixtures';
 
 const path = 'Storyboard/Desk.storyboard.md';
 const note = { id: 'pink', x: 400, y: 0, width: 250, sourceItemId: 'post', text: 'First take' };
+const read: AINoteCard = {
+  id: 'blue', x: 110, y: 200, width: 375, sourceItemId: 'post', title: 'Layout idea',
+  commentary: '  Leave space\n\nfor a caption.  ',
+  breakdown: { sourceKind: 'pinterest', layout: 'Two columns', palette: '', typography: 'Serif', whyItWorks: '' },
+};
 function board(): BoardDocument {
   return {
     ...boardWithIds('post'), judgmentNotes: [{ ...note }],
     connections: [{ id: 'link', fromId: 'post', toId: 'pink' }],
+  };
+}
+
+function blueBoard(): BoardDocument {
+  return {
+    ...boardWithIds('post'), aiNotes: [structuredClone(read)],
+    connections: [{ id: 'link', fromId: 'post', toId: 'blue' }],
   };
 }
 
@@ -95,7 +110,50 @@ describe('Margin note verdicts', () => {
   });
 });
 
-describe('Margin note actions', () => {
+describe('Collaborator read verdicts', () => {
+  it('validates marks on load, creation and edits, and leaves unrelated cards untouched', () => {
+    const initial = board();
+    const added = addAINote(initial, read);
+    expect(added.aiNotes).toEqual([read]);
+    expect(validateBoardDocument(added)).toBe(true);
+    for (const invalid of ['maybe', '', false, 42, null, {}]) {
+      const verdict = invalid as Verdict;
+      expect(validateBoardDocument({ ...initial, aiNotes: [{ ...read, verdict }] })).toBe(false);
+      expect(addAINote(initial, { ...read, verdict })).toBe(initial);
+      expect(updateAINote(added, read.id, { verdict })).toBe(added);
+      expect(setNodeVerdict(added, read.id, verdict)).toBe(added);
+    }
+    expect(setNodeVerdict(added, read.id, 'none')).toBe(added);
+    const marked = setNodeVerdict(added, read.id, 'keep');
+    expect(setNodeVerdict(marked, read.id, 'keep')).toBe(marked);
+    expect(marked.aiNotes[0].verdict).toBe('keep');
+    expect(marked.judgmentNotes).toBe(initial.judgmentNotes);
+    expect(marked.items).toBe(initial.items);
+    const cleared = setNodeVerdict(marked, read.id, 'none');
+    expect(cleared.aiNotes[0]).not.toHaveProperty('verdict');
+    expect(cleared).toStrictEqual(added);
+    expect(marked.aiNotes[0].verdict).toBe('keep');
+  });
+
+  it.each(['keep', 'reject', 'none'] as const)('round-trips %s and publishes only visible marks', verdict => {
+    const initial = addAINote(board(), { ...read, commentary: 'Caption', verdict });
+    expect(validateBoardDocument(initial)).toBe(true);
+    const raw = serializeAndValidateBoardToMarkdown(initial);
+    const index = raw.split('## AI Reads\n')[1].split('\n\n')[0];
+    expect(index).toBe('- Layout idea · Caption · Two columns · Serif' + (verdict === 'none' ? '' : ' · ' + verdict));
+    expect(raw.split('## Board Data')[1].split('"aiNotes"')[1].split(']')[0]).toContain(`"verdict": "${verdict}"`);
+    expect(parse(raw)).toEqual(initial);
+    const published = buildPublicSnapshot(site, [initial]).snapshot.boards[0];
+    if (verdict === 'none') expect(published.aiNotes[0]).not.toHaveProperty('verdict');
+    else expect(published.aiNotes).toEqual(initial.aiNotes);
+    const cleared = setNodeVerdict(initial, read.id, 'none');
+    expect(parse(serializeAndValidateBoardToMarkdown(cleared)).aiNotes[0]).not.toHaveProperty('verdict');
+    initial.items[0].vaultLink = { path: 'Private.md' };
+    expect(buildPublicSnapshot(site, [initial]).snapshot.boards[0].aiNotes).toEqual([]);
+  });
+});
+
+describe('Margin and collaborator note actions', () => {
   let root: Root;
   let host: HTMLElement;
   beforeEach(() => {
@@ -130,6 +188,11 @@ describe('Margin note actions', () => {
   const card = 'aside.sb-peel-card[data-node-id="pink"][data-card-kind="judgment-note"]';
   const inspector = '[data-note-inspector]';
   const corner = '.sb-judgment-del.sb-peel-corner[data-note-peel="pink"]';
+  const blue = 'aside.sb-peel-card[data-node-id="blue"][data-card-kind="ai-note"]';
+  const noteCases = [
+    { id: 'pink', card, corner, collection: 'judgmentNotes', initial: board },
+    { id: 'blue', card: blue, corner: '.sb-ai-del.sb-peel-corner[data-note-peel="blue"]', collection: 'aiNotes', initial: blueBoard },
+  ] as const;
   const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   const click = (selector: string, detail = 1) => act(async () => {
     one(selector).dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
@@ -158,11 +221,12 @@ describe('Margin note actions', () => {
     return { read, resolve };
   }
 
-  it('opens from the note body with only Close in the header actions and returns focus to the card', async () => {
-    await mount();
-    expect(host.querySelector('[data-note-open]')).toBeNull();
-    await click(card + ' .sb-judgment-input');
-    one(inspector + '[data-note-kind="judgment"] [data-note-plunger="pink"]');
+  it.each(noteCases)('opens from the $id note body with just Close in the header actions and restores focus', async ({ id, card, initial }) => {
+    await mount(initial());
+    expect(host.querySelector('[data-note-open], .sb-mini-x, .sb-ai-corner-tools')).toBeNull();
+    await click(card + (id === 'pink' ? ' .sb-judgment-input' : ' .sb-ai-prose'));
+    expect(one(inspector).dataset.noteKind).toBe(id === 'pink' ? 'judgment' : 'ai');
+    one(`${inspector} [data-note-plunger="${id}"]`);
     expect(host.querySelector('[data-note-remove]')).toBeNull();
     const close = inspector + ' .sb-note-head-actions button';
     expect(one(close).getAttribute('aria-label')).toBe('Close note inspector');
@@ -195,6 +259,151 @@ describe('Margin note actions', () => {
     expect(added).toEqual({ id: expect.any(String), x: 118, y: 198, text: note.text, width: 250, verdict: 'reject' });
     expect(one(`[data-node-id="${added.id}"]`).dataset.verdict).toBe('reject');
     expect(stored.connections).toEqual(initial.connections);
+  });
+
+  it('copies plain commentary but pastes the complete independent read even on a pink note', async () => {
+    const initial = addAINote(board(), { ...read, verdict: 'reject' });
+    const saved = await mount(initial);
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    vi.spyOn(navigator.clipboard, 'readText').mockResolvedValue('Leave space\n\nfor a caption.');
+    expect(await rightClick(blue)).toBe(true);
+    const actions = one('[data-note-ctx-menu="blue"][role="menu"][aria-label="Collaborator note actions"]');
+    expect([...actions.querySelectorAll('[role="menuitem"]')].map(el => el.textContent)).toEqual(['Copy', 'Paste', 'Delete']);
+    await click(copy);
+    expect(write).toHaveBeenCalledWith('Leave space\n\nfor a caption.');
+    expect(document.activeElement === one(blue)).toBe(true);
+    for (const [target, { x, y }] of [[blue, read], [card, note]] as const) {
+      await rightClick(target);
+      await click(paste);
+      expect(document.activeElement === one(target)).toBe(true);
+      expect(host.querySelector(menu)).toBeNull();
+      const stored = saved();
+      expect(stored.judgmentNotes).toEqual([note]);
+      expect(stored.connections).toEqual(initial.connections);
+      const added = stored.aiNotes.at(-1)!;
+      expect(added).toStrictEqual({
+        id: expect.any(String), x: x + 28, y: y + 28, width: read.width,
+        title: read.title, commentary: read.commentary, breakdown: read.breakdown, verdict: 'reject',
+      });
+      expect(added).not.toHaveProperty('sourceItemId');
+      one(`[data-node-id="${added.id}"] .sb-reject-cross`);
+    }
+    expect(saved().aiNotes).toHaveLength(3);
+    await key('z', true);
+    expect(saved().aiNotes).toHaveLength(2);
+  });
+
+  it('keeps a copied margin note pink on a blue target, but creates a fresh read for external text', async () => {
+    const saved = await mount(addJudgmentNote(blueBoard(), { ...note, verdict: 'keep' }));
+    const external = '  Outside text\nwith whitespace  ';
+    vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    vi.spyOn(navigator.clipboard, 'readText').mockResolvedValueOnce(note.text).mockResolvedValueOnce(external).mockResolvedValue('  ');
+    await rightClick(card);
+    await click(copy);
+    await rightClick(blue);
+    await click(paste);
+    expect(saved().judgmentNotes[1]).toStrictEqual({
+      id: expect.any(String), x: 138, y: 228, text: note.text, width: note.width, verdict: 'keep',
+    });
+    expect(saved().aiNotes).toEqual([read]);
+    await rightClick(blue);
+    await click(paste);
+    expect(saved().aiNotes[1]).toStrictEqual({
+      id: expect.any(String), x: 162, y: 252, width: 320, commentary: external,
+      breakdown: { sourceKind: 'other', keyTakeaway: '', tradeoff: '', whenToUse: '' },
+    });
+    await rightClick(blue);
+    await click(paste);
+    expect(saved().aiNotes).toHaveLength(2);
+    expect(saved().judgmentNotes).toHaveLength(2);
+  });
+
+  type CanvasProps = ComponentProps<typeof StoryboardCanvas>;
+  function renderCanvas(
+    initial: BoardDocument, onAddJudgmentNote: CanvasProps['onAddJudgmentNote'], onAddAINote?: CanvasProps['onAddAINote'],
+  ) {
+    const noop = () => {};
+    return act(async () => root.render(createElement(StoryboardCanvas, {
+      board: initial, editable: true, selectedItemId: null, inboxCount: 0, viewportCenterRef: { current: { x: 0, y: 0 } },
+      onSelectItem: noop, onMoveNode: noop, onAddConnection: noop, onUpdateConnectionLabel: noop, onDeleteConnection: noop,
+      onUpdateJudgmentNote: noop, onDeleteNode: noop, onToggleInbox: noop, onAddJudgmentNote, onAddAINote,
+    })));
+  }
+
+  it('copies the title and nonblank rows and snapshots the breakdown on both copy and paste', async () => {
+    const initial = blueBoard();
+    const original = initial.aiNotes[0];
+    original.commentary = '  ';
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    vi.spyOn(navigator.clipboard, 'readText').mockRejectedValue(new Error('Denied'));
+    const addRead = vi.fn<NonNullable<CanvasProps['onAddAINote']>>();
+    await renderCanvas(initial, vi.fn(), addRead);
+    await rightClick(blue);
+    await click(copy);
+    expect(write).toHaveBeenCalledWith('Layout idea\nLayout: Two columns\nTypography: Serif');
+    Object.assign(original.breakdown, { layout: 'Changed after copy' });
+    for (let i = 0; i < 2; i++) {
+      await rightClick(blue);
+      await click(paste);
+      const pasted = addRead.mock.calls[i][2];
+      expect(pasted.breakdown).toEqual(read.breakdown);
+      expect(pasted).not.toHaveProperty('kind');
+      Object.assign(pasted.breakdown, { layout: 'Changed after paste' });
+    }
+    expect(original.breakdown).toMatchObject({ layout: 'Changed after copy' });
+  });
+
+  it('keeps pink paste available on canvases without a collaborator note creator', async () => {
+    const addPink = vi.fn();
+    await renderCanvas(addAINote(board(), read), addPink);
+    vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    vi.spyOn(navigator.clipboard, 'readText').mockResolvedValueOnce(read.commentary!.trim()).mockResolvedValue(note.text);
+    await rightClick(blue);
+    expect(one(paste).hasAttribute('disabled')).toBe(true);
+    await click(copy);
+    await rightClick(card);
+    expect(one(paste).hasAttribute('disabled')).toBe(false);
+    await click(paste);
+    expect(addPink).not.toHaveBeenCalled();
+    await rightClick(card);
+    await click(copy);
+    await rightClick(blue);
+    expect(one(paste).hasAttribute('disabled')).toBe(false);
+    await click(paste);
+    expect(addPink).toHaveBeenCalledWith(138, 228, expect.objectContaining({ text: note.text, width: note.width }));
+  });
+
+  it('defaults a standalone collaborator note to read-only and opens it from the body', async () => {
+    const open = vi.fn(), context = vi.fn();
+    await act(async () => root.render(createElement(AINoteView, {
+      note: read, onOpen: open, onDelete: vi.fn(), onSetVerdict: vi.fn(), onContextMenu: context,
+    })));
+    expect(host.querySelector('button')).toBeNull();
+    await rightClick(blue);
+    expect(context).not.toHaveBeenCalled();
+    await click(blue);
+    expect(open).toHaveBeenCalledOnce();
+  });
+
+  it.each(noteCases)('protects composition and clears canvas text selection before opening the $id menu', async ({ card, initial }) => {
+    const text = { id: 'label', x: 50, y: 50, fontSize: 24, text: '標題' };
+    const saved = await mount({ ...initial(), texts: [text] });
+    const label = '[data-free-text-id="label"]';
+    await act(async () => { one(label).dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+    const editor = one('[data-free-text-editor]');
+    await act(async () => { editor.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); });
+    expect(await rightClick(card)).toBe(false);
+    expect(host.querySelector(menu)).toBeNull();
+    expect(document.activeElement === editor).toBe(true);
+    await act(async () => { editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })); });
+    await advance(50);
+    await key('Enter');
+    one(label + '[data-selected]');
+    expect(await rightClick(card)).toBe(true);
+    expect(host.querySelector(label + '[data-selected]')).toBeNull();
+    await key('Escape');
+    await key('Delete');
+    expect(saved().texts).toEqual([text]);
   });
 
   it('prefers different clipboard text without copying marks, and ignores a successful empty read', async () => {
@@ -256,18 +465,18 @@ describe('Margin note actions', () => {
     });
   });
 
-  it('deletes from the menu, then ⌘Z restores the note, stamp and connection in the same pane', async () => {
-    const initial = setNodeVerdict(board(), 'pink', 'keep');
+  it.each(noteCases)('deletes $id from the menu, then ⌘Z restores the stamp and connection', async ({ id, card, collection, initial: makeBoard }) => {
+    const initial = setNodeVerdict(makeBoard(), id, 'keep');
     const saved = await mount(initial);
-    await rightClick();
+    await rightClick(card);
     await click('[data-note-ctx-action="delete"]');
     expect(host.querySelector(menu + ', ' + card)).toBeNull();
     expect(document.activeElement === one('.sb-app-shell')).toBe(true);
-    expect(saved().judgmentNotes).toEqual([]);
+    expect(saved()[collection]).toEqual([]);
     expect(saved().connections).toEqual([]);
     await key('z', true);
     expect(one(card).dataset.verdict).toBe('keep');
-    expect(saved().judgmentNotes).toEqual(initial.judgmentNotes);
+    expect(saved()[collection]).toEqual(initial[collection]);
     expect(saved().connections).toEqual(initial.connections);
   });
 
@@ -344,17 +553,39 @@ describe('Margin note actions', () => {
     if (action === 'Delete') expect(document.activeElement === one('.sb-app-shell')).toBe(true);
   });
 
-  it.each([true, false])('keeps the menu open on pointerup after contextmenu (ctrlKey=%s)', async ctrlKey => {
-    await mount();
+  const contextCases = noteCases.flatMap(example => [true, false].map(ctrlKey => ({ ...example, ctrlKey })));
+  it.each(contextCases)('keeps the $id menu open on release after contextmenu (ctrlKey=$ctrlKey)', async ({
+    ctrlKey, card, initial,
+  }) => {
+    await mount(initial());
     const target = one(card);
     const init = { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, button: 0, ctrlKey };
     const down = new PointerEvent('pointerdown', init);
     await act(async () => { target.dispatchEvent(down); });
     await act(async () => { target.dispatchEvent(new MouseEvent('contextmenu', { ...init, button: 2 })); });
     await act(async () => { target.dispatchEvent(new PointerEvent('pointerup', init)); });
+    await act(async () => { target.dispatchEvent(new MouseEvent('click', { ...init, detail: 1 })); });
     one(menu);
     expect(host.querySelector(inspector)).toBeNull();
     if (ctrlKey) expect(down.defaultPrevented).toBe(false);
+    await key('Escape');
+    expect(host.querySelector(menu)).toBeNull();
+    expect(document.activeElement === target).toBe(true);
+  });
+
+  it.each(['[data-note-plunger="blue"]', '[data-note-peel="blue"]'])('opens the menu without activating %s on Ctrl+Click', async selector => {
+    const saved = await mount(blueBoard());
+    const button = one(selector);
+    const init = { bubbles: true, cancelable: true, button: 0, ctrlKey: true, pointerId: 1, isPrimary: true, clientX: 300 };
+    await act(async () => { button.dispatchEvent(new PointerEvent('pointerdown', init)); });
+    await rightClick(selector);
+    await pointer(window, 'pointermove', 100);
+    await pointer(window, 'pointerup', 100);
+    await act(async () => { button.dispatchEvent(new MouseEvent('click', { ...init, detail: 1 })); });
+    await advance(200);
+    one(menu);
+    expect(saved().aiNotes).toEqual([read]);
+    expect(host.querySelector(inspector)).toBeNull();
   });
 
   it('does not reopen the menu when a note removed outside the menu is restored', async () => {
@@ -449,11 +680,13 @@ describe('Margin note actions', () => {
     return { show, remove, mark };
   }
 
-  it('requires a left peel or keyboard activation, then ⌘Z restores the mark and link on disk', async () => {
-    const initial = setNodeVerdict(board(), 'pink', 'keep');
+  it.each(noteCases)('requires a left peel or keyboard activation on $id, then ⌘Z restores the mark and link', async ({
+    id, card, corner, collection, initial: makeBoard,
+  }) => {
+    const initial = setNodeVerdict(makeBoard(), id, 'keep');
     const saved = await mount(initial);
     vi.spyOn(one(card), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 500, 140));
-    expect(one(corner).getAttribute('aria-label')).toBe('Delete margin note');
+    expect(one(corner).getAttribute('aria-label')).toBe(id === 'pink' ? 'Delete margin note' : 'Delete collaborator note');
     expect(one(corner).hasAttribute('data-source-peel')).toBe(false);
     expect(one(card + ' .sb-highlight-sticker').textContent).toContain('KEY');
     await pointer(one(corner), 'pointerdown');
@@ -466,7 +699,7 @@ describe('Margin note actions', () => {
       await pointer(window, 'pointermove', x);
       await pointer(window, end, x);
       await advance(200);
-      expect(saved().judgmentNotes).toEqual(initial.judgmentNotes);
+      expect(saved()[collection]).toEqual(initial[collection]);
     }
     expect(host.querySelector('.is-peeling, .is-dragging')).toBeNull();
 
@@ -475,26 +708,26 @@ describe('Margin note actions', () => {
     expect(one(card + ' .sb-source-peel-body').style.clipPath).toContain('polygon');
     one('.sb-peel-underlay.is-ready');
     one('.sb-peel-flap-svg .sb-peel-shadow');
-    expect(host.querySelector('[data-note-open="pink"]')).toBeNull();
+    expect(host.querySelector('[data-note-open]')).toBeNull();
     await pointer(window, 'pointerup', thresholdX, 2);
     one(card + '.is-peeling');
     await pointer(window, 'pointerup', thresholdX);
     await advance(169);
     one('.sb-note-unit.is-peeling-out');
-    expect(saved().judgmentNotes).toHaveLength(1);
+    expect(saved()[collection]).toHaveLength(1);
     await advance(1);
     expect(host.querySelector(card)).toBeNull();
-    expect(saved().judgmentNotes).toEqual([]);
+    expect(saved()[collection]).toEqual([]);
     expect(saved().connections).toEqual([]);
     await key('z', true);
     expect(one(card).dataset.verdict).toBe('keep');
-    expect(saved().judgmentNotes).toEqual(initial.judgmentNotes);
+    expect(saved()[collection]).toEqual(initial[collection]);
     expect(saved().connections).toEqual(initial.connections);
 
     await click(corner, 0);
-    expect(saved().judgmentNotes).toEqual([]);
+    expect(saved()[collection]).toEqual([]);
     await key('z', true);
-    expect(saved().judgmentNotes).toEqual(initial.judgmentNotes);
+    expect(saved()[collection]).toEqual(initial[collection]);
     expect(saved().connections).toEqual(initial.connections);
   });
 
@@ -636,9 +869,12 @@ describe('Margin note actions', () => {
     expect(frame).not.toHaveBeenCalled();
   });
 
-  it.each([card, inspector])('taps to highlight and clear, holds to reject, and saves from %s', async scope => {
-    const saved = await mount();
-    const plunger = scope + ' [data-note-plunger="pink"][data-verdict-plunger="pink"]';
+  const markCases = noteCases.flatMap(example => [example.card, inspector].map(scope => ({ ...example, scope })));
+  it.each(markCases)('taps to highlight and clear, holds to reject, and saves $id from $scope', async ({
+    id, card, collection, initial, scope,
+  }) => {
+    const saved = await mount(initial());
+    const plunger = `${scope} [data-note-plunger="${id}"][data-verdict-plunger="${id}"]`;
     one('[data-source-plunger="post"][data-verdict-plunger="post"]');
     if (scope === inspector) {
       await click(card);
@@ -649,8 +885,12 @@ describe('Margin note actions', () => {
       expect(one(card).dataset.verdict).toBe(verdict);
       expect(one(scope).dataset.verdict).toBe(verdict);
       const stored = saved();
-      if (verdict === 'none') expect(stored.judgmentNotes[0]).not.toHaveProperty('verdict');
-      else expect(stored.judgmentNotes[0].verdict).toBe(verdict);
+      if (verdict === 'none') expect(stored[collection][0]).not.toHaveProperty('verdict');
+      else expect(stored[collection][0].verdict).toBe(verdict);
+      if (verdict === 'keep') {
+        one(card + '.is-keep .sb-highlight-ring');
+        expect(one(card + ' .sb-highlight-sticker').textContent).toBe('✦ KEY');
+      }
       expect(stored.items[0].verdict).toBe('none');
     };
     check('none');
@@ -709,12 +949,12 @@ describe('Margin note actions', () => {
     expect(one('.sb-edge-path').getAttribute('d')).not.toBe(pathBeforeTyping);
   });
 
-  it('shows a read-only published mark and opens the first source clicked after a cancelled drag', async () => {
-    const { snapshot } = buildPublicSnapshot(site, [setNodeVerdict(board(), 'pink', 'keep')]);
+  it.each(noteCases)('shows a read-only published $id mark and opens the source after a cancelled drag', async ({ id, card, initial }) => {
+    const { snapshot } = buildPublicSnapshot(site, [setNodeVerdict(initial(), id, 'keep')]);
     const adapter = { ...defaultWebAdapter, loadWorkspace: async () => snapshot };
     await act(async () => root.render(createElement(App, { adapter, disableHashSync: true })));
     one(card + '.is-keep .sb-highlight-ring');
-    expect(await rightClick()).toBe(false);
+    expect(await rightClick(card)).toBe(false);
     expect(host.querySelector(menu)).toBeNull();
     await click(card);
     expect(one(inspector).dataset.verdict).toBe('keep');

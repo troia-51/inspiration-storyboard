@@ -41,44 +41,32 @@ export function commentaryParagraphs(commentary?: string) {
   return commentary?.split(/\r?\n[ \t]*\r?\n/).map(p => p.trim()).filter(Boolean) ?? [];
 }
 
-function NoteOpenButton({ id, onOpen }: { id: string; onOpen: () => void }) {
-  return (
-    <button
-      type="button"
-      className="sb-mini-open sb-note-open"
-      data-note-open={id}
-      aria-label="Open and zoom note"
-      title="Open and zoom note"
-      onPointerDown={e => e.stopPropagation()}
-      onClick={e => {
-        e.stopPropagation();
-        onOpen();
-      }}
-    >
-      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M9 2.5h4.5V7m0-4.5L9 7M7 13.5H2.5V9m0 4.5L7 9" />
-      </svg>
-    </button>
-  );
-}
-
-interface AINoteProps {
-  note: AINoteCard;
+interface NoteActionProps {
   selected?: boolean;
   connectingFrom?: boolean;
-  onPointerDown?: (e: React.PointerEvent) => void;
+  onPointerDown?: (e: React.PointerEvent, onTap?: () => void) => void;
   onClick?: (e: React.MouseEvent) => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
   onOpen?: () => void;
+  onSetVerdict?: (verdict: Verdict) => void;
   onDelete?: () => void;
+}
+
+interface AINoteProps extends NoteActionProps {
+  note: AINoteCard;
+  editable?: boolean;
 }
 
 export const AINoteView: React.FC<AINoteProps> = ({
   note,
+  editable = false,
   selected = false,
   connectingFrom = false,
   onPointerDown,
   onClick,
+  onContextMenu,
   onOpen,
+  onSetVerdict,
   onDelete,
 }) => {
   const paragraphs = commentaryParagraphs(note.commentary);
@@ -86,33 +74,26 @@ export const AINoteView: React.FC<AINoteProps> = ({
   const rows = hasCommentary ? [] : breakdownRows(note.breakdown);
 
   return (
-    <aside
+    <CardActionShell
+      as="aside"
+      nodeId={note.id}
+      cardKind="ai-note"
+      cardWidth={note.width}
+      verdict={note.verdict ?? 'none'}
       className={`sb-ai-note ${selected ? 'is-selected' : ''} ${connectingFrom ? 'is-connect-source' : ''}`}
-      data-node-id={note.id}
-      data-card-kind="ai-note"
-      onPointerDown={onPointerDown}
-      onClick={onClick}
+      unitClassName="sb-note-unit"
+      peelAttr="note"
+      plungerScope="note"
+      peelClassName="sb-ai-del"
+      peelAriaLabel="Delete collaborator note"
+      peelTitle="Drag left to peel away collaborator note (⌘Z to undo)"
+      onPeel={editable ? onDelete : undefined}
+      onSetVerdict={editable ? onSetVerdict : undefined}
+      onContextMenu={editable ? onContextMenu : undefined}
+      onPointerDown={e => onPointerDown?.(e, onOpen)}
+      onClick={onClick ?? onOpen}
     >
-      <div className="sb-ai-corner-tools">
-        <span className="sb-ai-star" aria-hidden="true">✦</span>
-        {onOpen && <NoteOpenButton id={note.id} onOpen={onOpen} />}
-        {onDelete && (
-          <button
-            type="button"
-            className="sb-mini-x sb-ai-del"
-            aria-label="Delete collaborator note"
-            title="Delete collaborator note"
-            onPointerDown={e => e.stopPropagation()}
-            onClick={e => {
-              e.stopPropagation();
-              onDelete();
-            }}
-          >
-            ×
-          </button>
-        )}
-      </div>
-
+      <span className="sb-ai-star" aria-hidden="true">✦</span>
       {hasCommentary ? (
         <div className="sb-ai-prose">
           {paragraphs.map((p, idx) => (
@@ -132,22 +113,14 @@ export const AINoteView: React.FC<AINoteProps> = ({
           </dl>
         </>
       )}
-    </aside>
+    </CardActionShell>
   );
 };
 
-interface JudgmentNoteProps {
+interface JudgmentNoteProps extends NoteActionProps {
   note: JudgmentNoteCard;
   editable: boolean;
-  selected?: boolean;
-  connectingFrom?: boolean;
-  onPointerDown?: (e: React.PointerEvent, onTap?: () => void) => void;
-  onClick?: (e: React.MouseEvent) => void;
-  onContextMenu?: (e: React.MouseEvent) => void;
-  onOpen?: () => void;
   onChangeText?: (text: string) => void;
-  onSetVerdict?: (verdict: Verdict) => void;
-  onDelete?: () => void;
 }
 
 export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({

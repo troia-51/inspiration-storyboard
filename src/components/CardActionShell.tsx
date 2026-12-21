@@ -8,7 +8,7 @@ const PEEL_RELEASE_MS = 170;
 interface CardActionShellProps {
   as?: 'article' | 'aside';
   nodeId: string;
-  cardKind: 'source' | 'judgment-note';
+  cardKind: 'source' | 'judgment-note' | 'ai-note';
   cardWidth?: number;
   verdict?: Verdict;
   className: string;
@@ -46,7 +46,7 @@ export function CardActionShell({
   }, [nodeId, canPeel]);
 
   const handlePeelPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (!onPeel || e.button !== 0 || e.isPrimary === false) return;
+    if (!onPeel || e.button !== 0 || e.ctrlKey || e.isPrimary === false) return;
     e.stopPropagation();
     e.preventDefault();
     if (cleanupRef.current) return;
@@ -133,7 +133,7 @@ export function CardActionShell({
         data-node-id={nodeId}
         data-card-kind={cardKind}
         data-verdict={verdict}
-        tabIndex={cardKind === 'judgment-note' ? -1 : undefined}
+        tabIndex={cardKind !== 'source' ? -1 : undefined}
         onContextMenu={onContextMenu}
       >
         {isPeeling && (

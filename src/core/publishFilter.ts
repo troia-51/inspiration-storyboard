@@ -89,8 +89,10 @@ export function buildPublicSnapshot(site: SiteConfig, boards: BoardDocument[]): 
     const items = board.items.filter(item => !item.vaultLink).map(publicItem);
     const aiNotes = board.aiNotes
       .filter(publicNote)
-      .map(({ id, x, y, width, sourceItemId, title, commentary, breakdown }) =>
-        ({ id, x, y, width, sourceItemId, title, commentary, breakdown: publicBreakdown(breakdown) }));
+      .map(({ id, x, y, width, sourceItemId, title, commentary, breakdown, verdict }) => ({
+        id, x, y, width, sourceItemId, title, commentary, breakdown: publicBreakdown(breakdown),
+        ...(verdict === 'keep' || verdict === 'reject' ? { verdict } : {}),
+      }));
     const judgmentNotes = board.judgmentNotes
       .filter(publicNote)
       .map(({ id, x, y, width, sourceItemId, text, verdict }) =>

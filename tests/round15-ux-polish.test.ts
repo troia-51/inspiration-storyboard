@@ -184,8 +184,12 @@ describe('Round 15 · removal and undo', () => {
   ])('keeps %s independent of card deletion and restores its own edges in place', async (selector, kind) => {
     const { saved } = web();
     await render(createElement(App));
-    if (selector === '.sb-judgment-del') await triggerPeelKey(one(selector));
-    else await click(one(selector));
+    if (kind === 'note') {
+      await click(one(selector));
+      expect(saved()).toEqual(board());
+      expect(all('[data-note-inspector]')).toHaveLength(0);
+      await triggerPeelKey(one(selector));
+    } else await click(one(selector));
     expect(saved().items).toEqual(board().items);
     expect(saved().connections).toHaveLength(3);
     expect(all('[data-evidence-drawer]')).toHaveLength(0);
@@ -675,6 +679,7 @@ describe('Round 15 · delete hit targets', () => {
   it.each([
     [quick, '.sb-source-card'],
     ['.sb-ai-del', '.sb-ai-note'],
+    ['.sb-judgment-del', '.sb-judgment-note'],
     ['[data-edge-id="in"] .sb-edge-del', '.sb-edge-pill'],
     ['[data-edge-id="out"] .sb-edge-del', '.sb-edge-ghost-actions'],
   ])('keeps invisible %s out of hit testing until hover or keyboard focus', async (selector, wrapper) => {
@@ -698,7 +703,7 @@ describe('Round 15 · delete hit targets', () => {
           expect(document.activeElement === button).toBe(true);
         }
         parent.setAttribute(state, '');
-        // Invalidate Happy DOM's cached selector match across the AI corner wrapper.
+        // Invalidate Happy DOM's cached selector match.
         button.setAttribute('data-test-state', state);
         expect(Number(getComputedStyle(button).opacity)).toBeGreaterThan(0);
         expect(getComputedStyle(parent).opacity).not.toBe('0');

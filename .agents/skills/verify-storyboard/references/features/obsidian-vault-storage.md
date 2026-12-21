@@ -28,7 +28,7 @@ npm run build:obsidian
 
 ## Gotchas
 
-- Margin note verdicts (`keep` / `reject`) serialize in both `## Margin Notes` bullets and `## Board Data` JSON, and clearing to `none` omits the `verdict` key; concurrent text + verdict edits merge cleanly across panes via `mergeBoard`.
+- Marked collaborator reads and margin notes show `keep` or `reject` in `## AI Reads` or `## Margin Notes` and in the `## Board Data` JSON. Clearing a mark removes the `verdict` key.
 - Passing `--force-boards` to `install-obsidian-vault.mjs` overwrites existing `.storyboard.md` files in the target vault; omit it for normal upgrades or use a disposable test vault.
 - Duplicate `storyboard-id` across two `.storyboard.md` files in `boardsFolder` flags the duplicate as a corrupt notice rather than silently merging boards.
 - Pasted post text containing `%%`, Markdown headings, fences, or conflict markers is sanitized in the readable bullet section so it cannot corrupt parser boundaries.

@@ -963,7 +963,7 @@ describe('canvas controls and node events', () => {
     const note = kind === 'ai'
       ? await mount(AINoteView, () => canvas.one(AINoteView))
       : await mount(JudgmentNoteView, () => canvas.one(JudgmentNoteView));
-    const parent = kind === 'ai' ? note.one('aside') : note.one('div', d => d.className === 'sb-note-unit');
+    const parent = note.one('div', d => d.className === 'sb-note-unit');
     const capture = await pressNestedButton(note.one('button'), parent);
     expect(capture).not.toHaveBeenCalled();
   });
@@ -2588,7 +2588,7 @@ describe('Sprint 3 full-card dragging', () => {
     } else {
       const ai = await mount(AINoteView, () => c.one(AINoteView));
       expect(ai.one('p').children).toBe('Body');
-      await p.start(ai.one('aside').onPointerDown!);
+      await p.start(ai.one('div', d => d.className === 'sb-note-unit').onPointerDown!);
     }
     expect(active.blur).toHaveBeenCalledOnce();
     expect(p.down.preventDefault).toHaveBeenCalledOnce();

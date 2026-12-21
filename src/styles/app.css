@@ -529,6 +529,7 @@ html, body, #root {
 }
 
 .sb-node-pos.is-drop-target > .sb-source-unit > .sb-source-card,
+.sb-node-pos.is-drop-target > .sb-note-unit > .sb-ai-note,
 .sb-node-pos.is-drop-target > .sb-ai-note,
 .sb-node-pos.is-drop-target > .sb-note-unit > .sb-judgment-note,
 .sb-node-pos.is-drop-target > .sb-judgment-note {
@@ -1597,7 +1598,7 @@ html, body, #root {
   background: var(--lavender-bg);
   border: 1.4px solid rgba(36, 34, 122, 0.24);
   border-radius: 8px;
-  padding: 13px 26px 14px 15px;
+  padding: 0;
   box-shadow:
     3px 4px 0 rgba(36, 34, 122, 0.09),
     0 10px 20px -8px rgba(36, 34, 122, 0.11),
@@ -1606,23 +1607,57 @@ html, body, #root {
   font-family: var(--font-note);
 }
 
-.sb-ai-corner-tools {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  display: flex;
-  align-items: center;
-  gap: 2px;
+.sb-ai-note > .sb-source-peel-body {
+  padding: 13px 26px 14px 15px;
+  background: var(--lavender-bg);
+}
+
+.sb-ai-note.is-keep {
+  border-color: rgba(217, 146, 20, 0.52);
+  box-shadow:
+    0 12px 26px -10px rgba(217, 146, 20, 0.24),
+    3px 4px 0 rgba(36, 34, 122, 0.11);
+}
+
+.sb-ai-note.is-keep > .sb-source-peel-body {
+  background: var(--lavender-bg);
+}
+
+.sb-ai-note.is-peeling > .sb-source-peel-body {
+  border: 1.4px solid rgba(36, 34, 122, 0.24);
+  box-shadow:
+    3px 4px 0 rgba(36, 34, 122, 0.09),
+    0 10px 20px -8px rgba(36, 34, 122, 0.11);
+}
+
+.sb-ai-note .sb-peel-corner-fold {
+  fill: #dfe3f8;
+}
+
+.sb-ai-note.is-selected {
+  border-color: var(--navy);
+  box-shadow: 0 0 0 2px rgba(36, 34, 122, 0.2), var(--shadow-float);
+}
+
+.sb-ai-note.is-connect-source {
+  border-color: var(--navy);
+  box-shadow: 0 0 0 3px rgba(36, 34, 122, 0.35);
 }
 
 .sb-ai-star {
   position: absolute;
-  top: 6px;
-  right: 5px;
+  top: 8px;
+  right: 9px;
   pointer-events: none;
   color: var(--navy);
   font-size: 13px;
   line-height: 1;
+  transition: opacity 120ms ease;
+}
+
+.sb-ai-note:has(.sb-peel-corner):is(:hover, :focus-within) .sb-ai-star,
+.sb-ai-note:is(.is-peeling, .is-keep) .sb-ai-star {
+  opacity: 0;
 }
 
 .sb-ai-prose {
@@ -1789,22 +1824,6 @@ html, body, #root {
   white-space: pre-wrap;
 }
 
-.sb-mini-x {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-  opacity: 0.5;
-  padding: 0 2px;
-}
-
-.sb-mini-x:hover {
-  opacity: 1;
-}
-
 .sb-ai-note,
 .sb-judgment-note {
   overflow-wrap: anywhere;
@@ -1820,29 +1839,6 @@ html, body, #root {
   user-select: none;
 }
 
-.sb-note-open,
-.sb-ai-note .sb-ai-del {
-  appearance: none;
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: #fcfbf8;
-  color: var(--crimson);
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease, background-color 120ms ease;
-}
-
-.sb-ai-note .sb-note-open {
-  color: var(--navy);
-}
-
-.sb-note-open svg,
 .sb-note-locate svg,
 .sb-inspector-close svg {
   fill: none;
@@ -1850,25 +1846,6 @@ html, body, #root {
   stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-.sb-ai-note:is(:hover, :focus-within) .sb-ai-corner-tools:has(button) .sb-ai-star {
-  opacity: 0;
-}
-
-.sb-ai-note:hover .sb-note-open,
-.sb-ai-note:focus-within .sb-note-open,
-.sb-ai-note:hover .sb-ai-del,
-.sb-ai-note:focus-within .sb-ai-del,
-.sb-note-open:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.sb-note-open:hover,
-.sb-note-open:focus-visible {
-  background: #f6e38d;
-  color: var(--ink);
 }
 
 /* Rock-Steady Centered Excalidraw Studio Floating Toolbar (Zero Leftward Shift / Zero Shrink) */
@@ -3045,7 +3022,7 @@ html, body, #root {
   color: var(--lavender-ink);
 }
 
-.sb-note-inspector[data-note-kind='judgment'][data-verdict='keep'] {
+.sb-note-inspector[data-verdict='keep'] {
   border-color: #d99214;
   box-shadow:
     5px 6px 0 rgba(217, 146, 20, 0.24),
@@ -3053,7 +3030,7 @@ html, body, #root {
     inset 0 1px 0 rgba(255, 255, 255, 0.88);
 }
 
-.sb-note-inspector[data-note-kind='judgment'][data-verdict='reject'] {
+.sb-note-inspector[data-verdict='reject'] {
   border-color: #d62839;
   box-shadow:
     5px 6px 0 rgba(214, 40, 57, 0.2),

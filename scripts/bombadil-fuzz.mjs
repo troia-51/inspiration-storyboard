@@ -164,7 +164,7 @@ function checkDom() {
   if (!(width > 200 && height > 200)) {
     return fail('no-white-screen', 'Undersized .sb-app-shell', { width, height });
   }
-  if (!one('.sb-topbar')) return fail('no-white-screen', 'Missing .sb-topbar');
+  if (!one('.sb-hose-nav-overlay')) return fail('no-white-screen', 'Missing .sb-hose-nav-overlay');
 
   const overlays = {
     evidence: '[data-evidence-drawer]', note: '[data-note-inspector]',
@@ -231,7 +231,7 @@ function checkDom() {
   if (window.__xss === 1) return fail('no-xss', 'window.__xss === 1');
 
   if (actual === 'none') {
-    for (const el of all('.sb-topbar, .sb-toolbar')) {
+    for (const el of all('.sb-hose-nav-overlay, .sb-toolbar')) {
       const { left, top, right, bottom } = el.getBoundingClientRect();
       const sides = [];
       if (left < -2) sides.push('left');
@@ -295,7 +295,7 @@ function inventory() {
         const id = el.dataset.nodeId;
         if (card && id && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) target.id = id;
         if (!card) target.label = el.getAttribute('aria-label');
-        const del = el.querySelector('.sb-source-del, .sb-ai-del, .sb-judgment-del');
+        const del = el.querySelector('[data-source-peel], [data-note-peel]');
         if (del) {
           const box = del.getBoundingClientRect();
           const center = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
@@ -327,7 +327,7 @@ const URLS = ['javascript:alert(1)', 'not-a-url', '   ', 'https://example.invali
 const KEYS = ['Escape', 'Meta+z', 'Meta+0', '1', '2', '3', '[', ']', 'i', 'f', 'a', 'p', 'o', 'r', 'l', 'e', 'k', 'v', 'h'];
 const SKETCH = ['Redline pen', 'Sketch circle', 'Sketch box', 'Sketch arrow', 'Eraser'];
 const DELETE = {
-  '.sb-source-card': '.sb-source-del', '.sb-ai-note': '.sb-ai-del', '.sb-judgment-note': '.sb-judgment-del',
+  '.sb-source-card': '[data-source-peel]', '.sb-ai-note': '[data-note-peel]', '.sb-judgment-note': '[data-note-peel]',
 };
 const click = (selector, index = 0) => ({ op: 'click', selector, index });
 const press = key => ({ op: 'press', key });
@@ -400,7 +400,7 @@ function generate(ui, random) {
       ui.ai && ui.editor && (() => note(pick([save, cancel]))),
       ui.zoomButtons.length && (() => note(zoom('[data-note-inspector]'))),
       ui.linked && (() => note(click('.sb-note-link'))),
-      () => note(click('.sb-note-locate')), ui.ai && (() => note(click('[data-note-remove]'))),
+      () => note(click('.sb-note-locate')), () => note(click('[data-note-inspector] [data-note-plunger]')),
       () => note(press('Escape')),
     ]);
   }
@@ -442,7 +442,7 @@ function generate(ui, random) {
   const remove = () => {
     const card = target(pick(deletable));
     return action('delete-card-and-undo', { op: 'hover', point: card },
-      { ...click(DELETE[card.selector]), parent: card }, ...(chance(.65) ? [press('Meta+z')] : []));
+      { op: 'activate-peel', selector: DELETE[card.selector], parent: card }, ...(chance(.65) ? [press('Meta+z')] : []));
   };
   const removeBoard = () => {
     const ops = ui.confirm ? [] : [click('.sb-board-del-btn')];
@@ -587,11 +587,14 @@ async function execute(page, ui, op) {
     case 'press':
       await page.keyboard.press(op.key);
       break;
+    case 'activate-peel':
     case 'fill':
     case 'click': {
       const el = locator(page, op);
       if (!await el.count() || !await el.isVisible() || !await el.isEnabled()) return false;
-      if (op.op === 'fill') await el.fill(op.text);
+      // A pointer click only grabs the corner. Enter activates the keyboard removal path.
+      if (op.op === 'activate-peel') await el.press('Enter');
+      else if (op.op === 'fill') await el.fill(op.text);
       else if (op.rapid) {
         const point = await position(page, ui, op);
         if (!point) return false;
