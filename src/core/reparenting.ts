@@ -1,6 +1,6 @@
 import type { EdgeNodeBox } from './edgeRouting.ts';
 import { addConnection, moveNode } from './store.ts';
-import type { BoardDocument } from './types.ts';
+import type { BoardDocument, Verdict } from './types.ts';
 
 type Boxes = Readonly<Record<string, EdgeNodeBox>>;
 
@@ -8,6 +8,23 @@ const layer = { item: 0, ai: 1, judgment: 2 };
 const GAP_Y = 84;
 const GAP_X = 44;
 const OBSTACLE_GAP = 28;
+
+export type NodeDragPolicy =
+  | { mode: 'drag'; allowReparent: boolean }
+  | { mode: 'locked'; reason: 'pinned' | 'readonly' };
+
+export function isNodePinned(node: { verdict?: Verdict }): boolean {
+  return node.verdict === 'keep';
+}
+
+export function resolveNodeDragPolicy(
+  node: { verdict?: Verdict },
+  context: { editable: boolean; altKey: boolean },
+): NodeDragPolicy {
+  if (!context.editable) return { mode: 'locked', reason: 'readonly' };
+  if (!isNodePinned(node)) return { mode: 'drag', allowReparent: true };
+  return context.altKey ? { mode: 'drag', allowReparent: false } : { mode: 'locked', reason: 'pinned' };
+}
 
 function validBox({ x, y, width, height }: EdgeNodeBox) {
   return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(width) && Number.isFinite(height) &&
@@ -86,7 +103,8 @@ export function findDropParentTarget(
   return hit ?? overlap?.id ?? null;
 }
 
-function findRowStartX(parentId: string, children: readonly string[], boxes: Boxes, rowY: number) {
+function findRowStartX(parentId: string, children: readonly string[], boxes: Boxes, rowY: number,
+  nodes: ReadonlyMap<string, { verdict?: Verdict }>) {
   const parent = boxes[parentId];
   let rowWidth = GAP_X * (children.length - 1);
   let rowHeight = 0;
@@ -96,17 +114,22 @@ function findRowStartX(parentId: string, children: readonly string[], boxes: Box
   }
   let startX = Math.round(parent.x + (parent.width - rowWidth) / 2);
   const excluded = new Set([parentId, ...children]);
-  const obstacles: EdgeNodeBox[] = [];
+  const obstacles: { left: number; right: number; nextX: number }[] = [];
   for (const id in boxes) {
     if (excluded.has(id)) continue;
     const box = boxFor(boxes, id);
-    if (box && box.y < rowY + rowHeight && box.y + box.height > rowY) obstacles.push(box);
+    if (!box || box.y >= rowY + rowHeight || box.y + box.height <= rowY) continue;
+    // Pins reserve space on both sides. Ordinary boxes still allow edge contact.
+    const node = nodes.get(id);
+    const gap = node && isNodePinned(node) ? OBSTACLE_GAP : 0;
+    const end = box.x + box.width;
+    obstacles.push({ left: box.x - gap, right: end + gap, nextX: end + OBSTACLE_GAP });
   }
   // Moving only to the right means each obstacle needs checking at most once.
-  obstacles.sort((a, b) => a.x - b.x);
-  for (const box of obstacles) {
-    if (box.x >= startX + rowWidth) break;
-    if (box.x + box.width > startX) startX = box.x + box.width + OBSTACLE_GAP;
+  obstacles.sort((a, b) => a.left - b.left);
+  for (const obstacle of obstacles) {
+    if (obstacle.left >= startX + rowWidth) break;
+    if (obstacle.right > startX) startX = obstacle.nextX;
   }
   return startX;
 }
@@ -140,8 +163,11 @@ export function attachChildToParent(board: BoardDocument, parentId: string, chil
   children.sort((a, b) => boxes[a].x - boxes[b].x || (a < b ? -1 : a > b ? 1 : 0));
   if (!children.includes(childId)) children.push(childId);
 
-  let x = findRowStartX(parentId, children, boxes, rowY);
-  for (const id of children) {
+  const movableChildren = children.filter(id => !isNodePinned(nodes.get(id)!));
+  if (movableChildren.length === 0) return result;
+
+  let x = findRowStartX(parentId, movableChildren, boxes, rowY, nodes);
+  for (const id of movableChildren) {
     const node = nodes.get(id)!;
     if (node.x !== x || node.y !== rowY) result = moveNode(result, id, x, rowY);
     x += boxes[id].width + GAP_X;

@@ -421,6 +421,15 @@ html, body, #root {
   cursor: grab;
 }
 
+.sb-canvas-stage.tool-select[data-editable='true'] .sb-node-pos[data-pinned='true']:not(.is-dragging) .sb-source-unit,
+.sb-canvas-stage.tool-select[data-editable='true'] .sb-node-pos[data-pinned='true']:not(.is-dragging) .sb-source-card,
+.sb-canvas-stage.tool-select[data-editable='true'] .sb-node-pos[data-pinned='true']:not(.is-dragging) .sb-ai-note,
+.sb-canvas-stage.tool-select[data-editable='true'] .sb-node-pos[data-pinned='true']:not(.is-dragging) .sb-note-unit,
+.sb-canvas-stage.tool-select[data-editable='true'] .sb-node-pos[data-pinned='true']:not(.is-dragging) .sb-judgment-note,
+.sb-canvas-stage.tool-select[data-editable='true'] .sb-node-pos[data-pinned='true']:not(.is-dragging) .sb-judgment-input:not(:focus) {
+  cursor: default;
+}
+
 .sb-canvas-stage.tool-select[data-editable='true'] .sb-node-pos.is-dragging,
 .sb-canvas-stage.tool-select[data-editable='true'] .sb-node-pos.is-dragging * {
   cursor: grabbing !important;
@@ -567,6 +576,45 @@ html, body, #root {
   padding: 3px 10px;
   border-radius: 999px;
   box-shadow: 0 4px 12px rgba(36, 34, 122, 0.28);
+}
+
+.sb-pinned-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 22px);
+  transform: translateX(-50%);
+  z-index: 26;
+  pointer-events: none;
+  background: rgba(252, 251, 248, 0.96);
+  color: rgba(37, 35, 35, 0.78);
+  border: 1px solid rgba(37, 29, 22, 0.16);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  white-space: nowrap;
+  padding: 3px 9px;
+  border-radius: 999px;
+  box-shadow: 0 3px 10px rgba(37, 29, 22, 0.08);
+  animation: sb-pinned-hint-in 140ms ease-out;
+}
+
+@keyframes sb-pinned-hint-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-pinned-hint {
+    animation: none;
+  }
 }
 
 .sb-node-pos.is-dragging {

@@ -451,6 +451,7 @@ describe('memoized reader and canvas behavior', () => {
       return heights[id];
     });
     const board = fixture();
+    board.items[1].verdict = 'none';
     board.connections = links(['a', 'b']);
     const props = {
       editable: true, selectedItemId: null, inboxCount: 0, viewportCenterRef: { current: { x: 0, y: 0 } },
