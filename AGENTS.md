@@ -3,6 +3,7 @@
 | Guard Rule | What Enforces It |
 |---|---|
 | Never install into an Obsidian Vault with `--force-boards` or overwrite user-edited `.storyboard.md` files or `data.json` | `tests/obsidianPlugin-blindspots.test.ts` (`keeps existing Markdown edits, plugin settings, Inbox and unrelated enabled plugins on re-install`) |
+| Obsidian 本地交付規矩：每個功能／修復完成並通過測試後，必須先做乾淨 commit、合併返入 `main` 並喺最新 `main` 跑通全套測試＋`npm run build:obsidian`，然後只由最新 `main` 自動安全安裝入 `/Users/troia/Haku & Troia 🧠/.obsidian/plugins/inspiration-storyboard/`（嚴禁帶 `--force-boards`，不得覆蓋任何 `.storyboard.md` 或 `data.json`）；嚴禁由未合併嘅獨立分支直接覆蓋 Vault 插件，以免蓋走其他已合併成果 | `npm test`, `npm run build:obsidian`, `scripts/install-obsidian-vault.mjs` (from `main` only) |
 | Board height & viewport caches must stay strictly isolated per `board.id`, invalidate on width/content change, clear on empty boards, and evict on board Trash/Create | `tests/boardSwitchCache.test.ts`, `tests/round23-blindspots.test.ts` |
 | Left-center `WavyHoseNav` scrollport must stay compositor-driven (`scroll-snap-type: x mandatory`, passive scroll listener) without teleporting active mouse/touch drags or breaking swipes after pip clicks | `tests/round23-blindspots.test.ts`, `tests/round22-projects-wavy-hose-vault-links.test.ts` |
 | Every UI layout change must pass real Chrome `prove-it` verification across `1440×900`, `1024×760`, and `820×700` with zero text overflow/overlap, zero Inbox overlap, and zero console errors | `scripts/prove-it-ui.mjs`, `scripts/verify-prove-it.mjs` |
