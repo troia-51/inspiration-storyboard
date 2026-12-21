@@ -273,6 +273,7 @@ function writeMarkdown(board: BoardDocument, options: SerializeOptions, validate
     section('## Clipped Cards', board.items.map(cardBullet)),
     section('## AI Reads', board.aiNotes.map(note => bullet(
       note.title, note.commentary, ...breakdownText(note.breakdown),
+      note.verdict && note.verdict !== 'none' ? note.verdict : undefined,
     ))),
     section('## Margin Notes', board.judgmentNotes.map(note => bullet(
       note.text, note.verdict && note.verdict !== 'none' ? note.verdict : undefined,

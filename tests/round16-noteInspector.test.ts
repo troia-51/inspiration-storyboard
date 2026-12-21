@@ -183,7 +183,7 @@ describe('Round 16 · reading and editing on the board', () => {
     setupViewport();
     await render();
     const initial = camera();
-    await click(id === 'pink' ? '.sb-judgment-input' : '[data-note-open="blue"]');
+    await click(`[data-node-id="${id}"]`);
     const frames: FrameRequestCallback[] = [];
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
@@ -213,8 +213,8 @@ describe('Round 16 · reading and editing on the board', () => {
     expect(one('.sb-ai-prose').textContent).toBe('FirstSecond');
     await key('Escape');
     expect(save).not.toHaveBeenCalled();
-    expect(document.activeElement === one('[data-note-open="blue"]')).toBe(true);
-    await click('[data-note-open="blue"]');
+    expect(document.activeElement === one('[data-node-id="blue"]')).toBe(true);
+    await click('[data-node-id="blue"]');
     await click('[aria-label="Edit AI commentary"]');
     await type('Revised');
     await click('[aria-label="Save AI commentary"]');
@@ -229,11 +229,11 @@ describe('Round 16 · reading and editing on the board', () => {
 
   it('keeps Tab in the note and leaves shortcuts in a neighbouring pane alone', async () => {
     await render();
-    await click('[data-note-open="blue"]');
+    await click('[data-node-id="blue"]');
     await key('Tab', { shiftKey: true });
     expect(document.activeElement === one('.sb-note-locate')).toBe(true);
     await key('Tab');
-    expect(document.activeElement === one('.sb-note-link')).toBe(true);
+    expect(document.activeElement === one(inspector + ' [data-note-plunger="blue"]')).toBe(true);
     const outside = host.appendChild(document.createElement('input'));
     outside.focus();
     expect(await key('=', { metaKey: true })).toBe(false);
@@ -251,7 +251,7 @@ describe('Round 16 · reading and editing on the board', () => {
     ]) {
       await click(selector);
       expect(one(inspector).dataset.noteKind).toBe(kind);
-      expect(one(inspector).querySelector('textarea, [data-note-remove], .sb-note-locate, [aria-label="Edit AI commentary"]')).toBeNull();
+      expect(one(inspector).querySelector('textarea, [data-note-remove], [data-note-plunger], .sb-note-locate, [aria-label="Edit AI commentary"]')).toBeNull();
       await click('[aria-label="Zoom in"]');
       expect(percent(inspector)).toBe('115%');
       await key('Escape');
@@ -262,12 +262,7 @@ describe('Round 16 · reading and editing on the board', () => {
 
   it.each(['pink', 'blue'])('removes %s, keeps undo in this pane and restores all edges', async id => {
     const save = await render();
-    if (id === 'pink') {
-      await click('[data-note-peel="pink"]');
-    } else {
-      await click('[data-note-open="blue"]');
-      await click('[data-note-remove]');
-    }
+    await click(`[data-note-peel="${id}"]`);
     expect(overlay()).toBe('none');
     expect(document.activeElement === one('.sb-app-shell')).toBe(true);
     expect(host.querySelector(`[data-node-id="${id}"]`)).toBeNull();
@@ -322,7 +317,7 @@ describe('Round 16 · reading and editing on the board', () => {
     expect(percent(inspector)).toBe('75%');
     expect(one(inspector + ' [aria-label="Zoom out"]').hasAttribute('disabled')).toBe(true);
     await click('.sb-overlay-backdrop');
-    await click('[data-note-open="blue"]');
+    await click('[data-node-id="blue"]');
     expect(host.querySelector('[data-note-remove], [aria-label="Edit AI commentary"]')).toBeNull();
     expect(save).not.toHaveBeenCalled();
   });

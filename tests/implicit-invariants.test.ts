@@ -327,7 +327,7 @@ describe('UI4 styles on live workspace controls', () => {
     expect(style.getPropertyValue('backdrop-filter')).toBe('blur(2px)');
   });
   it('styles Edit and Cancel alike and highlights Save in the AI note inspector', async () => {
-    await act(async () => control('[data-note-open="read"]').click());
+    await act(async () => control('[data-node-id="read"]').click());
     const edit = control('[aria-label="Edit AI commentary"]');
     const neutral = getComputedStyle(edit).backgroundColor;
     expect(neutral).toBe('#f5f3ee');

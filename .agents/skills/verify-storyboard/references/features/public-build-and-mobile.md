@@ -27,7 +27,7 @@ npm run build && npm run verify   # verifies desktop 1440x900 PUBLIC isolation +
 
 ## Gotchas
 
-- Published margin notes preserve `keep` and `reject` marks (omitting `verdict` when unmarked) in read-only mode, while notes attached to private `vaultLink` cards stay stripped regardless of verdict.
+- Published collaborator reads and margin notes display `keep` and `reject` marks without edit controls. Unmarked notes omit `verdict`. Notes attached to private `vaultLink` cards are stripped regardless of mark.
 - `vite preview` serves the last `dist/` output; always run `npm run build` after any `src/` or `content/` change before verifying preview.
 - In `dev` mode (`import.meta.env.DEV`), `loadWorkspace()` hits `/__local/workspace` first; only production builds fall back to `/public-data.json`.
 - `MobileStream` forces `editable={false}` on both `EvidenceDrawer` and `NoteInspector` even in local dev mode (`window.innerWidth < 768`).

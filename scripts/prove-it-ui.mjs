@@ -1,13 +1,10 @@
-import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-
-const require = createRequire('/Users/troia/.gemini/antigravity/scratch/inspiration-storyboard/package.json');
-const { chromium } = require('playwright-core');
+import { chromium } from 'playwright-core';
 
 const URL = process.argv[2] || 'http://127.0.0.1:5174/';
-const OUT_DIR = process.argv[3] || '/Users/troia/.gemini/antigravity/scratch/inspiration-storyboard/proof/round23';
+const OUT_DIR = process.argv[3] || path.resolve(import.meta.dirname, '../proof/round23');
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 const VIEWPORTS = [
@@ -16,22 +13,26 @@ const VIEWPORTS = [
   { name: 'narrow-820', width: 820, height: 700 },
 ];
 
-async function checkMarginNote(page, viewport) {
-  await page.locator('.sb-zoom-val').click();
-  const note = page.locator('[data-node-id="pink-poteto"]');
+async function checkNote(page, viewport, note, kind) {
+  const label = kind === 'ai' ? 'Collaborator note actions' : 'Margin note actions';
+  const suffix = kind === 'ai' ? 'ai-note' : 'note';
   await note.waitFor();
   assert.equal(await note.locator('[data-note-open]').count(), 0);
+  assert.equal(await note.locator('[data-note-peel]').count(), 1);
+  assert.equal(await note.locator('[data-note-plunger]').count(), 1);
   await note.click();
-  const inspector = page.locator('[data-note-inspector][data-note-kind="judgment"]');
+  const inspector = page.locator(`[data-note-inspector][data-note-kind="${kind}"]`);
   await inspector.waitFor();
   assert.equal(await inspector.locator('[data-note-remove]').count(), 0);
-  await page.screenshot({ path: path.join(OUT_DIR, `${viewport}-05-note-inspector.png`) });
+  assert.equal(await inspector.locator('[data-note-plunger]').count(), 1);
+  assert.equal(await inspector.getAttribute('data-verdict'), await note.getAttribute('data-verdict'));
+  await page.screenshot({ path: path.join(OUT_DIR, `${viewport}-05-${suffix}-inspector.png`) });
   await inspector.getByRole('button', { name: 'Close note inspector' }).click();
   await inspector.waitFor({ state: 'detached' });
-  assert.ok(await note.evaluate(el => el === document.activeElement), 'Focus did not return to the margin note');
+  assert.ok(await note.evaluate(el => el === document.activeElement), `Focus did not return to the ${kind} note`);
 
   await note.click({ button: 'right' });
-  const menu = page.getByRole('menu', { name: 'Margin note actions' });
+  const menu = page.getByRole('menu', { name: label });
   await menu.waitFor();
   assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['Copy', 'Paste', 'Delete']);
   const fits = await menu.evaluate(el => {
@@ -46,11 +47,11 @@ async function checkMarginNote(page, viewport) {
     }
     return true;
   });
-  assert.ok(fits, `Clipped or overlapping margin note actions at ${viewport}`);
-  await page.screenshot({ path: path.join(OUT_DIR, `${viewport}-06-note-menu.png`) });
+  assert.ok(fits, `Clipped or overlapping ${label} at ${viewport}`);
+  await page.screenshot({ path: path.join(OUT_DIR, `${viewport}-06-${suffix}-menu.png`) });
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'detached' });
-  assert.ok(await note.evaluate(el => el === document.activeElement), 'Escape did not return focus to the margin note');
+  assert.ok(await note.evaluate(el => el === document.activeElement), `Escape did not return focus to the ${kind} note`);
 }
 
 async function measureNavText(page) {
@@ -215,7 +216,14 @@ async function measureNavText(page) {
       await page.keyboard.press('Escape');
     }
 
-    await checkMarginNote(page, vp.name);
+    await page.locator('.sb-zoom-val').click();
+    await checkNote(page, vp.name, page.locator('[data-node-id="pink-poteto"]'), 'judgment');
+    const aiNotes = page.locator('[data-card-kind="ai-note"]');
+    const aiNoteCount = await aiNotes.count();
+    if (aiNoteCount) {
+      assert.equal(await aiNotes.locator('[data-note-open]').count(), 0);
+      await checkNote(page, vp.name, aiNotes.first(), 'ai');
+    }
     if (consoleErrors.length > 0) {
       failed = true;
       measure.issues.push(`Console errors: ${consoleErrors.join('; ')}`);
@@ -225,6 +233,7 @@ async function measureNavText(page) {
       viewport: vp.name,
       navWidth: measure.navWidth,
       measuredTextCount: measure.count,
+      aiNoteCount,
       switch1Ms,
       switch2Ms,
       inboxOverlap,

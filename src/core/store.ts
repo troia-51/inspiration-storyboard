@@ -86,14 +86,17 @@ export function setNodeVerdict(board: BoardDocument, nodeId: string, verdict: Ve
   const updated = setItemVerdict(board, nodeId, verdict);
   if (updated !== board) return updated;
 
-  const index = board.judgmentNotes.findIndex(note => note.id === nodeId);
-  if (index < 0) return board;
-  const note = board.judgmentNotes[index];
-  if (verdict === 'none' ? !Object.hasOwn(note, 'verdict') : note.verdict === verdict) return board;
-  const judgmentNotes = board.judgmentNotes.slice();
-  judgmentNotes[index] = { ...note, verdict };
-  if (verdict === 'none') delete judgmentNotes[index].verdict;
-  return { ...board, judgmentNotes };
+  for (const key of ['judgmentNotes', 'aiNotes'] as const) {
+    const index = board[key].findIndex(note => note.id === nodeId);
+    if (index < 0) continue;
+    const note = board[key][index];
+    if (verdict === 'none' ? !Object.hasOwn(note, 'verdict') : note.verdict === verdict) return board;
+    const notes = board[key].slice();
+    notes[index] = { ...note, verdict };
+    if (verdict === 'none') delete notes[index].verdict;
+    return { ...board, [key]: notes };
+  }
+  return board;
 }
 
 export function setItemRating(board: BoardDocument, itemId: string, rating: StarRating): BoardDocument {
@@ -265,13 +268,14 @@ export function clearStrokes(board: BoardDocument): BoardDocument {
 function validNote(board: BoardDocument, note: AINoteCard | JudgmentNoteCard) {
   return isValidId(note.id) && Number.isFinite(note.x) && Number.isFinite(note.y) &&
     Number.isFinite(note.width) && note.width > 0 &&
+    (note.verdict === undefined || isVerdict(note.verdict)) &&
     (note.sourceItemId === undefined || board.items.some(item => item.id === note.sourceItemId));
 }
 
 export function addJudgmentNote(board: BoardDocument, input: NoteInput<JudgmentNoteCard>): BoardDocument {
   const ids = drawableIds(board);
   const note = { ...input, id: input.id ?? nextId('judgment-', ids), width: input.width ?? 260 };
-  if (ids.has(note.id) || !validNote(board, note) || (note.verdict !== undefined && !isVerdict(note.verdict))) return board;
+  if (ids.has(note.id) || !validNote(board, note)) return board;
   return { ...board, judgmentNotes: [...board.judgmentNotes, note] };
 }
 

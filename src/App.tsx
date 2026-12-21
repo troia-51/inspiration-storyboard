@@ -52,6 +52,7 @@ import {
 } from './core/rubberHoseBridge';
 import { attachChildToParent, wouldCreateCycle } from './core/reparenting';
 import {
+  addAINote,
   addConnection,
   addJudgmentNote,
   addStroke,
@@ -106,6 +107,7 @@ import { StoryboardCanvas, type CanvasActions } from './components/StoryboardCan
 import { fileToDataUrl, useCanvasPaste } from './components/useCanvasPaste';
 import { isEditingTarget, isEventOwnedByShell } from './components/workspaceEvents';
 import { EvidenceDrawer } from './components/EvidenceDrawer';
+import type { CopiedAINote } from './components/NoteContextMenu';
 import { NoteInspector } from './components/NoteInspector';
 import { InboxDragGhost, InboxPanel } from './components/InboxPanel';
 import { MobileStream } from './components/MobileStream';
@@ -176,7 +178,8 @@ function findFreeNotePosition(
   let x = Math.round(baseX);
   let y = Math.round(baseY);
   let tries = 0;
-  while (board.judgmentNotes.some(n => n.x === x && n.y === y) && tries < 60) {
+  const occupied = (note: { x: number; y: number }) => note.x === x && note.y === y;
+  while (tries < 60 && (board.judgmentNotes.some(occupied) || board.aiNotes.some(occupied))) {
     x += stepX;
     y += stepY;
     tries += 1;
@@ -935,8 +938,7 @@ export const App: React.FC<AppProps> = ({
     previousNote.current = noteTarget;
     if (previous && interaction.overlay.kind === 'none' && previous.boardId === activeBoard?.id) {
       const shell = appShellRef.current;
-      const target = shell?.querySelector<HTMLElement>(`[data-note-open="${previous.noteId}"]`)
-        ?? shell?.querySelector<HTMLElement>(`[data-node-id="${previous.noteId}"]`);
+      const target = shell?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(previous.noteId)}"]`);
       target?.focus({ preventScroll: true });
     }
   }, [noteTarget, interaction.overlay.kind, activeBoard?.id]);
@@ -2276,6 +2278,15 @@ export const App: React.FC<AppProps> = ({
     boardIntentSeqRef.current += 1;
     dispatchInteraction({ type: 'OPEN_NOTE', boardId, noteKind, noteId });
   };
+  const addPastedAINote = (x: number, y: number, initial: Omit<CopiedAINote, 'kind'>) => {
+    if (!activeBoard) return;
+    const { verdict, ...content } = initial;
+    mutateBoardById(activeBoard.id, b => addAINote(b, {
+      ...findFreeNotePosition(b, x, y, 24, 24),
+      ...content,
+      ...(verdict && verdict !== 'none' ? { verdict } : {}),
+    }), true, 'Added collaborator note');
+  };
   const changeStamp = (boardId: string, nodeId: string, verdict: Verdict) => {
     mutateBoardById(boardId, b => setNodeVerdict(b, nodeId, verdict), true, 'Changed stamp');
     popToast(verdict === 'keep' ? 'Marked KEEP!' : verdict === 'reject' ? 'Crossed out!' : 'Cleared mark');
@@ -2292,12 +2303,11 @@ export const App: React.FC<AppProps> = ({
       onClose={() => dispatchInteraction({ type: 'CLOSE_OVERLAY' })}
       onJumpToSource={item => dispatchInteraction({ type: 'OPEN_EVIDENCE', boardId: noteBoard.id, itemId: item.id })}
       onChangeText={text => mutateBoardById(noteBoard.id, b => updateJudgmentNote(b, note.id, text), false)}
-      onSetVerdict={noteTarget.noteKind === 'judgment' && editable && !isMobile
+      onSetVerdict={editable && !isMobile
         ? verdict => changeStamp(noteBoard.id, note.id, verdict) : undefined}
       onUpdateAINoteCommentary={commentary =>
         mutateBoardById(noteBoard.id, b => updateAINote(b, note.id, { commentary }), true, 'Edited AI commentary')
       }
-      onDelete={() => removeNode(noteBoard, note.id)}
       onLocateOnBoard={isMobile ? undefined : () => {
         dispatchInteraction({ type: 'CLOSE_OVERLAY' });
         canvasActionsRef.current?.focusNode(note.id);
@@ -2539,6 +2549,7 @@ export const App: React.FC<AppProps> = ({
             popToast('Deleted connection · ⌘Z to undo');
           }}
           onAddJudgmentNote={(x, y, initial) => addStaggeredPinkNote(x, y, initial)}
+          onAddAINote={addPastedAINote}
           onUpdateJudgmentNote={(noteId, text) =>
             mutateActiveBoard(b => updateJudgmentNote(b, noteId, text), false)
           }

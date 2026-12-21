@@ -9,14 +9,14 @@ Infinite dot-grid storyboard canvas: camera pan/zoom/focus, full-card dragging, 
 - full-card-drag: in Select (`V`), drag any source, AI, or unfocused pink card from its text center without selecting text or opening overlays.
 - drag-onto-parent: drop any node onto another node to auto-link parent->child with cycle check, `84px` child placement, and shared-trunk fan-out.
 - manual-connections: Connect tool (`A`) clicks two nodes to draw a curved edge with deterministic hand-drawn open-wing chevron arrowhead; labels edit inline and delete with `⌘Z` undo.
-- verdict-plunger: Shared `CardActionShell` + `VerdictPlunger` on editable source cards and pink margin notes (`[data-verdict-plunger]`, `[data-source-plunger]`, `[data-note-plunger]`) tap to highlight/clear and hold 440ms to reject, keeping `data-verdict` (`none` / `keep` / `reject`) synced across canvas, `EvidenceDrawer`, and `NoteInspector`.
+- Editable source cards, margin notes and collaborator reads share `CardActionShell` and `VerdictPlunger`. Tap to highlight or clear, hold 440 ms to reject, and check `data-verdict` on the card and its reader.
 - top-right-peel-delete: Dragging the top-right folded corner (`[data-source-peel]` / `[data-note-peel]`) leftward past the peel threshold (`0.52`) peels the card away with curved paper underside; single pointer click never deletes, keyboard Enter/Space activates removal, and `⌘Z` restores the node with verdict and edges.
 - local-obsidian-paste: Pasting a same-vault `obsidian://open`, `obsidian://advanced-uri`, `[label](obsidian://...)`, or `[[wikilink]]` on canvas (`⌘V`) or in Inbox `#sb-url-input` creates a content-rich `vaultLink` sticker card directly on the active board (Obsidian plugin mode).
 - margin-note-and-cast: `⌘N` / `Ctrl+N` (or toolbar button) spawns a staggered pink note and rotates 8 non-repeating Rubber Hose reactions at bottom-left.
 
 ## How to get to it (user POV)
 
-Bottom centered `.sb-toolbar` exposes Select (`V`), Pan (`H`/hold `Space`), sketch tools, Undo (`⌘Z`), Focus (`F`), Add margin note (`⌘N`), Connect (`A`), and Inbox (`I`). Bottom-right `.sb-zoom-pill` zooms and resets fit (`⌘0`). Hover any source card or pink margin note to tap/hold its top brass plunger or drag its top-right corner left to peel it away; click its body to open its reader or inspector.
+Bottom centered `.sb-toolbar` exposes Select (`V`), Pan (`H`/hold `Space`), sketch tools, Undo (`⌘Z`), Focus (`F`), Add margin note (`⌘N`), Connect (`A`), and Inbox (`I`). Bottom-right `.sb-zoom-pill` zooms and resets fit (`⌘0`). Hover any source card, pink margin note or blue collaborator read to tap/hold its top brass plunger or drag its top-right corner left to peel it away; click its body to open its reader or inspector.
 
 ## Driving it with Playwright & Vitest
 

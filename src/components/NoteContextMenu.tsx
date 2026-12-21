@@ -1,28 +1,60 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { JudgmentNoteCard } from '../core/types';
+import type { AIBreakdown, AINoteCard, JudgmentNoteCard, Verdict } from '../core/types';
+import { breakdownRows } from './NoteCard';
 import { isEventOwnedByShell } from './workspaceEvents';
 
-export type CopiedNote = Pick<JudgmentNoteCard, 'text' | 'verdict' | 'width'>;
+export type CopiedJudgmentNote = { kind: 'judgment'; text: string; verdict?: Verdict; width?: number };
+export type CopiedAINote = {
+  kind: 'ai';
+  title?: string;
+  commentary?: string;
+  breakdown: AIBreakdown;
+  verdict?: Verdict;
+  width?: number;
+};
+export type CopiedNote = CopiedJudgmentNote | CopiedAINote;
+
+function copyNote(note: AINoteCard | JudgmentNoteCard): CopiedNote {
+  const { verdict, width } = note;
+  if ('text' in note) return { kind: 'judgment', text: note.text, verdict, width };
+  return {
+    kind: 'ai', title: note.title, commentary: note.commentary,
+    breakdown: structuredClone(note.breakdown), verdict, width,
+  };
+}
+
+function copiedNotePlainText(note: CopiedNote): string {
+  if (note.kind === 'judgment') return note.text;
+  const commentary = note.commentary?.trim();
+  if (commentary) return commentary;
+  const rows = breakdownRows(note.breakdown)
+    .filter(row => row.value.trim())
+    .map(row => `${row.label}: ${row.value}`);
+  return [note.title, ...rows].filter(Boolean).join('\n');
+}
 
 interface NoteContextMenuProps {
-  note: JudgmentNoteCard;
+  note: AINoteCard | JudgmentNoteCard;
   x: number;
   y: number;
   copiedNote: CopiedNote | null;
-  onCopy: (note: JudgmentNoteCard) => void;
-  onPaste: (x: number, y: number, initial: Partial<CopiedNote>) => void;
+  onCopy: (note: CopiedNote) => void;
+  onPaste: (x: number, y: number, payload: CopiedNote) => void;
+  canPasteAI: boolean;
   onDelete: (id: string) => void;
   onClose: () => void;
 }
 
 export function NoteContextMenu({
-  note, x, y, copiedNote, onCopy, onPaste, onDelete, onClose,
+  note, x, y, copiedNote, onCopy, onPaste, canPasteAI, onDelete, onClose,
 }: NoteContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const closedRef = useRef(false);
   const pastingRef = useRef(false);
   const [pasting, setPasting] = useState(false);
   const [position, setPosition] = useState({ left: x, top: y });
+  const canPasteCopy = copiedNote && (copiedNote.kind === 'judgment' || canPasteAI);
+  const canPasteText = ('text' in note || canPasteAI) && typeof navigator.clipboard?.readText === 'function';
 
   const restoreFocus = useCallback(() => {
     const shell = menuRef.current?.closest<HTMLElement>('.sb-app-shell');
@@ -85,11 +117,12 @@ export function NoteContextMenu({
 
   async function copy() {
     closedRef.current = true;
-    onCopy(note);
+    const payload = copyNote(note);
+    onCopy(payload);
     restoreFocus();
     onClose();
     try {
-      await navigator.clipboard?.writeText?.(note.text);
+      await navigator.clipboard?.writeText?.(copiedNotePlainText(payload));
     } catch {
       // The in-memory copy is still available in this canvas.
     }
@@ -109,8 +142,19 @@ export function NoteContextMenu({
     }
     if (closedRef.current || !menuRef.current) return;
     closedRef.current = true;
-    const content = text === undefined || text === copiedNote?.text ? copiedNote : { text };
-    if (content?.text.trim()) onPaste(note.x + 28, note.y + 28, content);
+    let payload: CopiedNote | undefined;
+    if (text === undefined || (copiedNote && text === copiedNotePlainText(copiedNote))) {
+      if (canPasteCopy) payload = structuredClone(copiedNote);
+    } else if (text.trim()) {
+      if ('text' in note) payload = { kind: 'judgment', text };
+      else if (canPasteAI) {
+        payload = {
+          kind: 'ai', commentary: text,
+          breakdown: { sourceKind: 'other', keyTakeaway: '', tradeoff: '', whenToUse: '' },
+        };
+      }
+    }
+    if (payload) onPaste(note.x + 28, note.y + 28, payload);
     restoreFocus();
     onClose();
   }
@@ -127,7 +171,7 @@ export function NoteContextMenu({
       className="sb-hose-ctx-menu sb-note-ctx-menu"
       role="menu"
       tabIndex={-1}
-      aria-label="Margin note actions"
+      aria-label={'text' in note ? 'Margin note actions' : 'Collaborator note actions'}
       data-note-ctx-menu={note.id}
       style={position}
       onPointerDown={event => event.stopPropagation()}
@@ -138,7 +182,7 @@ export function NoteContextMenu({
       </button>
       <button
         type="button" className="sb-hose-ctx-btn" role="menuitem" data-note-ctx-action="paste"
-        disabled={pasting || (!copiedNote && !navigator.clipboard?.readText)}
+        disabled={pasting || (!canPasteCopy && !canPasteText)}
         onClick={paste}
       >
         Paste

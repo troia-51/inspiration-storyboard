@@ -97,6 +97,7 @@ export interface AINoteCard extends CanvasNode {
   title?: string;
   commentary?: string;
   breakdown: AIBreakdown;
+  verdict?: Verdict;
 }
 
 export interface JudgmentNoteCard extends CanvasNode {
@@ -446,9 +447,10 @@ export function validateBoardDocument(value: unknown): value is BoardDocument {
       if (!isRecord(note) || !isNode(note) || nodes.has(note.id)) return false;
       if (note.sourceItemId !== undefined &&
         (typeof note.sourceItemId !== 'string' || !sources.has(note.sourceItemId))) return false;
+      if (note.verdict !== undefined && !isVerdict(note.verdict)) return false;
       if (kind === 'ai') {
         if (!isBreakdown(note.breakdown) || !optionalString(note.title) || !optionalString(note.commentary)) return false;
-      } else if (typeof note.text !== 'string' || (note.verdict !== undefined && !isVerdict(note.verdict))) return false;
+      } else if (typeof note.text !== 'string') return false;
       nodes.add(note.id);
     }
   }

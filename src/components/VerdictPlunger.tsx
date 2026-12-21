@@ -32,7 +32,7 @@ export const VerdictPlunger: React.FC<VerdictPlungerProps> = ({
   }, [itemId]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (e.button !== 0 || e.isPrimary === false) return;
+    if (e.button !== 0 || e.ctrlKey || e.isPrimary === false) return;
     e.stopPropagation();
     e.preventDefault();
     if (cleanupRef.current) return;
@@ -121,7 +121,7 @@ export const VerdictPlunger: React.FC<VerdictPlungerProps> = ({
         const handled = pointerHandledRef.current;
         pointerHandledRef.current = false;
         // Capture can be lost before a pointer click arrives. Keyboard clicks have zero detail.
-        if (e.detail !== 0 && (handled || 'pointerId' in e.nativeEvent)) return;
+        if (e.detail !== 0 && (e.ctrlKey || handled || 'pointerId' in e.nativeEvent)) return;
         onSetVerdict(verdict === 'none' ? 'keep' : 'none');
       }}
     >

@@ -42,7 +42,7 @@ import { CanvasTextLayer, type CanvasTextLayerProps } from './CanvasTextLayer';
 import type { FreeTextControllerHandle } from './useFreeTextController';
 import { SourceCard } from './SourceCard';
 import { AINoteView, JudgmentNoteView } from './NoteCard';
-import { NoteContextMenu, type CopiedNote } from './NoteContextMenu';
+import { NoteContextMenu, type CopiedAINote, type CopiedJudgmentNote, type CopiedNote } from './NoteContextMenu';
 import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
 
 interface Viewport {
@@ -93,7 +93,8 @@ interface StoryboardCanvasProps {
   onUpdateConnectionLabel: (connId: string, label: string) => void;
   onUpdateConnectionBend?: (connId: string, bend?: [number, number]) => void;
   onDeleteConnection: (connId: string) => void;
-  onAddJudgmentNote: (x: number, y: number, initial?: Partial<CopiedNote>) => void;
+  onAddJudgmentNote: (x: number, y: number, initial?: Partial<Omit<CopiedJudgmentNote, 'kind'>>) => void;
+  onAddAINote?: (x: number, y: number, initial: Omit<CopiedAINote, 'kind'>) => void;
   onUpdateJudgmentNote: (noteId: string, text: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onDemoteItem?: (itemId: string) => void;
@@ -227,6 +228,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   onUpdateConnectionBend,
   onDeleteConnection,
   onAddJudgmentNote,
+  onAddAINote,
   onUpdateJudgmentNote,
   onDeleteNode,
   onDemoteItem,
@@ -255,7 +257,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const toolbarLabelId = useId();
   const inkGroupLabelId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [noteCtxMenu, setNoteCtxMenu] = useState<{ boardId: string; noteId: string; x: number; y: number } | null>(null);
+  const [noteCtxMenu, setNoteCtxMenu] = useState<NoteTarget & { x: number; y: number } | null>(null);
   const closeNoteCtxMenu = useCallback(() => setNoteCtxMenu(null), []);
   const copiedNoteRef = useRef<CopiedNote | null>(null);
   const worldRef = useRef<HTMLDivElement | null>(null);
@@ -437,7 +439,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const effectiveTool: ToolMode = spacePanning ? 'pan' : activeTool;
   const canQuickEdit = editable && effectiveTool === 'select';
   const menuNote = noteCtxMenu?.boardId === board.id && canQuickEdit && !overlayOpen
-    ? board.judgmentNotes.find(note => note.id === noteCtxMenu.noteId) : null;
+    ? (noteCtxMenu.noteKind === 'ai' ? board.aiNotes : board.judgmentNotes)
+      .find(note => note.id === noteCtxMenu.noteId)
+    : null;
   useLayoutEffect(() => {
     if (noteCtxMenu && !menuNote) closeNoteCtxMenu();
   }, [noteCtxMenu, menuNote, closeNoteCtxMenu]);
@@ -527,7 +531,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               : `o\0${b.keyTakeaway}\0${b.tradeoff}\0${b.whenToUse}`;
       map.set(
         note.id,
-        `a:${note.width}\0${note.title ?? ''}\0${note.commentary ?? ''}\0${bSig}`,
+        `a:${note.width}\0${note.title ?? ''}\0${note.commentary ?? ''}\0${bSig}\0${note.verdict ?? ''}`,
       );
     }
     for (const note of board.judgmentNotes) {
@@ -2021,21 +2025,34 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     target.addEventListener?.('lostpointercapture', onCancel);
   };
 
-  const noteInteractions = (kind: NoteTarget['noteKind'], id: string) => {
-    if (!onOpenNote || effectiveTool !== 'select' || draggingNodeId || overlayOpen) return {};
-    const onOpen = () => {
-      if (!dragNodeRef.current) onOpenNote(kind, id);
-    };
+  const noteInteractions = (noteKind: NoteTarget['noteKind'], note: CanvasNode) => {
+    const onOpen = onOpenNote && effectiveTool === 'select' && !draggingNodeId && !overlayOpen
+      ? () => { if (!dragNodeRef.current) onOpenNote(noteKind, note.id); }
+      : undefined;
     return {
-      onOpen,
-      onClick: (e: React.MouseEvent) => {
+      editable,
+      connectingFrom: connectFrom === note.id,
+      onPointerDown: (e: React.PointerEvent, onTap?: () => void) => startNodeDrag(note, e, onTap),
+      onContextMenu: canQuickEdit && !overlayOpen ? (e: React.MouseEvent) => {
+        if (freeTextRef.current?.isComposing?.()) return;
+        e.preventDefault();
         e.stopPropagation();
-        if (suppressClickRef.current) {
+        cancelActiveNodeDrag();
+        freeTextRef.current?.clearSelection();
+        const [x, y] = clientToLocal(e.clientX, e.clientY);
+        setNoteCtxMenu({ boardId: board.id, noteKind, noteId: note.id, x, y });
+      } : undefined,
+      onSetVerdict: canQuickEdit && onCycleVerdict ? (next: Verdict) => onCycleVerdict(note.id, next) : undefined,
+      onDelete: canQuickEdit ? () => onDeleteNode(note.id) : undefined,
+      onOpen,
+      onClick: onOpen ? (e: React.MouseEvent) => {
+        e.stopPropagation();
+        if (e.ctrlKey || noteCtxMenu || suppressClickRef.current) {
           suppressClickRef.current = false;
           return;
         }
         onOpen();
-      },
+      } : undefined,
     };
   };
 
@@ -2400,13 +2417,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             {dropTargetId === note.id && (
               <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
             )}
-            <AINoteView
-              note={note}
-              {...noteInteractions('ai', note.id)}
-              connectingFrom={connectFrom === note.id}
-              onPointerDown={e => startNodeDrag(note, e)}
-              onDelete={canQuickEdit ? () => onDeleteNode(note.id) : undefined}
-            />
+            <AINoteView note={note} {...noteInteractions('ai', note)} />
           </div>
         ))}
 
@@ -2422,21 +2433,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             )}
             <JudgmentNoteView
               note={note}
-              {...noteInteractions('judgment', note.id)}
-              editable={editable}
-              connectingFrom={connectFrom === note.id}
-              onPointerDown={(e, onTap) => startNodeDrag(note, e, onTap)}
-              onContextMenu={canQuickEdit && !overlayOpen ? e => {
-                e.preventDefault();
-                e.stopPropagation();
-                cancelActiveNodeDrag();
-                freeTextRef.current?.clearSelection();
-                const [x, y] = clientToLocal(e.clientX, e.clientY);
-                setNoteCtxMenu({ boardId: board.id, noteId: note.id, x, y });
-              } : undefined}
+              {...noteInteractions('judgment', note)}
               onChangeText={text => onUpdateJudgmentNote(note.id, text)}
-              onSetVerdict={canQuickEdit && onCycleVerdict ? next => onCycleVerdict(note.id, next) : undefined}
-              onDelete={canQuickEdit ? () => onDeleteNode(note.id) : undefined}
             />
           </div>
         ))}
@@ -2624,13 +2622,22 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
       {menuNote && noteCtxMenu && (
         <NoteContextMenu
-          key={`${board.id}:${menuNote.id}`}
+          key={`${board.id}:${noteCtxMenu.noteKind}:${menuNote.id}`}
           note={menuNote}
           x={noteCtxMenu.x}
           y={noteCtxMenu.y}
           copiedNote={copiedNoteRef.current}
-          onCopy={({ text, verdict, width }) => { copiedNoteRef.current = { text, verdict, width }; }}
-          onPaste={onAddJudgmentNote}
+          onCopy={payload => { copiedNoteRef.current = payload; }}
+          canPasteAI={Boolean(onAddAINote)}
+          onPaste={(x, y, payload) => {
+            if (payload.kind === 'ai') {
+              const { kind, ...initial } = payload;
+              onAddAINote?.(x, y, initial);
+            } else {
+              const { kind, ...initial } = payload;
+              onAddJudgmentNote(x, y, initial);
+            }
+          }}
           onDelete={onDeleteNode}
           onClose={closeNoteCtxMenu}
         />
