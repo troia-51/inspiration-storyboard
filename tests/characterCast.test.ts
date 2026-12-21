@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  consumeSessionCaptured, drawNextInboxReaction, INITIAL_HOSE_REACTION_DECK, INBOX_REACTION_KINDS,
   drawNextMarginReaction, INITIAL_REACTION_DECK, MARGIN_NOTE_CAST,
-  type MarginCharacterKind, type ReactionDeckState,
+  markSessionCaptured, type HoseReactionKind, type MarginCharacterKind, type ReactionDeckState,
 } from '../src/core/characterCast';
 
 const characters = ['toast', 'checkbox', 'slider', 'rating', 'toggle', 'tooltip', 'progress', 'button'] as const;
@@ -79,5 +80,64 @@ describe('drawNextMarginReaction', () => {
       expect(cue.kind).not.toBe(input.lastKind);
       expect(drawNextMarginReaction(input, () => 0)).toEqual({ cue, nextState });
     }
+  });
+});
+
+describe('Inbox reactions', () => {
+  const kinds = ['tabs', ...characters].sort();
+  const flavors = ['capture-url', 'capture-image', 'obsidian-link', 'promote-card'] as const;
+
+  it('includes all nine controls and starts with an empty deck', () => {
+    expect([...INBOX_REACTION_KINDS].sort()).toEqual(kinds);
+    expect(INITIAL_HOSE_REACTION_DECK).toEqual({ bag: [], lastKind: null });
+  });
+
+  it.each(flavors)('draws full cycles of right-side %s cues without mutating the deck', flavor => {
+    let state = INITIAL_HOSE_REACTION_DECK;
+    for (let round = 0; round < 3; round++) {
+      const drawn: HoseReactionKind[] = [];
+      for (let i = 0; i < kinds.length; i++) {
+        Object.freeze(state.bag);
+        Object.freeze(state);
+        const { cue, nextState } = drawNextInboxReaction(state, flavor, () => round / 2);
+        expect(cue.kind).not.toBe(state.lastKind);
+        expect(nextState.lastKind).toBe(cue.kind);
+        expect(cue.anchor).toBe('right');
+        expect(cue.sfx).toMatch(/^[A-Z]+!$/);
+        expect(cue.caption).toMatch(/[a-z]/i);
+        expect(cue.caption).not.toMatch(/\p{Script=Han}/u);
+        if (flavor === 'promote-card') {
+          expect(cue.caption).toMatch(/peel.*left.*(return|inbox)/i);
+          if (cue.kind === 'toast') expect(cue.brief).toBe('Peel corner left to return');
+        }
+        drawn.push(cue.kind);
+        state = nextState;
+      }
+      expect(drawn.sort()).toEqual(kinds);
+      expect(state.bag).toHaveLength(0);
+    }
+  });
+
+  it.each([0, 1])('avoids a forced repeat when refilling across flavors at RNG %s', value => {
+    const rng = () => value;
+    const first = drawNextInboxReaction(INITIAL_HOSE_REACTION_DECK, 'capture-url', rng).cue.kind;
+    const { cue, nextState } = drawNextInboxReaction({ bag: [], lastKind: first }, 'promote-card', rng);
+    expect(cue.kind).not.toBe(first);
+    expect([cue.kind, ...nextState.bag].sort()).toEqual(kinds);
+  });
+});
+
+describe('Inbox capture session', () => {
+  it('consumes only the requested ID once and leaves previous snapshots intact', () => {
+    const empty = new Set<string>();
+    const first = markSessionCaptured(empty, 'one');
+    const both = markSessionCaptured(markSessionCaptured(first, 'two'), 'one');
+    expect(consumeSessionCaptured(both, 'waiting')).toEqual({ wasCapturedInSession: false, next: both });
+    const consumed = consumeSessionCaptured(both, 'one');
+    expect(consumed).toEqual({ wasCapturedInSession: true, next: new Set(['two']) });
+    expect(consumeSessionCaptured(consumed.next, 'one').wasCapturedInSession).toBe(false);
+    expect([...empty]).toEqual([]);
+    expect([...first]).toEqual(['one']);
+    expect([...both]).toEqual(['one', 'two']);
   });
 });

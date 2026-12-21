@@ -1,11 +1,12 @@
 import React, { useEffect, useRef } from 'react';
-import type { MarginCharacterCue } from '../core/characterCast';
+import type { FeedbackDockAnchor, HoseReactionCue, MarginCharacterCue } from '../core/characterCast';
 import type {
   HoseButtonElement,
   HoseCheckboxElement,
   HoseProgressElement,
   HoseRatingElement,
   HoseSliderElement,
+  HoseTabsElement,
   HoseToastElement,
   HoseToggleElement,
   HoseTooltipElement,
@@ -13,15 +14,23 @@ import type {
 
 export interface ActiveMarginReaction {
   seq: number;
-  cue: MarginCharacterCue;
+  cue: MarginCharacterCue | HoseReactionCue;
 }
 
 interface RubberHoseStageProps {
   toastRef: React.RefObject<HoseToastElement | null>;
   reaction: ActiveMarginReaction | null;
+  anchor?: FeedbackDockAnchor;
 }
 
-export const RubberHoseStage: React.FC<RubberHoseStageProps> = ({ toastRef, reaction }) => {
+// Keep the original eight-character contract for callers that infer the default stage's props.
+interface MarginNoteStageProps extends RubberHoseStageProps {
+  reaction: { seq: number; cue: MarginCharacterCue } | null;
+}
+
+export function RubberHoseStage(props: RubberHoseStageProps): React.ReactElement;
+export function RubberHoseStage(props: MarginNoteStageProps): React.ReactElement;
+export function RubberHoseStage({ toastRef, reaction, anchor = 'left' }: RubberHoseStageProps) {
   const mascotRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -52,6 +61,10 @@ export const RubberHoseStage: React.FC<RubberHoseStageProps> = ({ toastRef, reac
       }
 
       switch (reaction.cue.kind) {
+        case 'tabs':
+          el.set?.(0, true);
+          el.set?.(1);
+          break;
         case 'checkbox':
           el.set?.(false, true);
           el.set?.(true);
@@ -104,7 +117,7 @@ export const RubberHoseStage: React.FC<RubberHoseStageProps> = ({ toastRef, reac
   const activeMascot = reaction && reaction.cue.kind !== 'toast' ? reaction : null;
 
   return (
-    <div className="sb-hose-toast-dock">
+    <div className="sb-hose-toast-dock" data-dock-anchor={anchor}>
       <hose-toast ref={toastRef} duration="2.4" aria-label="Dismiss notification" />
       {activeMascot && (
         <div
@@ -115,6 +128,15 @@ export const RubberHoseStage: React.FC<RubberHoseStageProps> = ({ toastRef, reac
           inert
         >
           <div className="sb-hose-mascot-actor">
+            {activeMascot.cue.kind === 'tabs' && (
+              <hose-tabs
+                ref={mascotRef as React.RefObject<HoseTabsElement | null>}
+                label={activeMascot.cue.caption}
+              >
+                <option value="inbox">Inbox</option>
+                <option value="board">Board</option>
+              </hose-tabs>
+            )}
             {activeMascot.cue.kind === 'checkbox' && (
               <hose-checkbox
                 ref={mascotRef as React.RefObject<HoseCheckboxElement | null>}
@@ -171,4 +193,4 @@ export const RubberHoseStage: React.FC<RubberHoseStageProps> = ({ toastRef, reac
       )}
     </div>
   );
-};
+}

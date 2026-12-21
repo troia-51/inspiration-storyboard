@@ -41,8 +41,15 @@ import {
   type WorkspaceUndoEntry,
 } from './core/undoHistory';
 import {
+  INITIAL_HOSE_REACTION_DECK,
   INITIAL_REACTION_DECK,
+  consumeSessionCaptured,
+  drawNextInboxReaction,
   drawNextMarginReaction,
+  markSessionCaptured,
+  type FeedbackDockAnchor,
+  type HoseReactionDeckState,
+  type InboxReactionFlavor,
   type ReactionDeckState,
 } from './core/characterCast';
 import {
@@ -247,11 +254,22 @@ export const App: React.FC<AppProps> = ({
     INITIAL_INTERACTION_STATE,
   );
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [feedbackAnchor, setFeedbackAnchorState] = useState<FeedbackDockAnchor>('left');
+  const feedbackAnchorRef = useRef<FeedbackDockAnchor | null>(null);
+  const setFeedbackAnchor = useCallback((anchor: FeedbackDockAnchor) => {
+    feedbackAnchorRef.current = anchor;
+    setFeedbackAnchorState(anchor);
+  }, []);
   const [marginReaction, setMarginReaction] = useState<ActiveMarginReaction | null>(null);
   const reactionDeckRef = useRef<ReactionDeckState>(INITIAL_REACTION_DECK);
+  const inboxReactionDeckRef = useRef<HoseReactionDeckState>(INITIAL_HOSE_REACTION_DECK);
   const reactionSeqRef = useRef(0);
   const reactionTimerRef = useRef<number | null>(null);
+  const sessionCapturedIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const [freshCapturedId, setFreshCapturedId] = useState<string | null>(null);
+  const freshCapturedTimerRef = useRef<number | null>(null);
   const [siteTitleError, setSiteTitleError] = useState<string | null>(null);
   const [siteOrderError, setSiteOrderError] = useState<string | null>(null);
   const siteError = siteOrderError ?? siteTitleError;
@@ -326,7 +344,9 @@ export const App: React.FC<AppProps> = ({
   }, []);
 
   const popToast = useCallback(
-    (message: string, brief?: string) => {
+    (message: string, brief?: string, anchor?: FeedbackDockAnchor) => {
+      const resolvedAnchor = anchor ?? (overlayKindRef.current === 'inbox' ? 'right' : 'left');
+      setFeedbackAnchor(resolvedAnchor);
       clearMarginReaction();
       const el = toastRef.current;
       if (el && typeof el.show === 'function') {
@@ -334,16 +354,11 @@ export const App: React.FC<AppProps> = ({
         else el.show(formatHoseToastMessage(message));
       }
     },
-    [clearMarginReaction],
+    [clearMarginReaction, setFeedbackAnchor],
   );
 
-  const popMarginNoteReaction = useCallback(() => {
-    const { cue, nextState } = drawNextMarginReaction(reactionDeckRef.current);
-    reactionDeckRef.current = nextState;
-    if (cue.kind === 'toast') {
-      popToast(cue.caption);
-      return;
-    }
+  const popMascot = useCallback((cue: ActiveMarginReaction['cue'], anchor: FeedbackDockAnchor) => {
+    setFeedbackAnchor(anchor);
     toastRef.current?.hide?.();
     if (reactionTimerRef.current !== null && typeof window !== 'undefined') {
       window.clearTimeout(reactionTimerRef.current);
@@ -355,13 +370,52 @@ export const App: React.FC<AppProps> = ({
     if (typeof window !== 'undefined') {
       reactionTimerRef.current = window.setTimeout(() => {
         reactionTimerRef.current = null;
+        feedbackAnchorRef.current = null;
         setMarginReaction(cur => (cur?.seq === seq ? null : cur));
-      }, 2600);
+      }, 2400);
     }
-  }, [popToast]);
+  }, [setFeedbackAnchor]);
+
+  const popMarginNoteReaction = useCallback(() => {
+    const { cue, nextState } = drawNextMarginReaction(reactionDeckRef.current);
+    reactionDeckRef.current = nextState;
+    if (cue.kind === 'toast') return popToast(cue.caption, undefined, 'left');
+    popMascot(cue, 'left');
+  }, [popMascot, popToast]);
+
+  const popInboxReaction = (flavor: InboxReactionFlavor) => {
+    const { cue, nextState } = drawNextInboxReaction(inboxReactionDeckRef.current, flavor);
+    inboxReactionDeckRef.current = nextState;
+    if (cue.kind === 'toast') return popToast(cue.caption, cue.brief, cue.anchor);
+    popMascot(cue, cue.anchor);
+  };
+
+  const clearFeedback = useCallback(() => {
+    feedbackAnchorRef.current = null;
+    clearMarginReaction();
+    toastRef.current?.hide?.();
+  }, [clearMarginReaction]);
+
+  const cancelFreshTimer = useCallback(() => {
+    if (freshCapturedTimerRef.current !== null) {
+      window.clearTimeout(freshCapturedTimerRef.current);
+      freshCapturedTimerRef.current = null;
+    }
+  }, []);
+
+  const markFreshCaptured = (itemId: string) => {
+    sessionCapturedIdsRef.current = markSessionCaptured(sessionCapturedIdsRef.current, itemId);
+    setFreshCapturedId(itemId);
+    cancelFreshTimer();
+    freshCapturedTimerRef.current = window.setTimeout(() => {
+      freshCapturedTimerRef.current = null;
+      setFreshCapturedId(null);
+    }, 200);
+  };
 
   useEffect(() => {
     return () => {
+      cancelFreshTimer();
       if (reactionTimerRef.current !== null && typeof window !== 'undefined') {
         window.clearTimeout(reactionTimerRef.current);
         reactionTimerRef.current = null;
@@ -370,7 +424,7 @@ export const App: React.FC<AppProps> = ({
       tabDragCleanupRef.current = null;
       cancelActiveTabDragRef.current = null;
     };
-  }, []);
+  }, [cancelFreshTimer]);
 
   const workspaceReady = workspace !== null;
   useEffect(() => {
@@ -910,7 +964,20 @@ export const App: React.FC<AppProps> = ({
     return base;
   }, [rawInteraction, workspace, editable, activeBoard]);
 
-  overlayKindRef.current = interaction.overlay.kind;
+  const overlayKind = interaction.overlay.kind;
+  overlayKindRef.current = overlayKind;
+
+  useLayoutEffect(() => {
+    if (overlayKind === 'inbox' && feedbackAnchorRef.current === 'left') clearFeedback();
+  }, [overlayKind, clearFeedback]);
+
+  useEffect(() => {
+    // A pending capture can also finish after the user has closed the Inbox.
+    if (overlayKind === 'inbox') return;
+    sessionCapturedIdsRef.current = new Set();
+    cancelFreshTimer();
+    setFreshCapturedId(null);
+  }, [overlayKind, freshCapturedId, cancelFreshTimer]);
 
   useLayoutEffect(() => {
     suppressedInboxPinRef.current = null;
@@ -993,7 +1060,8 @@ export const App: React.FC<AppProps> = ({
             // sync with what this pane actually saw before releasing the queue.
             adapter?.onSaveSuperseded?.(snapshot);
           }
-          if (currentPane()) setStatusMsg(null);
+          // A background board save must not dismiss a newer Inbox error.
+          if (currentPane() && overlayKindRef.current !== 'inbox') setStatusMsg(null);
         } catch (err) {
           succeeded = false;
           if (!currentPane()) return;
@@ -1536,18 +1604,30 @@ export const App: React.FC<AppProps> = ({
     popToast,
   ]);
 
-  const runCapture = async (capture: () => Promise<void>, fallback: string) => {
-    if (!editable) return false;
+  const beginBusyAction = () => {
+    if (busyRef.current) return false;
+    busyRef.current = true;
     setBusy(true);
     setStatusMsg(null);
+    return true;
+  };
+
+  const endBusyAction = () => {
+    busyRef.current = false;
+    setBusy(false);
+  };
+
+  const runCapture = async (capture: () => Promise<void>, fallback: string) => {
+    if (!editable || !beginBusyAction()) return false;
     try {
       await capture();
       return true;
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : fallback);
+      clearFeedback();
+      setStatusMsg(err instanceof Error && err.message.trim() ? err.message : fallback);
       return false;
     } finally {
-      setBusy(false);
+      endBusyAction();
     }
   };
 
@@ -1564,16 +1644,18 @@ export const App: React.FC<AppProps> = ({
     const startedFromOverlay = overlayKindRef.current;
     await runCapture(async () => {
       const input = { dataUrl: await fileToDataUrl(file), caption };
-      prependInboxItem(adapterRef.current ? await adapterRef.current.pasteImage(input) : await pasteImageRemote(input));
+      const created = adapterRef.current ? await adapterRef.current.pasteImage(input) : await pasteImageRemote(input);
+      prependInboxItem(created);
+      markFreshCaptured(created.id);
       onSuccess?.();
       if (startedFromOverlay === 'none' && overlayKindRef.current === 'none') {
         dispatchInteraction({ type: 'OPEN_INBOX', editable: true });
       }
-      popToast('Screenshot saved to Inbox!');
+      popInboxReaction('capture-image');
     }, 'Failed to paste image');
   };
 
-  const handlePasteObsidianLink = (text: string) => runCapture(async () => {
+  const handlePasteObsidianLink = (text: string, fromInbox = false) => runCapture(async () => {
     if (!adapter?.resolveVaultNoteLink) throw new Error('Open this board in Obsidian to link a vault note.');
     if (!activeBoard) throw new Error('Open a board before linking a vault note.');
     const { id } = activeBoard;
@@ -1588,7 +1670,8 @@ export const App: React.FC<AppProps> = ({
       return addVaultLinkItem(b, snapshot.path, pos, undefined, snapshot).board;
     }, true, 'Linked vault note');
     if (!added) throw new Error('Could not add this vault file to the board.');
-    popToast('Vault note added to board!');
+    if (fromInbox) popInboxReaction('obsidian-link');
+    else popToast('Vault note added to board!', undefined, 'left');
   }, 'Could not read the vault note');
 
   useCanvasPaste(appShellRef, {
@@ -1598,25 +1681,30 @@ export const App: React.FC<AppProps> = ({
 
   const handleCaptureUrl = async (url: string): Promise<boolean> => {
     if (isObsidianLocalLink(url)) {
-      const added = await handlePasteObsidianLink(url);
+      const fromInbox = overlayKindRef.current === 'inbox';
+      const added = await handlePasteObsidianLink(url, fromInbox);
       if (added && overlayKindRef.current === 'inbox') dispatchInteraction({ type: 'CLOSE_OVERLAY' });
       return added;
     }
     return runCapture(async () => {
-      prependInboxItem(adapter ? await adapter.captureUrl(url) : await captureUrlRemote(url));
-      popToast('Captured to Inbox!');
+      const created = adapter ? await adapter.captureUrl(url) : await captureUrlRemote(url);
+      prependInboxItem(created);
+      markFreshCaptured(created.id);
+      popInboxReaction('capture-url');
     }, 'Failed to fetch URL');
   };
 
   const handlePromoteInbox = async (inboxItemId: string, exactPos?: { x: number; y: number }) => {
-    if (!editable || !activeBoard || busy) return;
-    const boardId = activeBoard.id;
-    const { x, y } = exactPos ?? computeSmartCenterPlacement(viewportCenterRef.current, activeBoard.items);
-    setBusy(true);
-    setStatusMsg(null);
+    if (!editable || !activeBoard || !beginBusyAction()) return;
     try {
+      const wasCapturedInSession = sessionCapturedIdsRef.current.has(inboxItemId);
+      const boardId = activeBoard.id;
+      const { x, y } = exactPos ?? computeSmartCenterPlacement(viewportCenterRef.current, activeBoard.items);
       const flushed = await flushBoardSave(boardId);
-      if (!flushed) return;
+      if (!flushed) {
+        clearFeedback();
+        return;
+      }
 
       let boardToResave: BoardDocument | null = null;
       await enqueueBoardOp(boardId, async () => {
@@ -1677,13 +1765,14 @@ export const App: React.FC<AppProps> = ({
           (!focused || focused === shell.ownerDocument.body || shell.contains(focused))) {
         shell.focus?.({ preventScroll: true });
       }
+      sessionCapturedIdsRef.current = consumeSessionCaptured(sessionCapturedIdsRef.current, inboxItemId).next;
       dispatchInteraction({ type: 'PROMOTE_INBOX_ITEM', focusOnCanvas: true });
-      // The painted toast has only two short lines. Keep the full hint for its live region.
-      popToast('Pinned onto canvas · Peel corner left to return', 'Peel corner left to return');
+      if (!wasCapturedInSession) popInboxReaction('promote-card');
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Could not pin onto canvas');
+      clearFeedback();
+      setStatusMsg(err instanceof Error && err.message.trim() ? err.message : 'Could not pin onto canvas');
     } finally {
-      setBusy(false);
+      endBusyAction();
     }
   };
 
@@ -1774,15 +1863,14 @@ export const App: React.FC<AppProps> = ({
   };
 
   const handleDeleteInbox = async (inboxItemId: string) => {
-    if (!editable) return;
-    setBusy(true);
-    setStatusMsg(null);
+    if (!editable || !beginBusyAction()) return;
     try {
       if (adapterRef.current) {
         await adapterRef.current.deleteInboxItem(inboxItemId);
       } else {
         await deleteInboxItemRemote(inboxItemId);
       }
+      sessionCapturedIdsRef.current = consumeSessionCaptured(sessionCapturedIdsRef.current, inboxItemId).next;
       setWorkspace(prev => {
         if (!prev) return prev;
         const next = { ...prev, inbox: prev.inbox.filter(i => i.id !== inboxItemId) };
@@ -1790,19 +1878,18 @@ export const App: React.FC<AppProps> = ({
         return next;
       });
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Delete failed');
+      clearFeedback();
+      setStatusMsg(err instanceof Error && err.message.trim() ? err.message : 'Delete failed');
     } finally {
-      setBusy(false);
+      endBusyAction();
     }
   };
 
   const handleCreateBoard = async (e: React.FormEvent) => {
     e.preventDefault();
     const title = newBoardTitle.trim();
-    if (!title || !editable) return;
+    if (!title || !editable || !beginBusyAction()) return;
     const startedIntentSeq = boardIntentSeqRef.current;
-    setBusy(true);
-    setStatusMsg(null);
     try {
       const existing = new Set<string>();
       for (const b of workspaceRef.current?.boards ?? []) {
@@ -1851,7 +1938,7 @@ export const App: React.FC<AppProps> = ({
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Could not create board');
     } finally {
-      setBusy(false);
+      endBusyAction();
     }
   };
 
@@ -2359,7 +2446,6 @@ export const App: React.FC<AppProps> = ({
     );
   }
 
-  const overlayKind = interaction.overlay.kind;
   const backdropVariant = getBackdropVariant(interaction.overlay);
   // In an embedded workspace Obsidian also treats landmark labels as hover hints.
   const embedded = Boolean(adapter);
@@ -2797,6 +2883,7 @@ export const App: React.FC<AppProps> = ({
           onPasteImageFile={handlePasteImageFile}
           onStartDragItem={startInboxDrag}
           draggingItemId={inboxDrag?.item.id}
+          freshCapturedId={freshCapturedId}
           onPromote={async id => {
             // A browser may synthesize a click after pointerup, even on a cancelled drag.
             if (suppressedInboxPinRef.current === id) {
@@ -2810,8 +2897,7 @@ export const App: React.FC<AppProps> = ({
       )}
       {inboxDrag && <InboxDragGhost item={inboxDrag.item} ref={inboxDrag.attachGhost} />}
 
-        {/* Rotating MIT-licensed Rubber Hose UI character reactions at bottom-left */}
-        <RubberHoseStage toastRef={toastRef} reaction={marginReaction} />
+      <RubberHoseStage toastRef={toastRef} reaction={marginReaction} anchor={feedbackAnchor} />
       </div>
     </AssetResolverProvider>
   );

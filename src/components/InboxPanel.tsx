@@ -16,6 +16,7 @@ interface InboxPanelProps {
   onDelete: (inboxItemId: string) => Promise<void>;
   onStartDragItem?: (item: InboxItem, e: React.PointerEvent, panelRect: DOMRect | null) => void;
   draggingItemId?: string | null;
+  freshCapturedId?: string | null;
 }
 
 const SOURCE_LABELS: Record<InboxItem['sourceKind'], string> = {
@@ -59,6 +60,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
   onDelete,
   onStartDragItem,
   draggingItemId,
+  freshCapturedId,
 }) => {
   const [urlInput, setUrlInput] = useState('');
   const [captionInput, setCaptionInput] = useState('');
@@ -234,7 +236,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
           </div>
         )}
 
-        {error && <div className="sb-pocket-error">{error}</div>}
+        {error && <div className="sb-pocket-error" role="alert" aria-live="assertive">{error}</div>}
 
         <div className="sb-pocket-list">
           {inbox.length === 0 ? (
@@ -244,11 +246,13 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
           ) : (
             inbox.map(item => {
               const thumb = inboxThumbnail(item, resolveAsset);
+              const fresh = freshCapturedId === item.id;
               return (
                 <div
                   key={item.id}
-                  className={`sb-pocket-row${canDrag ? ' is-draggable' : ''}${draggingItemId === item.id ? ' is-drag-source' : ''}`}
+                  className={`sb-pocket-row${canDrag ? ' is-draggable' : ''}${draggingItemId === item.id ? ' is-drag-source' : ''}${fresh ? ' is-just-captured' : ''}`}
                   data-inbox-item={item.id}
+                  data-inbox-fresh={fresh ? 'true' : undefined}
                   onPointerDown={e => {
                     if (
                       !canDrag ||

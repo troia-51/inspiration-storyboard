@@ -358,17 +358,32 @@ html, body, #root {
   pointer-events: none;
 }
 
-.sb-app-shell[data-overlay='inbox'] .sb-hose-toast-dock {
+.sb-hose-toast-dock[data-dock-anchor='right'] {
   left: auto;
   right: 16px;
   bottom: 64px;
 }
 
-.sb-app-shell[data-overlay='inbox'] .sb-hose-toast-dock hose-toast {
+.sb-hose-toast-dock[data-dock-anchor='right'] hose-toast {
   transform-origin: bottom right;
 }
 
-.sb-app-shell[data-overlay='evidence'] .sb-hose-toast-dock {
+.sb-hose-toast-dock[data-dock-anchor='right'] .sb-hose-mascot-pop {
+  left: auto;
+  right: 0;
+  align-items: flex-end;
+}
+
+.sb-hose-toast-dock[data-dock-anchor='right'] .sb-hose-mascot-actor {
+  justify-content: flex-end;
+}
+
+.sb-hose-toast-dock[data-dock-anchor='right'] .sb-hose-mascot-caption {
+  margin-left: 0;
+  margin-right: 10px;
+}
+
+.sb-app-shell[data-overlay='evidence'] .sb-hose-toast-dock[data-dock-anchor='left'] {
   left: 16px;
   bottom: 10px;
 }
@@ -2159,23 +2174,23 @@ html, body, #root {
   font-weight: 500;
 }
 
-/* Real Rubber Hose UI Bottom-Left Rotating Character Stage (Never Blocks Input) */
+/* Real Rubber Hose UI Rotating Character Stage (Never Blocks Input; ≤200ms enter/exit) */
 @keyframes sbMascotRise {
   0% {
     opacity: 0;
-    transform: translateY(22px) scale(0.92);
+    transform: translateY(10px) scale(0.96);
   }
-  14% {
+  7% {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
-  84% {
+  92% {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
   100% {
     opacity: 0;
-    transform: translateY(10px) scale(0.97);
+    transform: translateY(6px) scale(0.98);
   }
 }
 
@@ -2190,7 +2205,7 @@ html, body, #root {
 }
 
 .sb-hose-toast-dock hose-toast {
-  pointer-events: auto;
+  pointer-events: none;
   transform: scale(0.74);
   transform-origin: bottom left;
   display: block;
@@ -2205,7 +2220,7 @@ html, body, #root {
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  animation: sbMascotRise 2.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: sbMascotRise 2.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .sb-hose-mascot-actor {
@@ -2216,6 +2231,7 @@ html, body, #root {
   overflow: visible;
 }
 
+.sb-hose-mascot-actor hose-tabs,
 .sb-hose-mascot-actor hose-checkbox,
 .sb-hose-mascot-actor hose-slider,
 .sb-hose-mascot-actor hose-rating,
@@ -2226,6 +2242,11 @@ html, body, #root {
   width: 176px;
   display: block;
   pointer-events: none;
+}
+
+.sb-hose-mascot-pop.is-tabs .sb-hose-mascot-actor,
+.sb-hose-mascot-pop.is-tabs hose-tabs {
+  width: 196px;
 }
 
 .sb-hose-mascot-pop.is-tooltip .sb-hose-mascot-actor,
@@ -3944,6 +3965,20 @@ html, body, #root {
   color: #9f1239;
   font-size: 12.5px;
   border-bottom: 1.5px solid rgba(159, 18, 57, 0.2);
+  animation: sbFadeIn 150ms ease-out;
+}
+
+@keyframes sbPocketRowSettle {
+  from {
+    opacity: 0.72;
+    transform: translateY(-4px);
+    background-color: #faf4c6;
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    background-color: #fcfaf3;
+  }
 }
 
 .sb-pocket-list {
@@ -3972,6 +4007,10 @@ html, body, #root {
   border-radius: 9px;
   box-shadow: 3px 3px 0 rgba(37, 29, 22, 0.12);
   transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+
+.sb-pocket-row.is-just-captured {
+  animation: sbPocketRowSettle 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sb-pocket-row:hover {
@@ -4432,6 +4471,9 @@ html, body, #root {
   .sb-hud-right {
     bottom: 66px;
   }
+  .sb-hose-toast-dock[data-dock-anchor='right'] {
+    bottom: 112px;
+  }
 }
 
 @media (max-width: 820px) {
@@ -4523,6 +4565,9 @@ html, body, #root {
   .sb-image-lightbox,
   .sb-drawer.sb-index-fan,
   .sb-inbox-panel.sb-manila-folder,
+  .sb-hose-mascot-pop,
+  .sb-pocket-row.is-just-captured,
+  .sb-pocket-error,
   .sb-sfx-pop,
   .sb-burst-dot,
   .sb-burst-star {
