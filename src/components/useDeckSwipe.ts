@@ -29,6 +29,9 @@ export function useDeckSwipe(
   useLayoutEffect(() => {
     const container = containerRef.current;
     if (!active || !container) return;
+    const resetGesture = () => {
+      gesture.current = INITIAL_DECK_SWIPE_STATE;
+    };
     const onWheel = (event: WheelEvent) => {
       if (event.defaultPrevented || canScrollHorizontally(event, container)) return;
       const { state, direction, consume } = stepDeckSwipe(gesture.current, event);
@@ -36,10 +39,12 @@ export function useDeckSwipe(
       if (consume) event.preventDefault();
       if (direction !== 0) step(direction);
     };
+    container.addEventListener('pointerdown', resetGesture, { capture: true, passive: true });
     container.addEventListener('wheel', onWheel, { passive: false });
     return () => {
+      container.removeEventListener('pointerdown', resetGesture, { capture: true });
       container.removeEventListener('wheel', onWheel);
-      gesture.current = INITIAL_DECK_SWIPE_STATE;
+      resetGesture();
     };
   }, [containerRef, active]);
 }

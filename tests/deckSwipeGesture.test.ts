@@ -15,11 +15,197 @@ const cycles = [
   { swipe: 'left to right', sign: -1, fronts: ['source', 'cuts', 'ai', 'source'] },
 ] as const;
 
-const flick60Hz = [55, 65, 54, 39, 26, 18, 10, 6, 3, 1];
-
 function sample(timeStamp: number, deltaX: number, deltaY = 0): DeckWheelSample {
   return { timeStamp, deltaX, deltaY };
 }
+
+function ticks(deltas: number[], interval = 16, start = 0) {
+  return deltas.map((dx, i) => sample(start + i * interval, dx));
+}
+
+function repeatSwipe(deltas: number[], interval: number, gap: number, count = 3) {
+  const period = (deltas.length - 1) * interval + gap;
+  return Array.from({ length: count }, (_, i) => ticks(deltas, interval, i * period)).flat();
+}
+
+const decay60Hz = [25, 45, 70, 50, 36, 24, 18];
+const drag120Hz = [12, 16, 20, 19, 18, 17, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 4];
+
+const trackpadCases = [
+  {
+    name: 'A: crisp flicks with a short tail',
+    events: repeatSwipe([12, 20, 24, 18, 12], 16, 120),
+    flipTimes: [32, 216, 400],
+  },
+  {
+    name: 'B: fast flicks after a 45 to 12px decay',
+    events: repeatSwipe([20, 35, 45, 30, 20, 14, 12], 16, 50),
+    flipTimes: [16, 162, 308],
+  },
+  {
+    name: 'C: continuous 60Hz flicks without a lift',
+    events: repeatSwipe([55, 65, 54, 39, 26, 18, 10, 6, 3, 1], 16, 16),
+    flipTimes: [0, 160, 320],
+  },
+  {
+    name: 'D: steady drags without a tail',
+    events: repeatSwipe([12, 14, 14, 14, 12], 16, 90),
+    flipTimes: [48, 202, 356],
+  },
+  {
+    name: 'E: second flick 82ms after the first flip',
+    events: repeatSwipe([25, 30, 15, 5], 8, 66, 2),
+    flipTimes: [8, 98],
+  },
+  {
+    name: 'F: gentle 120Hz swipe over a 4px tail without a lift',
+    events: ticks([...drag120Hz, 6, 8, 10, 10, 9, 8, 6], 8),
+    flipTimes: [16, 176],
+  },
+  {
+    name: 'consecutive swipes with 50ms ticks and 75ms between swipes',
+    events: repeatSwipe([10, 18, 24, 22, 16, 10, 5, 3, 2, 1, 1], 50, 75),
+    flipTimes: [100, 675, 1250],
+  },
+  {
+    name: '60ms lift before a 30px peak has fully decayed to 55%',
+    events: [...ticks([22, 30, 26, 22, 18]), ...ticks([20, 35, 45, 30, 20, 14, 12], 16, 124)],
+    flipTimes: [16, 140],
+  },
+  {
+    name: '50ms lift with a 16px onset below the 18px trough',
+    events: [...ticks([20, 35, 45, 30, 24, 18]), ...ticks([16, 20, 22, 18, 12], 16, 130)],
+    flipTimes: [16, 162],
+  },
+  ...[
+    { tail: 1, gap: 56, flick: [55, 45, 35, 25] },
+    { tail: 1, gap: 56, flick: [55, 25, 10] },
+    { tail: 1, gap: 50, flick: [65, 45, 30] },
+    { tail: 10, gap: 55, flick: [45, 30, 20, 12] },
+    { tail: 12, gap: 50, flick: [40, 32, 24, 16] },
+  ].map(({ tail, gap, flick }) => ({
+    name: `confirms a ${flick[0]} to ${flick[1]}px flick on tick two after a ${tail}px tail and ${gap}ms lift`,
+    events: [...ticks([55, 40, 25, 16, tail]), ...ticks(flick, 16, 64 + gap)],
+    flipTimes: [0, 64 + gap + 16],
+  })),
+  {
+    name: 'a sustained 12 to 14px push below the pre-lift speed keeps its onset distance',
+    events: [...ticks([25, 45, 70, 50, 36, 24, 16]), ...ticks([12, 14, 14, 8], 16, 140)],
+    flipTimes: [16, 188],
+  },
+  {
+    name: 'steady 4px drag at 120Hz after a 1px tail and 30ms gap',
+    events: [...ticks([...drag120Hz, 3, 2, 1], 8), ...ticks(Array(14).fill(4), 8, 182)],
+    flipTimes: [16, 278],
+  },
+  {
+    name: 'gradual 120Hz acceleration from a 4px tail',
+    events: ticks([...drag120Hz, 5, 6, 7, 7, 7, 7, 6, 6, 5], 8),
+    flipTimes: [16, 192],
+  },
+  {
+    name: 'continuous 120Hz ramps without a lift',
+    events: repeatSwipe([6, 7, 8, 9, 9, 9, 11, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2.5, 2, 1.5, 1, 1], 8, 8),
+    flipTimes: [40, 216, 392],
+  },
+  {
+    name: '60Hz momentum with 56px coalesced over 32ms',
+    events: [...ticks([25, 45, 70, 59, 50, 42, 35]), ...ticks([56, 22, 19], 16, 128)],
+    flipTimes: [16],
+  },
+  {
+    name: 'decaying 60Hz momentum with 22ms then 10ms between ticks',
+    events: [...ticks(decay60Hz), sample(118, 16), sample(128, 15), ...ticks([14, 13, 12, 10, 8], 16, 144)],
+    flipTimes: [16],
+  },
+  {
+    name: 'decaying 60Hz momentum with 24ms then 8ms between ticks',
+    events: [...ticks(decay60Hz), sample(120, 16), sample(128, 15), ...ticks([13, 11, 10, 8, 6], 16, 144)],
+    flipTimes: [16],
+  },
+  {
+    name: 'decaying 120Hz momentum with 12ms then 4ms between ticks',
+    events: [
+      ...ticks([16, 24, 36, 40, 35, 30, 26, 22, 19, 17, 16, 16, 16], 8),
+      sample(108, 15), sample(112, 14), ...ticks([13, 12, 11, 10, 9, 8], 8, 120),
+    ],
+    flipTimes: [16],
+  },
+  {
+    name: 'decaying 60Hz momentum with a 2ms same-frame flush',
+    events: [...ticks([...decay60Hz, 15]), sample(114, 14), ...ticks([13, 12, 10, 8, 6], 16, 128)],
+    flipTimes: [16],
+  },
+  {
+    name: 'brisk 120Hz momentum with 33px coalesced over 16ms',
+    events: [
+      ...ticks([16, 24, 36, 40, 37, 34, 31, 29, 26, 24, 22, 20, 18], 8),
+      sample(112, 33), ...ticks([15, 14, 13, 12, 11, 10, 9, 8, 7, 6], 8, 120),
+    ],
+    flipTimes: [16],
+  },
+  {
+    name: 'moderate 120Hz momentum with 14px coalesced over 16ms',
+    events: [
+      ...ticks([12, 16, 20, 16, 15, 14, 13, 12, 11, 10, 9, 8], 8),
+      sample(104, 14), ...ticks([7, 6, 6, 5, 5, 5, 4, 4, 3, 3, 2], 8, 112),
+    ],
+    flipTimes: [16],
+  },
+  {
+    name: 'momentum slowing across a 120Hz to 60Hz switch',
+    events: [...ticks([10, 14, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6], 8), ...ticks([11, 10, 9, 8, 7, 6], 16, 104)],
+    flipTimes: [24],
+  },
+  {
+    name: '120Hz rebound below the flick threshold during cooldown',
+    events: ticks([12, 12, 12, 11, 2, 11, 10, 10, 9, 9, 8, 8, 7, 7, 7, 7, 6, 6, 5, 5, 4, 4, 3, 3], 8),
+    flipTimes: [32],
+  },
+  {
+    name: 'steady 10px rebound after locking on a 2px tick',
+    events: ticks([24, 16, 7, 2, 10, 10, 10, 10, 10, 10, 10, 10, 10]),
+    flipTimes: [48],
+  },
+  {
+    name: '80ms main-thread pause after the flip',
+    events: [...ticks([25, 30]), ...ticks([55, 35], 16, 96)],
+    flipTimes: [16],
+  },
+  {
+    name: 'coalesced 56px onset followed by decaying momentum after a 48ms pause',
+    events: [...ticks([55, 42, 30, 24, 18]), ...ticks([56, 22, 19], 16, 112)],
+    flipTimes: [0],
+  },
+  {
+    name: 'decaying momentum with 48ms between all tail ticks',
+    events: [...ticks([55, 42, 30, 24, 18]), ...ticks([56, 22, 19], 48, 112)],
+    flipTimes: [0],
+  },
+  {
+    name: 'steady 10px momentum after a 56ms pause',
+    events: [...ticks([55, 40, 25, 16, 10]), ...ticks([10, 10, 10, 10, 10], 16, 120)],
+    flipTimes: [0],
+  },
+  {
+    name: '14 to 15px jitter below a 20px tail after a 44ms pause',
+    events: [...ticks([25, 45, 70, 50, 36, 24, 20]), ...ticks([14, 15, 13, 11, 9], 16, 140)],
+    flipTimes: [16],
+  },
+  {
+    name: '9 to 10px jitter below a 16px tail after a 44ms pause',
+    events: [...ticks([25, 45, 70, 50, 36, 24, 16]), ...ticks([9, 10, 10, 9, 8, 7], 16, 140)],
+    flipTimes: [16],
+  },
+  ...[
+    { name: '15 decaying momentum ticks', tail: [83, 72, 61, 50, 39, 30, 22, 16, 11, 7, 4.5, 3, 1.8, 0.9, 0.3] },
+    { name: 'quantized jitter and isolated 6px bumps', tail: [65, 39, 20, 11, 5, 3, 2, 3, 2, 1, 2, 1, 6, 1, 6, 1, 6, 1, 0.5] },
+    { name: 'one coalesced spike', tail: [65, 50, 36, 24, 15, 10, 15, 8, 6, 4, 4, 4, 4, 3, 2, 1] },
+    { name: 'one 16px spike above a 10px trough', tail: [65, 50, 36, 24, 15, 10, 16, 8, 6, 4, 4, 4, 4, 3, 2, 1] },
+    { name: '15px spike already decaying at 13px', tail: [65, 50, 36, 24, 15, 10, 15, 13, 11, 9, 7] },
+    { name: 'flat momentum', tail: [65, 50, 36, 24, 15, 10, 10, 10, 10, 10, 10] },
+  ].map(({ name, tail }) => ({ name, events: ticks([17, 35, ...tail]), flipTimes: [16] })),
+];
 
 function sequence(...samples: DeckWheelSample[]) {
   let state: DeckSwipeState = INITIAL_DECK_SWIPE_STATE;
@@ -54,83 +240,123 @@ describe('stepDeckSwipe', () => {
     expect(seen).toEqual(fronts);
   });
 
-  it('swallows all 15 decaying macOS momentum events, including those past 180ms', () => {
-    const tail = [83, 72, 61, 50, 39, 30, 22, 16, 11, 7, 4.5, 3, 1.8, 0.9, 0.3];
-    const steps = sequence(sample(0, 17), sample(16, 35), ...tail.map((dx, i) => sample(32 + i * 16, dx)));
-    expect(steps.filter(s => s.direction).map(s => s.direction)).toEqual([1]);
-    for (const step of steps.slice(2)) {
-      expect(step).toMatchObject({ state: { phase: 'locked' }, direction: 0, consume: true });
-    }
+  describe.each(cycles)('trackpad $swipe', ({ sign }) => {
+    it.each(trackpadCases)('$name', ({ events, flipTimes }) => {
+      const steps = sequence(...events.map(({ timeStamp, deltaX }) => sample(timeStamp, sign * deltaX)));
+      const flips = steps.flatMap(({ direction }, i) => direction ? [[events[i].timeStamp, direction]] : []);
+      expect(flips).toEqual(flipTimes.map(time => [time, sign]));
+      const lastFlip = events.findIndex(event => event.timeStamp === flipTimes.at(-1));
+      for (const step of steps.slice(lastFlip + 1)) {
+        expect(step).toMatchObject({ state: { phase: 'locked' }, consume: true });
+      }
+    });
   });
 
-  describe.each([
-    { hz: 60, interval: 16, flick: flick60Hz, flipAt: 0 },
+  it.each([
     {
-      hz: 120, interval: 8, flipAt: 5,
-      flick: [6, 7, 8, 9, 9, 9, 11, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2.5, 2, 1.5, 1, 1],
+      hz: 120, jitter: 2, flipAt: 19,
+      events: [
+        sample(0, 12, 1), sample(7, 23, 2), sample(19, 27, 2), sample(25, 25, 2),
+        sample(35, 23, 2), sample(42, 21, 1), sample(50, 20, 1), sample(58, 18, 1),
+        sample(65, 17, 1), sample(76, 16, 1), sample(82, 15, 1), sample(94, 14, 1),
+        sample(102, 13, 1), sample(108, 12, 1), sample(117, 11, 1), sample(124, 10, 1),
+        sample(133, 9, 1),
+      ],
     },
-  ])('continuous $hz Hz trackpad input', ({ interval, flick, flipAt }) => {
-    it.each(cycles)('cycles $swipe without a quiet gap', ({ sign, fronts }) => {
-      const stream = [...flick, ...flick, ...flick].map((dx, i) => sample(i * interval, sign * dx));
-      let order = INITIAL_DECK_ORDER;
-      const seen = [order[0]];
-      for (const [i, { direction }] of sequence(...stream).entries()) {
-        if (!direction) continue;
-        expect(i % flick.length).toBe(flipAt);
-        order = stepDeckCard(order, direction);
-        seen.push(order[0]);
-      }
-      expect(seen).toEqual(fronts);
-    });
+    {
+      hz: 60, jitter: 4, flipAt: 12.7,
+      events: [
+        sample(0, 27, -1), sample(12.7, 50, -2), sample(36.9, 59, -2), sample(46.1, 52, -2),
+        sample(62.8, 46, -1), sample(87.2, 40, -1), sample(101.7, 36, -1),
+        sample(114.2, 31, -1), sample(130.3, 28, -1), sample(153, 24, -1),
+      ],
+    },
+  ])('flips only once as momentum decays at $hz Hz with ±$jitter ms timestamp jitter', ({ events, flipAt }) => {
+    const steps = sequence(...events);
+    const flips = steps.flatMap(({ direction }, i) => direction ? [[events[i].timeStamp, direction]] : []);
+    expect(flips).toEqual([[flipAt, 1]]);
   });
 
   it.each([
     { swipe: [24, 16, 7, 2], peak: 24 },
     { swipe: [25, 22, 1], peak: 25 },
   ])('recognizes a second swipe when $swipe slows down crossing 48px', ({ swipe, peak }) => {
-    const steps = sequence(
-      ...swipe.map((dx, i) => sample(i * 8, dx)),
-      sample(160, 24), sample(168, 24),
-    );
-    expect(steps.at(-3)).toMatchObject({ state: { phase: 'locked', peakAbsDx: peak, troughAbsDx: swipe.at(-1) } });
-    expect(steps.slice(-3).map(s => s.direction)).toEqual([1, 0, 1]);
+    const steps = sequence(...ticks([...swipe, 1, 1, 1, 1, 24, 24]));
+    expect(steps[swipe.length - 1]).toMatchObject({
+      state: { phase: 'locked', peakSpeed: peak / 16, troughSpeed: swipe.at(-1)! / 16 },
+    });
+    expect(steps.slice(swipe.length - 1).map(s => s.direction)).toEqual([1, 0, 0, 0, 0, 0, 1]);
   });
 
-  it('keeps the horizontal peak when a vertical correction completes the swipe', () => {
-    const [diagonal, correction] = sequence(sample(0, 50, 38), sample(8, 0, -2));
+  it('keeps a nonzero trough and rejects momentum after a vertical correction completes the swipe', () => {
+    const [diagonal, correction, ...tail] = sequence(
+      sample(0, 50, 38), sample(8, 0, -2),
+      ...ticks([13, 12, 11, 10, 9, 8, 8, 7, 7, 6, 6, 5, 5], 16, 24),
+    );
     expect(diagonal.direction).toBe(0);
-    expect(correction).toMatchObject({ state: { phase: 'locked', peakAbsDx: 50, troughAbsDx: 0 }, direction: 1 });
+    expect(correction).toMatchObject({ state: { phase: 'locked', peakSpeed: 50 / 16, troughSpeed: 50 / 16 }, direction: 1 });
+    for (const step of tail) expect(step).toMatchObject({ state: { phase: 'locked' }, direction: 0, consume: true });
   });
 
-  const gentleSwipe = [8, 8, 8, 8, 8, 8].map((dx, i) => sample(i * 8, dx));
+  const gentleSwipe = ticks([8, 8, 8, 8, 8, 8], 8);
 
-  it('stays ready when a gentle onset narrowly exceeds the previous peak', () => {
+  it('counts a gentle onset that narrowly exceeds the previous peak', () => {
     const steps = sequence(
-      ...gentleSwipe, sample(144, 4),
-      ...[8.5, 16, 24, 24].map((dx, i) => sample(160 + i * 8, dx)),
+      ...gentleSwipe, ...ticks([7, 6, 5, 4], 16, 56),
+      ...ticks([8.5, 16, 24, 24], 8, 120),
     );
-    expect(steps.slice(-6).map(s => s.direction)).toEqual([1, 0, 0, 0, 0, 1]);
+    expect(steps.slice(-4).map(s => s.direction)).toEqual([0, 0, 1, 0]);
   });
 
   it.each([
     { trough: 1, ramp: [3, 6, 9, 12, 14, 10], directions: [0, 0, 0, 0, 0, 1] },
     { trough: 1, ramp: [4, 8, 12, 14, 14], directions: [0, 0, 0, 0, 1] },
     { trough: 10, ramp: [10, 15, 17, 17, 16, 15], directions: [0, 0, 0, 1, 0, 0] },
+    { trough: 10, ramp: [10, 15, 13, 12, 10], directions: [0, 0, 0, 1, 0] },
+    { trough: 10, ramp: [10, 18, 1, 19], directions: [0, 0, 0, 1] },
   ])('counts a gentle ramp $ramp after a 56ms lift at $trough px', ({ trough, ramp, directions }) => {
     const steps = sequence(
-      sample(0, 12), sample(8, 16), sample(16, 20), sample(104, trough),
-      ...ramp.map((dx, i) => sample(160 + i * 8, dx)),
+      ...ticks([12, 16, 20, 18, 16, 14, 12, trough], 8),
+      ...ticks(ramp, 8, 112),
     );
-    expect(steps.map(s => s.direction)).toEqual([0, 0, 1, 0, ...directions]);
+    expect(steps.slice(-ramp.length).map(s => s.direction)).toEqual(directions);
   });
+
+  it.each([{ gap: 39, direction: 0 }, { gap: 40, direction: 1 }])(
+    'counts a start at the 4px trough only after a lift ($gap ms)', ({ gap, direction }) => {
+      const steps = sequence(...ticks([55, 30, 16, 8, 4]), ...ticks([4, 7, 8, 9, 10, 10], 8, 64 + gap));
+      expect(steps.at(-1)?.direction).toBe(direction);
+    },
+  );
+
+  it.each([{ onset: 5, direction: 0 }, { onset: 6, direction: 1 }])(
+    'requires 14px of rise before a dip ($onset + 8px)', ({ onset, direction }) => {
+      const steps = sequence(...ticks([55, 30, 16, 8, 3]), ...ticks([onset, 8, 4, 31], 8, 80));
+      expect(steps.slice(-4).map(s => s.direction)).toEqual([0, 0, 0, direction]);
+    },
+  );
 
   it('keeps the peak of buffered ticks when the next swipe starts tracking', () => {
     const steps = sequence(
-      sample(0, 55), sample(104, 1),
-      ...[10, 6, 7, 9, 9, 7].map((dx, i) => sample(160 + i * 8, dx)),
-      sample(280, 5), sample(320, 48),
+      ...ticks([55, 30, 12, 6, 1]),
+      ...ticks([10, 9, 8, 7, 7, 7], 16, 80),
     );
-    expect(steps.map(s => s.direction)).toEqual([1, 0, 0, 0, 0, 0, 0, 1, 0, 1]);
+    expect(steps.slice(-6).map(s => s.direction)).toEqual([0, 0, 0, 0, 0, 1]);
+    expect(steps.at(-1)?.state).toMatchObject({ phase: 'locked', peakSpeed: 10 / 16 });
+  });
+
+  it('waits for a real tick after a lift even if the onset alone exceeds 48px', () => {
+    const steps = sequence(...ticks([55, 30, 12, 6, 1]), sample(120, 55), sample(136, 56));
+    expect(steps.slice(-2).map(s => s.direction)).toEqual([0, 1]);
+  });
+
+  it('counts a smaller but faster follow-up over a quiet tail and waits for the next lift to confirm', () => {
+    const steps = sequence(
+      ...ticks([55, 30, 12, 6, 1]),
+      ...ticks([10, 6, 7, 9, 9, 7], 8, 120),
+      ...ticks([6, 6, 5], 16, 176), sample(248, 48), sample(264, 48),
+    );
+    expect(steps.slice(-11).map(s => s.direction)).toEqual([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   });
 
   it.each([
@@ -139,68 +365,85 @@ describe('stepDeckSwipe', () => {
     { peak: 20, trough: 10 },
   ])('flips on tick three of a 120 Hz ramp after a clean lift ($peak → $trough px)', ({ peak, trough }) => {
     const steps = sequence(
-      ...gentleSwipe, sample(48, peak), sample(144, trough),
-      ...[10, 16, 22, 20].map((dx, i) => sample(200 + i * 8, dx)),
+      ...gentleSwipe, ...ticks([peak, peak, peak, trough], 8, 48),
+      ...ticks([10, 16, 22, 20], 8, 128),
     );
     expect(steps.slice(-4).map(s => s.direction)).toEqual([0, 0, 1, 0]);
   });
 
   it.each([
-    { peak: 30, trough: 11 },
-    { peak: 16, trough: 9 },
-  ])('keeps the lock without enough decay ($peak → $trough px)', ({ peak, trough }) => {
-    const steps = sequence(...gentleSwipe, sample(48, peak), sample(128, trough), sample(180, 55));
-    expect(steps.slice(-4).map(s => s.direction)).toEqual([1, 0, 0, 0]);
-  });
-
-  it('rejects quantized momentum and isolated bumps even after the cooldown', () => {
-    const tail = [5, 3, 2, 3, 2, 1, 2, 1, 6, 1, 6, 1, 6, 1, 0.5];
-    const steps = sequence(sample(0, 55), sample(16, 65), ...tail.map((dx, i) => sample(120 + i * 16, dx)));
-    for (const step of steps.slice(1)) {
-      expect(step).toMatchObject({ state: { phase: 'locked' }, direction: 0, consume: true });
-    }
+    { peak: 30, trough: 11, direction: 1 },
+    { peak: 20, trough: 11, direction: 1 },
+    { peak: 16, trough: 9, direction: 0 },
+  ])('requires decay to at most 55% of peak without a lift ($peak → $trough px)', ({ peak, trough, direction }) => {
+    const steps = sequence(...gentleSwipe, ...ticks([peak, peak, peak, ...Array(7).fill(trough), 55], 8, 48));
+    expect(steps.at(-1)?.direction).toBe(direction);
   });
 
   it.each([
     { tail: [10, 10, 10, 10, 10] },
-    { tail: [10, 15, 13, 12, 10] },
-    { tail: [10, 18, 1, 19] },
+    { tail: [10, 14, 13, 12, 10] },
+    { tail: [10, 14, 13, 12, 12] },
+    { tail: [15, 8, 6, 4, 4, 4, 4, 3] },
   ])('requires a confirmed rise after a pause, even with 48px of tail movement ($tail)', ({ tail }) => {
-    const steps = sequence(sample(0, 55), sample(104, 10), ...tail.map((dx, i) => sample(160 + i * 8, dx)));
+    const steps = sequence(...ticks([55, 40, 25, 16, 10]), ...ticks(tail, 8, 120));
     expect(steps.filter(s => s.direction).map(s => s.direction)).toEqual([1]);
   });
 
-  it.each([sample(128, 1), sample(128, -2), sample(128, 0), sample(128, 1, 30)])(
+  it('keeps a steady tail locked across a lift even at the 14px flick threshold', () => {
+    const steps = sequence(...ticks([55, 40, 25, 16, 14]), ...ticks([14, 14, 14, 14], 16, 120));
+    for (const step of steps.slice(-4)) expect(step).toMatchObject({ state: { phase: 'locked' }, direction: 0 });
+  });
+
+  it.each([sample(88, 1), sample(88, -2), sample(88, 0), sample(88, 1, 30)])(
     'discards a tentative ramp interrupted by ($deltaX, $deltaY)', interruption => {
       const steps = sequence(
-        sample(0, 55), sample(96, 1), sample(120, 9), interruption, sample(136, 39), sample(144, 9),
+        ...ticks([55, 30, 16, 8, 1, 9]), interruption, sample(96, 39), sample(104, 9),
       );
-      expect(steps.map(s => s.direction)).toEqual([1, 0, 0, 0, 0, 1]);
+      expect(steps.slice(-4).map(s => s.direction)).toEqual([0, 0, 0, 1]);
     },
   );
 
-  it('ignores a surge before 120ms and its continuing momentum after the cooldown', () => {
-    const steps = sequence(sample(0, 55), sample(50, 8), sample(90, 1), sample(119, 50), sample(135, 49));
-    expect(steps.map(s => s.direction)).toEqual([1, 0, 0, 0, 0]);
+  it('ignores a surge at 79ms and its continuing momentum after the cooldown', () => {
+    const steps = sequence(...ticks([55, 30, 16, 8, 1]), sample(79, 50), sample(95, 49));
+    expect(steps.map(s => s.direction)).toEqual([1, 0, 0, 0, 0, 0, 0]);
   });
 
-  it('rearms on a single 14px flick at 120ms, even if the next tick is small', () => {
-    const steps = sequence(sample(0, 55), sample(96, 7), sample(120, 14), sample(128, 2), sample(136, 32));
-    expect(steps.map(s => s.direction)).toEqual([1, 0, 0, 0, 1]);
+  it.each([{ trough: 1, direction: 1 }, { trough: 6, direction: 1 }, { trough: 8, direction: 0 }])(
+    'requires a strong surge for a single 14px flick at 80ms over a $trough px tail', ({ trough, direction }) => {
+      const steps = sequence(...ticks([55, 30, 16, 10, trough, 14, 2, 32]));
+      expect(steps.map(s => s.direction)).toEqual([1, 0, 0, 0, 0, 0, 0, direction]);
+    },
+  );
+
+  it('uses a 4ms minimum interval for events with duplicate timestamps', () => {
+    const steps = sequence(sample(0, 24), sample(0, 24));
+    expect(steps[1].state).toMatchObject({ phase: 'locked', peakSpeed: 6, troughSpeed: 6 });
   });
 
   it('includes both axes of the new ramp when checking horizontal intent', () => {
     const steps = sequence(
-      sample(0, 55), sample(96, 1), sample(120, 9, 8), sample(128, 9, 5),
-      sample(136, 30, 23), sample(144, 3),
+      ...ticks([55, 30, 16, 8, 1]), sample(80, 9, 8), sample(88, 9, 5),
+      sample(96, 30, 23), sample(104, 3),
     );
-    expect(steps[4]).toMatchObject({ direction: 0, consume: false });
-    expect(steps[5].direction).toBe(1);
+    expect(steps.at(-2)).toMatchObject({ direction: 0, consume: false });
+    expect(steps.at(-1)?.direction).toBe(1);
   });
 
-  it('resets both a lock and a partial swipe only after more than 180ms of quiet', () => {
-    const steps = sequence(sample(0, 48), sample(180, 48), sample(361, 48), sample(550, 40), sample(731, 8));
-    expect(steps.map(s => s.direction)).toEqual([1, 0, 1, 0, 0]);
+  it('keeps the lock for 85ms after the last horizontal tick and expires it at 86ms', () => {
+    const steps = sequence(sample(0, 48), sample(16, 48), sample(101, 48), sample(187, 48));
+    expect(steps.map(s => s.direction)).toEqual([1, 0, 0, 1]);
+    expect(steps.at(-1)?.state).toMatchObject({ peakSpeed: 48 / 16 });
+  });
+
+  it('buffers a lift during cooldown and counts its onset once confirmed after cooldown', () => {
+    const steps = sequence(sample(0, 48), sample(76, 12), sample(84, 36));
+    expect(steps.map(s => s.direction)).toEqual([1, 0, 1]);
+  });
+
+  it('keeps a partial swipe for 180ms and resets it at 181ms', () => {
+    const steps = sequence(sample(0, 40), sample(180, 8), sample(361, 40), sample(542, 8));
+    expect(steps.map(s => s.direction)).toEqual([0, 1, 0, 0]);
   });
 
   it('ignores small rebounds but counts the first 14px of an opposite flick immediately', () => {
@@ -223,14 +466,45 @@ describe('stepDeckSwipe', () => {
     expect(tail).toMatchObject({ direction: 0, consume: true });
   });
 
-  it('expires the lock 180ms after the last horizontal event even while reading vertically', () => {
+  it.each([{ dy: 15, lastEventAt: 16 }, { dy: 15.1, lastEventAt: 0 }])(
+    'only extends a lock up to the 1.5 diagonal boundary (10, $dy)', ({ dy, lastEventAt }) => {
+      const [, bend] = sequence(sample(0, 56), sample(16, 10, dy));
+      expect(bend).toMatchObject({ state: { phase: 'locked', lastEventAt }, direction: 0, consume: false });
+    },
+  );
+
+  it('expires the lock after 85ms without horizontal input even while reading vertically', () => {
     const [locked, vertical, drift, stationary, next] = sequence(
-      sample(0, 48), sample(100, 0, 70), sample(170, -15, 60), sample(180, 0), sample(181, 48),
+      sample(0, 48), sample(16, 0, 70), sample(48, -15, 60), sample(85, 0), sample(86, 48),
     );
     for (const step of [vertical, drift, stationary]) {
       expect(step).toEqual({ state: locked.state, direction: 0, consume: false });
     }
     expect(next.direction).toBe(1);
+  });
+
+  it.each(cycles)('passes the diagonal bend of a $swipe stroke through without rearming', ({ sign }) => {
+    const events = [
+      sample(0, 25, 12), sample(16, 25, 14), sample(32, 12, 13), sample(48, 11, 12),
+      sample(64, 10, 11), sample(80, 9, 10), sample(96, 20, 10), sample(112, 18, 8), sample(128, 15, 6),
+    ];
+    const steps = sequence(...events.map(({ timeStamp, deltaX, deltaY }) => sample(timeStamp, sign * deltaX, deltaY)));
+    expect(steps.map(s => s.direction)).toEqual([0, sign, 0, 0, 0, 0, 0, 0, 0]);
+    expect(steps.map(s => s.consume)).toEqual([true, true, false, false, false, false, true, true, true]);
+    for (const [i, step] of steps.entries()) {
+      if (i > 0) expect(step.state).toMatchObject({ phase: 'locked', lastEventAt: events[i].timeStamp });
+    }
+  });
+
+  it.each(cycles)('counts a second $swipe flick after a tiny diagonal tail', ({ sign }) => {
+    const events = [
+      ...ticks([55, 65, 54, 39, 26, 18, 10, 6, 3]), sample(144, 2, 3),
+      ...ticks([55, 65, 54, 39, 26], 16, 160),
+    ];
+    const steps = sequence(...events.map(({ timeStamp, deltaX, deltaY }) => sample(timeStamp, sign * deltaX, deltaY)));
+    expect(steps[9]).toMatchObject({ state: { phase: 'locked', lastEventAt: 144 }, consume: false });
+    expect(steps.flatMap((step, i) => step.direction ? [[events[i].timeStamp, step.direction]] : []))
+      .toEqual([[0, sign], [160, sign]]);
   });
 
   it('starts a new gesture if time goes backwards during tracking or a lock', () => {
@@ -309,16 +583,41 @@ describe('EvidenceDrawer wheel gestures', () => {
     expect(seen).toEqual(fronts);
   });
 
-  it('cycles source → ai → cuts → source in one continuous wheel stream', async () => {
-    let timeStamp = 0;
-    expect(front()).toBe('source');
-    for (const card of ['ai', 'cuts', 'source']) {
-      for (const dx of flick60Hz) {
-        expect(await wheel(timeStamp, dx)).toBe(true);
-        expect(front()).toBe(card);
-        timeStamp += 16;
+  describe.each(cycles)('trackpad $swipe', ({ sign, fronts }) => {
+    it.each(trackpadCases)('$name', async ({ events, flipTimes }) => {
+      let index = 0;
+      expect(front()).toBe(fronts[index]);
+      for (const { timeStamp, deltaX } of events) {
+        const consumed = await wheel(timeStamp, sign * deltaX);
+        if (timeStamp >= flipTimes[0]) expect(consumed).toBe(true);
+        if (flipTimes.includes(timeStamp)) index++;
+        expect(front(), `front at ${timeStamp}ms`).toBe(fronts[index]);
       }
-    }
+    });
+
+    it('clears the lock on pointerdown inside the front card', async () => {
+      await wheel(0, sign * 48);
+      expect(front()).toBe(fronts[1]);
+      const card = deck.querySelector('[data-deck-card][data-pos="0"]')!;
+      card.addEventListener('pointerdown', event => event.stopPropagation(), { once: true });
+      await act(async () => {
+        card.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      });
+      expect(front()).toBe(fronts[1]);
+      await wheel(8, sign * 48);
+      expect(front()).toBe(fronts[2]);
+    });
+  });
+
+  it('drops partial wheel progress on a tap', async () => {
+    await wheel(0, 36);
+    await act(async () => {
+      deck.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }));
+    });
+    await wheel(8, 12);
+    expect(front()).toBe('source');
+    await wheel(16, 36);
+    expect(front()).toBe('ai');
   });
 
   it('leaves vertical reading and already handled wheels alone', async () => {
@@ -327,6 +626,14 @@ describe('EvidenceDrawer wheel gestures', () => {
     body.addEventListener('wheel', e => e.preventDefault(), { once: true });
     await wheel(20, 60, 0, body);
     expect(front()).toBe('source');
+  });
+
+  it('flips over a clipped .sb-fan-body even if its content is wider than the viewport', async () => {
+    const body = deck.querySelector<HTMLElement>('.sb-fan-body')!;
+    body.style.overflowX = 'hidden';
+    Object.defineProperties(body, { scrollWidth: { value: 300 }, clientWidth: { value: 100 } });
+    expect(await wheel(0, 60, 0, body)).toBe(true);
+    expect(front()).toBe('ai');
   });
 
   it('prevents browser navigation on the first horizontal wheel before the card flips', async () => {

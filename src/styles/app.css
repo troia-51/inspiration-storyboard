@@ -2573,6 +2573,7 @@ html, body, #root {
 
 .sb-fan-body {
   padding: 22px 28px 30px;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
