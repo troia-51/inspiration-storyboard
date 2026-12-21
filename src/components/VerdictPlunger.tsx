@@ -5,66 +5,80 @@ interface VerdictPlungerProps {
   itemId: string;
   verdict: Verdict;
   onSetVerdict: (next: Verdict) => void;
+  scope?: 'source' | 'note';
   className?: string;
   alwaysVisible?: boolean;
 }
 
 const HOLD_REJECT_MS = 440;
+const label = 'Tap to highlight, hold to cross out';
 
 export const VerdictPlunger: React.FC<VerdictPlungerProps> = ({
   itemId,
   verdict,
   onSetVerdict,
+  scope = 'source',
   className = '',
   alwaysVisible = false,
 }) => {
   const [holdProgress, setHoldProgress] = useState<number | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
   const pointerHandledRef = useRef(false);
 
   useEffect(() => {
-    return () => {
-      if (rafRef.current !== null && typeof cancelAnimationFrame !== 'undefined') {
-        cancelAnimationFrame(rafRef.current);
-      }
-    };
-  }, []);
+    setHoldProgress(null);
+    pointerHandledRef.current = false;
+    return () => cleanupRef.current?.();
+  }, [itemId]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 || e.isPrimary === false) return;
-    pointerHandledRef.current = true;
     e.stopPropagation();
     e.preventDefault();
+    if (cleanupRef.current) return;
+    pointerHandledRef.current = true;
+    const { currentTarget: target, pointerId } = e;
+    try { target.setPointerCapture?.(pointerId); } catch {}
+    let frame: number | undefined;
     const t0 = performance.now();
     let heldRejected = false;
     setHoldProgress(0);
 
     const tick = (now: number) => {
-      const elapsed = now - t0;
+      const elapsed = Math.max(0, now - t0);
       const frac = Math.min(1, elapsed / HOLD_REJECT_MS);
       setHoldProgress(frac);
       if (elapsed >= HOLD_REJECT_MS) {
         heldRejected = true;
-        rafRef.current = null;
+        frame = undefined;
         setHoldProgress(null);
         onSetVerdict('reject');
         return;
       }
-      rafRef.current = requestAnimationFrame(tick);
+      frame = requestAnimationFrame(tick);
     };
     if (typeof requestAnimationFrame !== 'undefined') {
-      rafRef.current = requestAnimationFrame(tick);
+      frame = requestAnimationFrame(tick);
     }
 
-    const finish = (cancelled: boolean) => {
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onCancel);
-      if (rafRef.current !== null && typeof cancelAnimationFrame !== 'undefined') {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
+    const cleanup = () => {
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('blur', finish);
+      target.removeEventListener?.('lostpointercapture', finish);
+      try { target.releasePointerCapture?.(pointerId); } catch {}
+      if (frame !== undefined && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(frame);
       setHoldProgress(null);
-      if (cancelled || heldRejected) return;
+      pointerHandledRef.current = false;
+      cleanupRef.current = null;
+    };
+    const finish = (ev: Event) => {
+      if ('pointerId' in ev && ev.pointerId !== pointerId) return;
+      cleanup();
+      if (ev.type !== 'pointerup') return;
+      // The click following this release must not toggle the verdict a second time.
+      pointerHandledRef.current = true;
+      if (heldRejected) return;
       const elapsed = performance.now() - t0;
       if (elapsed >= HOLD_REJECT_MS) {
         onSetVerdict('reject');
@@ -74,10 +88,11 @@ export const VerdictPlunger: React.FC<VerdictPlungerProps> = ({
       }
     };
 
-    const onUp = () => finish(false);
-    const onCancel = () => finish(true);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onCancel);
+    cleanupRef.current = cleanup;
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    window.addEventListener('blur', finish);
+    target.addEventListener?.('lostpointercapture', finish);
   };
 
   const cls = [
@@ -95,16 +110,18 @@ export const VerdictPlunger: React.FC<VerdictPlungerProps> = ({
     <button
       type="button"
       className={cls}
-      data-source-plunger={itemId}
-      aria-label="Tap to highlight, hold to cross out"
-      title="Tap: Highlight / Board · Hold: Red Cross"
+      data-source-plunger={scope === 'source' ? itemId : undefined}
+      data-note-plunger={scope === 'note' ? itemId : undefined}
+      data-verdict-plunger={itemId}
+      aria-label={label}
+      title={scope === 'note' ? label : 'Tap: Highlight / Board · Hold: Red Cross'}
       onPointerDown={handlePointerDown}
       onClick={e => {
         e.stopPropagation();
-        if (pointerHandledRef.current) {
-          pointerHandledRef.current = false;
-          return;
-        }
+        const handled = pointerHandledRef.current;
+        pointerHandledRef.current = false;
+        // Capture can be lost before a pointer click arrives. Keyboard clicks have zero detail.
+        if (e.detail !== 0 && (handled || 'pointerId' in e.nativeEvent)) return;
         onSetVerdict(verdict === 'none' ? 'keep' : 'none');
       }}
     >

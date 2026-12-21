@@ -98,7 +98,7 @@ interface StoryboardCanvasProps {
   onUndoStroke?: () => void;
   undoLabel?: string;
   canUndoStroke?: boolean;
-  onCycleVerdict?: (itemId: string, next: Verdict) => void;
+  onCycleVerdict?: (nodeId: string, next: Verdict) => void;
   onToggleInbox: () => void;
   onPickVaultFile?: () => void;
   onDropVaultFiles?: (dataTransfer: DataTransfer | null, worldPos: { x: number; y: number }) => void;
@@ -502,7 +502,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       );
     }
     for (const note of board.judgmentNotes) {
-      map.set(note.id, `j:${note.width}\0${note.text}`);
+      map.set(note.id, `j:${note.width}\0${note.text}\0${note.verdict ?? ''}`);
     }
     return map;
   }, [board.items, board.aiNotes, board.judgmentNotes]);
@@ -548,13 +548,15 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       }
     }
     for (const node of allNodes) {
-      if (Object.hasOwn(measuredState.heights, node.id) && sigMap.get(node.id) !== nodeSignatures.get(node.id)) {
+      const prevSig = sigMap.get(node.id);
+      if (overlayOpen && prevSig?.startsWith(`j:${node.width}\0`)) continue;
+      if (Object.hasOwn(measuredState.heights, node.id) && prevSig !== nodeSignatures.get(node.id)) {
         pruned ??= Object.assign(Object.create(null), measuredState.heights);
         delete pruned![node.id];
       }
     }
     return pruned ?? measuredState.heights;
-  }, [measuredState, board.id, allNodes, nodeSignatures, getValidCachedHeights]);
+  }, [measuredState, board.id, allNodes, nodeSignatures, getValidCachedHeights, overlayOpen]);
 
   // React keys the wrappers within three separate layers. Coordinates and
   // content can change without replacing any of those DOM elements.
@@ -574,6 +576,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     const changedIds: string[] = [];
     for (const node of allNodesRef.current) {
       const prevSig = sigMap.get(node.id);
+      if (overlayOpen && prevSig?.startsWith(`j:${node.width}\0`)) continue;
       const liveSig = nodeSignatures.get(node.id);
       if (prevSig !== undefined && prevSig !== liveSig) {
         changedIds.push(node.id);
@@ -597,7 +600,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     }
     const snapshot = heightCacheRef.current.merge(board.id, patch, liveIds);
     setMeasuredState({ boardId: board.id, heights: snapshot });
-  }, [board.id, nodeSignatures]);
+  }, [board.id, nodeSignatures, overlayOpen]);
 
   useEffect(() => {
     const root = containerRef.current;
@@ -1744,6 +1747,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   };
 
   const startNodeDrag = (node: CanvasNode, e: React.PointerEvent, onTap?: () => void) => {
+    suppressClickRef.current = false;
     if (e.button !== 0 || e.isPrimary === false || overlayOpen) return;
     if (effectiveTool === 'pan' || isCanvasSketchTool(effectiveTool)) return;
     if (effectiveTool === 'stamp' && editable) {
@@ -1813,7 +1817,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     target.setPointerCapture?.(e.pointerId);
     const activePointerId = e.pointerId;
     const [downWorldX, downWorldY] = clientToWorldExact(e.clientX, e.clientY);
-    suppressClickRef.current = false;
     dragNodeRef.current = {
       id: node.id,
       boardId: activeBoardIdRef.current,
@@ -1898,19 +1901,16 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         cancelActiveNodeDrag();
         return;
       }
-      const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
-      const nextX = Math.round(wx - d.grabOffsetX);
-      const nextY = Math.round(wy - d.grabOffsetY);
-      const liveBoxes = didMove ? buildLiveNodeBoxes({ id: d.id, x: nextX, y: nextY }) : null;
-      const targetParentId =
-        didMove && liveBoxes
-          ? resolveDropTarget(d.id, nextX, nextY, ev.clientX, ev.clientY, liveBoxes)
-          : null;
-      // A captured release can also dispatch a click on the same aside.
+      // A captured release can also dispatch a click on the same node.
       if (didMove || onTap) suppressClickRef.current = true;
       cleanup();
       if (didMove) {
-        if (targetParentId && liveBoxes && onReparentNode) {
+        const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
+        const nextX = Math.round(wx - d.grabOffsetX);
+        const nextY = Math.round(wy - d.grabOffsetY);
+        const liveBoxes = buildLiveNodeBoxes({ id: d.id, x: nextX, y: nextY });
+        const targetParentId = resolveDropTarget(d.id, nextX, nextY, ev.clientX, ev.clientY, liveBoxes);
+        if (targetParentId && onReparentNode) {
           const accepted = onReparentNode(targetParentId, d.id, liveBoxes, d.boardId);
           if (accepted === false) {
             onMoveNodeRef.current(d.id, d.ox, d.oy, true, d.boardId);
@@ -2331,6 +2331,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               connectingFrom={connectFrom === note.id}
               onPointerDown={(e, onTap) => startNodeDrag(note, e, onTap)}
               onChangeText={text => onUpdateJudgmentNote(note.id, text)}
+              onSetVerdict={canQuickEdit && onCycleVerdict ? next => onCycleVerdict(note.id, next) : undefined}
               onDelete={canQuickEdit ? () => onDeleteNode(note.id) : undefined}
             />
           </div>

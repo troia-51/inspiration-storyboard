@@ -4,7 +4,7 @@ Dedicated reading and editing modal (`[data-note-inspector]`) for pink margin no
 
 ## Sub-features
 
-- judgment-note-editor: clicking a pink note opens `[data-note-inspector][data-note-kind="judgment"]` with `.sb-note-inspector-input` auto-focused for live editing.
+- judgment-note-editor: clicking a pink note opens `[data-note-inspector][data-note-kind="judgment"]` with `.sb-note-inspector-input` focused once post-commit for live editing, a top-center `VerdictPlunger` (`[data-note-plunger]`, synced to `data-verdict`), and zero `ResizeObserver` / forced-reflow errors as the canvas mirror grows or shrinks.
 - ai-read-viewer: clicking a lavender AI note opens `[data-note-inspector][data-note-kind="ai"]` in read-only mode (`.sb-note-breakdown`, zero `<textarea>`).
 - ai-commentary-edit: in editable desktop mode, `Edit` switches AI commentary to a draft `<textarea>` with explicit `Cancel` and `Save` actions.
 - linked-source-jump: when linked to a source card, `Linked card →` (`aria-label="Open linked card"`) transitions directly into `EvidenceDrawer`.
@@ -18,7 +18,7 @@ Click any lavender AI card or pink margin note on the canvas (or in mobile strea
 ## Driving it with Playwright & Vitest
 
 ```bash
-npm test -- tests/round16-noteInspector.test.ts tests/round16-blindspots.test.ts
+npm test -- tests/marginNoteParity.test.ts tests/round16-noteInspector.test.ts tests/round16-blindspots.test.ts
 npm run verify   # opens guide-read (AI, 0 textareas, 115% zoom) and pink-poteto (auto-focused edit, Esc commit & blur)
 ```
 
@@ -27,6 +27,8 @@ npm run verify   # opens guide-read (AI, 0 textareas, 115% zoom) and pink-poteto
 
 ## Gotchas
 
+- Scope `[data-note-plunger]` to `[data-note-inspector]` or the canvas because both can be mounted while editing; AI and read-only inspectors omit the plunger.
+- `JudgmentNoteView` auto-sizes via a pure CSS grid mirror (`.sb-judgment-grow` / `.sb-judgment-mirror`) without `ResizeObserver` or JS `scrollHeight` reads; verify live edits grow and shrink cleanly with zero `ResizeObserver loop` errors.
 - `NoteInspector` intercepts `Esc`, `Tab` focus-trap, and `+`/`-`/`0` in capture phase (`useInspectorKeys`); `App` returns early on `overlay.kind === 'note'`.
 - `Editable` is forced `false` on mobile (`editable && !isMobile`), so mobile stream opens notes read-only with no `Locate on board` or `Remove from Board` buttons.
 - Pressing `Esc` during IME composition (`isComposing` / `keyCode === 229`) stops propagation without closing the inspector so the user can cancel the IME candidate first.

@@ -1,8 +1,9 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { DEFAULT_INSPECTOR_ZOOM } from '../core/noteInspector';
-import type { AINoteCard, CanvasItem, JudgmentNoteCard } from '../core/types';
+import type { AINoteCard, CanvasItem, JudgmentNoteCard, Verdict } from '../core/types';
 import { InspectorClose, useInspectorKeys, ZoomControls } from './InspectorControls';
 import { breakdownRows, commentaryParagraphs } from './NoteCard';
+import { VerdictPlunger } from './VerdictPlunger';
 
 interface NoteInspectorProps {
   note: AINoteCard | JudgmentNoteCard;
@@ -12,13 +13,14 @@ interface NoteInspectorProps {
   onClose: () => void;
   onLocateOnBoard?: () => void;
   onChangeText?: (value: string) => void;
+  onSetVerdict?: (verdict: Verdict) => void;
   onUpdateAINoteCommentary?: (value: string) => void;
   onDelete?: () => void;
 }
 
 export function NoteInspector({
   note, editable, linkedSource, onJumpToSource, onClose, onLocateOnBoard,
-  onChangeText, onUpdateAINoteCommentary, onDelete,
+  onChangeText, onSetVerdict, onUpdateAINoteCommentary, onDelete,
 }: NoteInspectorProps) {
   const dialog = useRef<HTMLElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -27,11 +29,14 @@ export function NoteInspector({
   const dockId = useId();
   const [zoom, setZoom] = useState(DEFAULT_INSPECTOR_ZOOM);
   const [draft, setDraft] = useState<string | null>(null);
-  const noteKind = 'text' in note ? 'judgment' : 'ai';
+  const isJudgment = 'text' in note;
+  const noteKind = isJudgment ? 'judgment' : 'ai';
+  const verdict = isJudgment ? note.verdict ?? 'none' : undefined;
   const editingAI = editable && Boolean(onUpdateAINoteCommentary) && draft !== null;
 
-  useLayoutEffect(() => {
-    (input.current ?? dialog.current)?.focus({ preventScroll: true });
+  useEffect(() => {
+    const target = input.current ?? dialog.current;
+    if (target && target.ownerDocument.activeElement !== target) target.focus({ preventScroll: true });
   }, [editingAI, editable]);
 
   useInspectorKeys(dialog, setZoom, {
@@ -45,7 +50,6 @@ export function NoteInspector({
   const editor = (value: string, label: string, onChange: (text: string) => void) => (
     <textarea
       ref={input}
-      autoFocus
       className="sb-note-inspector-input"
       aria-label={label}
       placeholder={noteKind === 'judgment' ? 'Write your take, trade-off, or next test...' : 'Add commentary...'}
@@ -67,11 +71,22 @@ export function NoteInspector({
       className="sb-note-inspector"
       data-note-inspector
       data-note-kind={noteKind}
+      data-verdict={verdict}
       style={{ '--sb-inspector-zoom': zoom } as CSSProperties}
     >
       <span id={labelId} className="sb-sr-only">
         {noteKind === 'judgment' ? 'My note' : 'Collaborator read'}
       </span>
+      {verdict !== undefined && editable && onSetVerdict && (
+        <VerdictPlunger
+          itemId={note.id}
+          verdict={verdict}
+          onSetVerdict={onSetVerdict}
+          scope="note"
+          className="sb-modal-plunger"
+          alwaysVisible
+        />
+      )}
       <header className="sb-note-inspector-head">
         <div className="sb-fan-tab-left">
           <span className="sb-note-badge">{noteKind === 'judgment' ? 'MY NOTE' : 'COLLABORATOR READ'}</span>

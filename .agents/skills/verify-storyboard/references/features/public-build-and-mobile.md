@@ -18,7 +18,7 @@ Build with `npm run build`, serve with `npm run preview` (`http://127.0.0.1:4173
 ## Driving it with Playwright & Vitest
 
 ```bash
-npm test -- tests/publishFilter.test.ts tests/localApiPlugin.test.ts tests/store.test.ts
+npm test -- tests/marginNoteParity.test.ts tests/publishFilter.test.ts tests/localApiPlugin.test.ts tests/store.test.ts
 npm run build && npm run verify   # verifies desktop 1440x900 PUBLIC isolation + mobile 390x844 MobileStream search & overflow
 ```
 
@@ -27,6 +27,7 @@ npm run build && npm run verify   # verifies desktop 1440x900 PUBLIC isolation +
 
 ## Gotchas
 
+- Published margin notes preserve `keep` and `reject` marks (omitting `verdict` when unmarked) in read-only mode, while notes attached to private `vaultLink` cards stay stripped regardless of verdict.
 - `vite preview` serves the last `dist/` output; always run `npm run build` after any `src/` or `content/` change before verifying preview.
 - In `dev` mode (`import.meta.env.DEV`), `loadWorkspace()` hits `/__local/workspace` first; only production builds fall back to `/public-data.json`.
 - `MobileStream` forces `editable={false}` on both `EvidenceDrawer` and `NoteInspector` even in local dev mode (`window.innerWidth < 768`).
