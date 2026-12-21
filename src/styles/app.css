@@ -1905,6 +1905,10 @@ html, body, #root {
   user-select: none;
 }
 
+.sb-judgment-grow:has(> .sb-judgment-input:placeholder-shown) > .sb-judgment-mirror::before {
+  content: 'Write your take, trade-off, or next test...';
+}
+
 .sb-judgment-grow > .sb-judgment-input {
   height: 100%;
 }
@@ -1927,6 +1931,7 @@ html, body, #root {
 }
 
 .sb-judgment-text {
+  min-height: 56px;
   margin: 0;
   font-family: var(--hand);
   font-style: italic;

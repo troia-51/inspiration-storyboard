@@ -26,6 +26,7 @@ export function NoteInspector({
   const composing = useRef(false);
   const labelId = useId();
   const dockId = useId();
+  const editorLabelId = useId();
   const [zoom, setZoom] = useState(DEFAULT_INSPECTOR_ZOOM);
   const [draft, setDraft] = useState<string | null>(null);
   const isJudgment = 'text' in note;
@@ -47,17 +48,20 @@ export function NoteInspector({
   });
 
   const editor = (value: string, label: string, onChange: (text: string) => void) => (
-    <textarea
-      ref={input}
-      className="sb-note-inspector-input"
-      aria-label={label}
-      placeholder={noteKind === 'judgment' ? 'Write your take, trade-off, or next test...' : 'Add commentary...'}
-      value={value}
-      onChange={e => onChange(e.target.value)}
-      onCompositionStart={() => { composing.current = true; }}
-      onCompositionEnd={() => { composing.current = false; }}
-      onBlur={() => { composing.current = false; }}
-    />
+    <>
+      <span id={editorLabelId} className="sb-sr-only">{label}</span>
+      <textarea
+        ref={input}
+        className="sb-note-inspector-input"
+        aria-labelledby={editorLabelId}
+        placeholder={noteKind === 'judgment' ? 'Write your take, trade-off, or next test...' : 'Add commentary...'}
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
+        onBlur={() => { composing.current = false; }}
+      />
+    </>
   );
 
   return (
