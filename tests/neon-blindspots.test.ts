@@ -1,7 +1,6 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runInNewContext } from 'node:vm';
 import {
   act, Children, createElement, isValidElement, StrictMode, useLayoutEffect,
   type ComponentProps, type ElementType, type FC, type ReactElement, type ReactNode,
@@ -20,8 +19,6 @@ import { MobileStream } from '../src/components/MobileStream';
 import { AINoteView, JudgmentNoteView } from '../src/components/NoteCard';
 import { SourceCard } from '../src/components/SourceCard';
 import { CardActionShell } from '../src/components/CardActionShell';
-import { RubberHoseStage } from '../src/components/RubberHoseStage';
-import { MARGIN_NOTE_CAST, type MarginCharacterKind } from '../src/core/characterCast';
 import type { DeckCardId } from '../src/core/indexDeck';
 import { addStroke, createBoard, filterItemsForStream, promoteInboxItemToBoard } from '../src/core/store';
 import { isSiteConfig, isValidBoardSlug, validateBoardDocument } from '../src/core/types';
@@ -381,12 +378,8 @@ function selectBoard(app: Editor, index: number) {
   return click(app.all('button').filter(b => b.className?.startsWith('sb-board-tab'))[index]);
 }
 
-function attachToast(app: Editor) {
-  let visible: string | null = null;
-  const show = vi.fn((message: string) => { visible = message; });
-  const hide = vi.fn(() => { visible = null; });
-  Object.assign(app.one(RubberHoseStage).toastRef, { current: { show, hide } });
-  return { show, hide, message: () => visible };
+function actionMessage(app: Editor) {
+  return app.all('span').find(el => el.className === 'sb-action-status')?.children;
 }
 
 describe('workspace top bar', () => {
@@ -667,7 +660,6 @@ describe('desktop shortcuts and pink notes', () => {
 
   it('leaves modified and repeating N alone while a tool or Inbox is active', async () => {
     const app = await editor();
-    const { show, hide } = attachToast(app);
     await keyDown('p');
     for (const init of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }, { shiftKey: true }]) {
       expect((await keyDown('n', init)).defaultPrevented).toBe(false);
@@ -679,13 +671,11 @@ describe('desktop shortcuts and pink notes', () => {
     expect(app.one(InboxPanel).open).toBe(true);
     expect(app.canvas().board.judgmentNotes).toHaveLength(1);
     expect(app.save).not.toHaveBeenCalled();
-    expect(show).not.toHaveBeenCalled();
-    expect(hide).not.toHaveBeenCalled();
+    expect(actionMessage(app)).toBeUndefined();
   });
 
   it.each(['n', 'N'])('adds once per bare %s press on the current board', async key => {
     const app = await editor([board('alpha'), board('beta')]);
-    const { show, hide } = attachToast(app);
     for (const target of [{ tagName: 'INPUT' }, { tagName: 'TEXTAREA' }, { isContentEditable: true }]) {
       expect((await keyDown(key, {}, target)).defaultPrevented).toBe(false);
     }
@@ -700,7 +690,7 @@ describe('desktop shortcuts and pink notes', () => {
       expect(app.canvas().board.judgmentNotes).toHaveLength(2);
       if (id === 'alpha') await selectBoard(app, 1);
     }
-    expect(show.mock.calls.length + hide.mock.calls.length).toBe(2);
+    expect(actionMessage(app)).toBeUndefined();
     expect(app.save.mock.calls.map(([b]) => [b.id, b.judgmentNotes.length])).toEqual([['alpha', 2], ['beta', 2]]);
   });
 
@@ -1097,206 +1087,12 @@ describe('canvas framing', () => {
   });
 });
 
-function installReactionFrames() {
-  Object.assign(window, {
-    requestAnimationFrame: (cb: FrameRequestCallback) => window.setTimeout(() => cb(16), 16),
-    cancelAnimationFrame: clearTimeout,
-  });
-}
-
-async function manualStage() {
-  const props: ComponentProps<typeof RubberHoseStage> = { toastRef: { current: null }, reaction: null };
-  const view = await mount(RubberHoseStage, () => props);
-  installReactionFrames();
-  async function play(kind: MarginCharacterKind) {
-    const cue = MARGIN_NOTE_CAST.find(c => c.kind === kind)!;
-    props.reaction = { seq: (props.reaction?.seq ?? 0) + 1, cue };
-    await view.refresh();
-    return cue;
-  }
-  return { ...view, play };
-}
-
-async function mountReactions(app: Editor) {
-  const toast = attachToast(app);
-  installReactionFrames();
-  const stage = await mount(RubberHoseStage, () => app.one(RubberHoseStage));
-  const pops = () => stage.all('div').filter(d => d.className?.split(' ').includes('sb-hose-mascot-pop'));
-
-  async function read(): Promise<MarginCharacterKind> {
-    await stage.refresh();
-    expect(stage.one('hose-toast').ref).toBe(app.one(RubberHoseStage).toastRef);
-    const { reaction } = app.one(RubberHoseStage);
-    if (!reaction) {
-      expect(pops()).toHaveLength(0);
-      expect(toast.message()).toBe(MARGIN_NOTE_CAST.find(c => c.kind === 'toast')!.caption);
-      return 'toast';
-    }
-    const { kind, caption } = reaction.cue;
-    expect(toast.message()).toBeNull();
-    expect(kind).not.toBe('toast');
-    expect(pops()).toMatchObject([{ 'data-mascot-kind': kind }]);
-    const actor = stage.one('div', d => d.className === 'sb-hose-mascot-actor');
-    const children = Children.toArray(actor.children).filter(isValidElement);
-    expect(children.map(child => child.type)).toEqual(['hose-' + kind]);
-    const captions = stage.all('span').filter(s => s.className === 'sb-hose-mascot-caption');
-    if (kind === 'tooltip') {
-      expect(captions).toHaveLength(0);
-      expect(stage.one('hose-tooltip').text).toBe(caption);
-    } else {
-      expect(captions.map(s => s.children)).toEqual([caption]);
-    }
-    return kind;
-  }
-  return { stage, toast, read, pops };
-}
-
-describe('Rubber Hose margin reactions', () => {
-  it('cycles two full bags on successive N presses with exactly one active reaction', async () => {
-    const app = await editor();
-    const { read, toast } = await mountReactions(app);
-    const seen: MarginCharacterKind[] = [];
-    for (let i = 0; i < 16; i++) {
-      await keyDown('n');
-      expect(app.canvas().board.judgmentNotes).toHaveLength(i + 2);
-      const kind = await read();
-      expect(kind).not.toBe(seen.at(-1));
-      seen.push(kind);
-    }
-    const cast = MARGIN_NOTE_CAST.map(c => c.kind).sort();
-    expect(seen.slice(0, 8).sort()).toEqual(cast);
-    expect(seen.slice(8).sort()).toEqual(cast);
-    expect(toast.show).toHaveBeenCalledTimes(2);
-  });
-
-  it('shares one bag across the toolbar, keyboard and board switches', async () => {
-    const c = await mountedCanvas([board('alpha'), board('beta')]);
-    const { read } = await mountReactions(c.app);
-    const seen = new Set<MarginCharacterKind>();
-    for (let i = 0; i < 8; i++) {
-      if (i === 4) await selectBoard(c.app, 1);
-      await c.refresh();
-      if (i % 2) await keyDown('n');
-      else await click(c.one('button', b => b['aria-label'] === 'Add margin note'));
-      seen.add(await read());
-    }
-    expect(seen.size).toBe(8);
-    expect(c.app.canvas().board.judgmentNotes).toHaveLength(5);
-    await selectBoard(c.app, 0);
-    expect(c.app.canvas().board.judgmentNotes).toHaveLength(5);
-  });
-
-  it('draws from the same cast for the Cuts + Margin Note button and keeps its source link', async () => {
-    const { app, drawer } = await sheet();
-    const { read } = await mountReactions(app);
-    await keyDown('3');
-    expectFront(drawer, 'cuts');
-    await click(drawer.one('button', b => b.children === '+ Margin Note'));
-    expect(app.canvas().board.judgmentNotes.at(-1)?.sourceItemId).toBe('post');
-    const first = await read();
-    await keyDown('n');
-    expect(await read()).not.toBe(first);
-  });
-
-  it('cancels stale timeouts, expires the current mascot and clears it for an unrelated toast', async () => {
-    const app = await editor();
-    const { stage, read, pops, toast } = await mountReactions(app);
-    vi.spyOn(Math, 'random').mockReturnValue(0);
-    const add = () => keyDown('n');
-    await add();
-    const first = await read();
-    expect(first).not.toBe('toast');
-    await advance(1500);
-    await add();
-    const second = await read();
-    expect(second).not.toBe('toast');
-    await advance(1200);
-    expect(await read()).toBe(second);
-    await advance(1500);
-    await stage.refresh();
-    expect(pops()).toHaveLength(0);
-    await add();
-    expect(await read()).not.toBe('toast');
-    await click(app.one('button', b => (b as Record<string, unknown>)['data-active-board-more'] === 'true'));
-    await click(app.one('button', b => b['aria-label'] === 'Mark Public'));
-    await stage.refresh();
-    expect(pops()).toHaveLength(0);
-    expect(toast.message()).toBe('Published to Public!');
-  });
-
-  it.each(['checkbox', 'slider', 'rating', 'progress'] as const)(
-    'mounts the %s reaction in React 19 after the bundled element has registered', async kind => {
-      // The hook probe alone cannot catch React writing props to a getter-only custom element.
-      const script = await readFile(new URL(`../public/rubber-hose-ui/${kind}.js`, import.meta.url), 'utf8');
-      class Host extends EventTarget {
-        attrs = new Map<string, string>();
-        getAttribute(key: string) { return this.attrs.get(key) ?? null; }
-        setAttribute(key: string, value: string) { this.attrs.set(key, String(value)); }
-      }
-      const registry = new Map<string, typeof Host>();
-      const RubberHose = { Base: Host, define: registry.set.bind(registry), addArt() {} };
-      runInNewContext(script, { window: { RubberHose } });
-      const tag = `hose-${kind}`;
-      const Control = registry.get(tag)!;
-      const stage = await manualStage();
-      await stage.play(kind);
-      const actor = stage.elements().find(el => el.type === tag);
-      expect(actor).toBeDefined();
-      const container = Object.assign(new EventTarget(), {
-        nodeType: 11,
-        ownerDocument: Object.assign(new EventTarget(), { createElement: () => new Control() }),
-        appendChild: vi.fn(), removeChild: vi.fn(),
-      });
-      const root = createRoot(container as unknown as DocumentFragment);
-      roots.push(root);
-      await act(async () => root.render(actor));
-      expect(container.appendChild).toHaveBeenCalledWith(expect.any(Control));
-    },
-  );
-
-  it('ignores a late element upgrade after the reaction has been replaced', async () => {
-    const stage = await manualStage();
-    let finish!: () => void;
-    const upgrade = new Promise<void>(resolve => { finish = resolve; });
-    const whenDefined = vi.fn(() => upgrade);
-    Object.assign(window, { customElements: { get: () => undefined, whenDefined } });
-    await stage.play('checkbox');
-    await stage.play('rating');
-    expect(whenDefined.mock.calls).toEqual([['hose-checkbox'], ['hose-rating']]);
-    const actor = { ready: true, set: vi.fn() };
-    Object.assign(stage.one('hose-rating').ref!, { current: actor });
-    await act(async () => finish());
-    expect(actor.set.mock.calls).toEqual([[0, true], [5]]);
-  });
-
-  it.each([
-    ['checkbox', [[false, true], [true]]],
-    ['slider', [[6, true], [94]]],
-    ['rating', [[0, true], [5]]],
-    ['toggle', [[false, true], [true]]],
-    ['progress', [[1]]],
-    ['button', []],
-    ['tooltip', []],
-  ] as const)('animates the %s actor once it is ready', async (kind, calls) => {
-    const view = await manualStage();
-    const cue = await view.play(kind);
-    const actor = { ready: false, set: vi.fn(), reset: vi.fn(), show: vi.fn(), impact: vi.fn(), text: '' };
-    Object.assign(view.one(`hose-${kind}`).ref!, { current: actor });
-    await advance(16);
-    expect([actor.set, actor.reset, actor.show, actor.impact].every(fn => !fn.mock.calls.length)).toBe(true);
-    actor.ready = true;
-    await advance(32);
-    expect(actor.set.mock.calls).toEqual(calls);
-    if (kind === 'progress') {
-      expect(actor.reset).toHaveBeenCalledOnce();
-      expect(actor.reset.mock.invocationCallOrder[0]).toBeLessThan(actor.set.mock.invocationCallOrder[0]);
-    }
-    if (kind === 'button') expect(actor.impact).toHaveBeenCalledOnce();
-    if (kind === 'tooltip') {
-      expect(actor.text).toBe(cue.caption);
-      expect(actor.show).toHaveBeenCalledOnce();
-    }
-  });
+it('keeps the source link on a note created from Cuts', async () => {
+  const { app, drawer } = await sheet();
+  await keyDown('3');
+  expectFront(drawer, 'cuts');
+  await click(drawer.one('button', b => b.children === '+ Margin Note'));
+  expect(app.canvas().board.judgmentNotes.at(-1)?.sourceItemId).toBe('post');
 });
 
 async function sheet(item: Partial<CanvasItem> = {}, mode: WorkspaceState['mode'] = 'local') {
@@ -1500,14 +1296,11 @@ describe('late completions and empty workspaces', () => {
     expect(app.save.mock.calls.at(-1)?.[0].judgmentNotes[0].text).toBe('final change');
   });
 
-  it('skips the N reaction and publish toggle when there is no board', async () => {
+  it('skips note creation and publish toggle when there is no board', async () => {
     const app = await editor([]);
-    const { show, hide } = attachToast(app);
     await keyDown('n');
     expect(app.save).not.toHaveBeenCalled();
-    expect(show).not.toHaveBeenCalled();
-    expect(hide).not.toHaveBeenCalled();
-    expect(app.one(RubberHoseStage).reaction).toBeNull();
+    expect(actionMessage(app)).toBeUndefined();
     expect(app.all('button').some(b => b.className?.includes('sb-pub-toggle'))).toBe(false);
   });
 });
@@ -1819,12 +1612,11 @@ describe('Sprint 2 drag onto parent', () => {
     local.judgmentNotes[0].sourceItemId = 'post';
     local.connections = [{ id: 'existing', fromId: 'post', toId: 'note' }];
     const c = await liveCanvas([local]);
-    const { show } = attachToast(c.app);
     const drag = await grabNote(c);
     await drag.move(90, 344);
     await drag.up(90, 220);
-    expect({ note: saved(c).judgmentNotes[0], loop: show.mock.calls.some(([msg]) => msg.includes('loop')) })
-      .toMatchObject({ note: { x: 90, y: 344 }, loop: false });
+    expect(saved(c).judgmentNotes[0]).toMatchObject({ x: 90, y: 344 });
+    expect(actionMessage(c.app)).not.toEqual(expect.stringContaining('loop'));
   });
 
   it.each(['pan', 'zoom'])('keeps the grabbed point under the pointer after wheel %s', async gesture => {
@@ -3712,12 +3504,11 @@ describe('Neon sketch history', () => {
     const disk = addStroke(app.save.mock.calls[0][0], replacement);
     expect(disk.strokes).toEqual([{ ...replacement, id: box.id }]);
     await pinAfterExternalEdit(app, disk);
-    const { show } = attachToast(app);
     await keyDown('z', { metaKey: true });
     expect(app.canvas().board.strokes).toContainEqual(disk.strokes![0]);
     expect(validateBoardDocument(app.canvas().board)).toBe(true);
     const restored = app.canvas().board.strokes!.some(s => s.kind === box.kind && s.seed === box.seed);
-    if (!restored) expect(show).not.toHaveBeenCalledWith('Restored erased sketch');
+    if (!restored) expect(actionMessage(app)).not.toBe('Restored erased sketch');
   });
 
   it('never deletes another tab’s replacement stroke through a stale add entry', async () => {

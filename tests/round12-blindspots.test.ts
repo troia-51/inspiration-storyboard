@@ -731,16 +731,9 @@ describe('Round 12 · confirmed order and the site write queue', () => {
 
   it('exposes the keyboard reorder confirmation to assistive technology', async () => {
     await openApp();
-    // The bundled hose-toast has role=status inside its shadow tree. Model the
-    // message after its animation while retaining the actual React ancestors.
-    const toast = container.one('hose-toast');
-    const status = new Host('span');
-    status.setAttribute('role', 'status');
-    toast.appendChild(status);
-    Object.assign(toast, { show: (message: string) => { status.textContent = message; } });
     await reorder();
     expect(order()).toEqual(swapped);
-    expect(status.text).toBe('Board order saved!');
+    expect(accessibleMessages()).toContain('Board order saved!');
     expect(accessibleMessages().join(' ')).toMatch(/board order|beta/i);
   });
 

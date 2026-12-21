@@ -64,7 +64,7 @@ Key contract details:
 ## 4. Verification Plan (`prove-it`)
 1. `npm test` (Vitest): all logic, fetcher, persistence, and publish-isolation tests pass (including regression tests GPT writes for any Neon blind spots).
 2. `npm run build`: clean TypeScript check + Vite static production bundle; verify `dist/public-data.json` contains zero Inbox items, zero `published: false` boards, and `dist/content/assets/` contains zero private-only assets.
-3. Playwright browser verification (`scripts/verify-prove-it.mjs`):
+3. Use `scripts/prove-it-ui.mjs` for local navigation and note layout checks. Run the remaining Playwright journeys separately.
    - Drives real local edit mode (load 5 real X cards, click card -> Evidence Drawer opens, toggle verdict, add pink judgment note, add arrow, paste/add Inbox item, reload -> persists).
    - Drives real production build preview (`vite preview`) at desktop `1440x900` (read-only, no edit controls, no drafts) and mobile `390x844` (switches to MobileStream cleanly).
    - Measures text bounding boxes (`getBoundingClientRect`) on visible canvas cards and SVG arrow labels, including a 3-fault synthetic calibration pass per `prove-it/references/measure-text.md`.

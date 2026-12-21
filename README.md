@@ -35,7 +35,7 @@
   - 去掉舊版厚重底部按鈕列與三檔滑桿，改用黃銅機械 **VerdictPlunger** 統一操作：輕點切換 **Highlight（金色重點）**／**普通模式**，長按切換 **Reject（經典手繪大紅叉）**。
   - 從右往左物理弧度撕紙手勢（無多餘提示小字）直接將卡片撕離畫布並退回 Inbox。
   - 支援逐字螢光筆摘錄原話到奶油黃拍紙簿與 5 粒 Rubber Hose 跳舞小星星評分（`<hose-rating>`），以及全系列卡面／筆記／燈箱 75% 至 180% 縮放（`⌘+`/`⌘-`/`⌘0`）。
-- **單鍵 `N` 新增個人便簽與 Excalidraw 快捷鍵角標**：直接按 `N` 新增個人便簽（保留 `⌘N` 畀 Obsidian 原生開新筆記），工具列 12 粒單鍵工具右下角帶柔和快捷鍵提示，每次新增便簽都會經非重複洗牌班底（`characterCast.ts`）喺左下角輪換彈出唔同嘅 1930 年代手繪動畫角色。
+- **單鍵 `N` 新增個人便簽與 Excalidraw 快捷鍵角標**：直接按 `N` 新增個人便簽（保留 `⌘N` 畀 Obsidian 原生開新筆記），工具列 12 粒單鍵工具右下角帶柔和快捷鍵提示。
 - **Manila Folder 私人 Inbox（`InboxPanel`）**：按 `I` 或工具列開啟即自動聚焦輸入框，連續 `Drop` 網址後保持聚焦；支援從卡片或 `Pin` 直接拖放到畫布指定位置，刪除 Inbox 項目設有防誤觸確認步驟。
 
 ### 5. 完整決策記錄畫板（`Build Log & Decisions`）
@@ -67,7 +67,7 @@ npm run dev      # 啟動本機編輯器（預設 http://127.0.0.1:5174）
 | `npm run build:all` | 一次過檢查型別並建置 Web 靜態站與 Obsidian 插件 |
 | `node scripts/install-obsidian-vault.mjs "<Vault 路徑>"` | 安全安裝或更新 Obsidian 插件至指定 Vault（絕唔覆蓋已有 `.storyboard.md` 同 `data.json`） |
 | `node scripts/prove-it-ui.mjs` | 用真實 Chrome 檢查 `1440`／`1024`／`820` 視窗文字邊界、Inbox 零重疊、右鍵選單與切板耗時並輸出 `proof/round23/` 截圖 |
-| `npm run verify` | 執行 `scripts/verify-prove-it.mjs` 全流程真實 Chrome 互動驗證 |
+| `node scripts/prove-it-ui.mjs <local-url>` | 用 Chrome 檢查已啟動嘅本機開發版，量度三個視窗尺寸嘅導覽列同便簽選單 |
 | `npm run preview` | 預覽 `dist/` 靜態公開站（`http://127.0.0.1:4173`） |
 
 ## 目錄結構
@@ -91,7 +91,7 @@ npm run dev      # 啟動本機編輯器（預設 http://127.0.0.1:5174）
 │   ├── scope-obsidian-css.mjs       # 將樣式安全封裝至 .sb-obsidian-root 避免影響 Obsidian 介面
 │   ├── install-obsidian-vault.mjs   # 安全部署插件與初始化示範畫板至本機 Vault
 │   ├── prove-it-ui.mjs              # 多尺寸真實 Chrome 文字量測、切板耗時與截圖驗證
-│   ├── verify-prove-it.mjs          # 端對端 Chrome 互動與 Rubber Hose 驗證
+│   ├── prove-it-ui.mjs              # Chrome 互動與版面驗證
 │   ├── bombadil-fuzz.mjs            # Bombadil 式隨機 UI 性質亂點測試
 │   └── seed-real-x.mjs              # 真實 X 種子資料擷取腳本
 ├── src/
@@ -118,7 +118,6 @@ npm run dev      # 啟動本機編輯器（預設 http://127.0.0.1:5174）
 │   │   ├── indexDeck.ts             # 開卡疊層狀態機與鍵盤切卡解析
 │   │   ├── tactileEngine.ts         # 阻尼彈簧、3D 傾斜、物理撕紙與墨水粒子運算
 │   │   ├── risoPaper.ts             # 星級評分、確定性手撕紙邊與分層接觸光影
-│   │   ├── characterCast.ts         # 8 位 Rubber Hose 卡通角色非重複洗牌班底
 │   │   ├── rubberHoseBridge.ts      # SSR 安全 Web Component 載入器
 │   │   ├── workspaceOverlay.ts      # 嚴格互斥浮層狀態機與鍵盤快捷鍵解析（含單鍵 N）
 │   │   ├── noteInspector.ts         # 縮放範圍、百分比同來源卡查找
@@ -140,7 +139,6 @@ npm run dev      # 啟動本機編輯器（預設 http://127.0.0.1:5174）
 │   │   ├── InspectorControls.tsx    # 共用縮放控制與快捷鍵
 │   │   ├── EvidenceDrawer.tsx       # 開卡閱讀、螢光筆摘錄、奶油黃拍紙簿與小星星合唱團
 │   │   ├── InboxPanel.tsx           # Manila Folder 私人 Inbox（自動聚焦、拖放 Pin、防誤刪確認）
-│   │   ├── RubberHoseStage.tsx      # 左下角 8 位 Rubber Hose 輪換卡通反應舞台
 │   │   ├── MobileStream.tsx         # 手機端（`< 768px`）視覺卡片流與即時篩選
 │   │   └── workspaceEvents.ts       # 多分頁事件歸屬（`isEventOwnedByShell`）與輸入欄判斷
 │   ├── App.tsx                      # 工作區狀態機、多專案協調、撤回堆疊與序列化防抖儲存

@@ -7,7 +7,6 @@ import { App, uniqueBoardSlug } from '../src/App';
 import { StoryboardCanvas } from '../src/components/StoryboardCanvas';
 import { orderBoards } from '../src/core/boardOrder';
 import { HeightCache, ViewportCache, shouldCommitHeightPatch, resolveEagerProjectIndex, createFrameCoalescer } from '../src/core/boardSwitchCache';
-import { drawNextMarginReaction, INITIAL_REACTION_DECK, MARGIN_NOTE_CAST } from '../src/core/characterCast';
 import { bringDeckCardToFront, INITIAL_DECK_ORDER, stepDeckCard, resolveDeckShortcut } from '../src/core/indexDeck';
 import { clampInspectorZoom, findLinkedSourceItem } from '../src/core/noteInspector';
 import { attachChildToParent, wouldCreateCycle } from '../src/core/reparenting';
@@ -594,18 +593,11 @@ it('C2 server and Vault retain the X post when its numeric timestamp is outside 
   }
 });
 
-property('D1 reader cards rotate as a permutation, reaction bags cover the cast, and ink is deterministic', 0xd3c, r => {
-  let order = INITIAL_DECK_ORDER, deck = INITIAL_REACTION_DECK;
-  const random = () => r.int(0x100000000) / 0x100000000;
-  for (let bag = 0; bag < 3; bag++) {
-    const kinds = new Set<string>();
-    for (let i = 0; i < MARGIN_NOTE_CAST.length; i++) {
-      const draw = drawNextMarginReaction(deck, random);
-      expect(draw.cue.kind).not.toBe(deck.lastKind); kinds.add(draw.cue.kind); deck = draw.nextState;
-      order = bringDeckCardToFront(order, r.pick(INITIAL_DECK_ORDER));
-      expect(stepDeckCard(stepDeckCard(order, 1), -1)).toEqual(order);
-    }
-    expect(kinds.size).toBe(MARGIN_NOTE_CAST.length);
+property('D1 reader cards rotate as a permutation and ink is deterministic', 0xd3c, r => {
+  let order = INITIAL_DECK_ORDER;
+  for (let i = 0; i < 24; i++) {
+    order = bringDeckCardToFront(order, r.pick(INITIAL_DECK_ORDER));
+    expect(stepDeckCard(stepDeckCard(order, 1), -1)).toEqual(order);
   }
   expect(resolveDeckShortcut({ key: r.pick(['1','2','3',']']), keyCode: 229 }, false)).toBeNull();
   expect(clampInspectorZoom(r.pos())).toBeGreaterThanOrEqual(0.75);
