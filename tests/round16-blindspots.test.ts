@@ -314,7 +314,7 @@ function auditButtons(root: HTMLElement, labels: string[]) {
   expect(buttons.map(button => button.getAttribute('aria-label')).sort()).toEqual([...labels].sort());
   // Obsidian takes the first label above the hovered glyph, even for SVG paths.
   for (const button of buttons) {
-    expect(button.title).toBe(button.getAttribute('aria-label'));
+    expect(button.hasAttribute('title')).toBe(false);
     expect(button.parentElement!.closest('[aria-label]')).toBeNull();
     for (const target of [button, ...button.querySelectorAll('*')]) {
       expect(target.closest('[aria-label]') === button, target.outerHTML).toBe(true);

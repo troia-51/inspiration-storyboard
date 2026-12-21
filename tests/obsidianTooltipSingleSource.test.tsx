@@ -4,11 +4,36 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
+import { buildTooltipProps, TooltipHostProvider } from '../src/api/TooltipHostContext';
+import { StoryboardCanvas } from '../src/components/StoryboardCanvas';
 import * as rubberHose from '../src/core/rubberHoseBridge';
 import { createBoard } from '../src/core/store';
 import { serializeBoardToMarkdown } from '../src/core/storyboardMarkdown';
 import type { BoardDocument, InboxItem } from '../src/core/types';
 import { createObsidianVaultAdapter, DEFAULT_OBSIDIAN_SETTINGS } from '../src/obsidian/vaultAdapter';
+
+describe('buildTooltipProps', () => {
+  const spec = { ariaLabel: 'Pan', dataTip: 'Pan [H]', title: 'Drag the canvas', position: 'top' } as const;
+
+  it('leaves the label and optional position to Obsidian', () => {
+    expect(buildTooltipProps('obsidian', spec)).toStrictEqual({
+      'aria-label': 'Pan', 'data-tooltip-position': 'top',
+    });
+    expect(buildTooltipProps('obsidian', { ariaLabel: 'Close', title: 'Close (Esc)' }))
+      .toStrictEqual({ 'aria-label': 'Close' });
+  });
+
+  it('uses only the web shortcut hint when both hints are supplied', () => {
+    expect(buildTooltipProps('web', spec)).toStrictEqual({ 'aria-label': 'Pan', 'data-tip': 'Pan [H]' });
+  });
+
+  it.each(['', '   '])('falls back to a non-empty web title and omits blank hints (%j)', blank => {
+    expect(buildTooltipProps('web', { ...spec, dataTip: blank }))
+      .toStrictEqual({ 'aria-label': 'Pan', title: 'Drag the canvas' });
+    expect(buildTooltipProps('web', { ...spec, dataTip: blank, title: blank }))
+      .toStrictEqual({ 'aria-label': 'Pan' });
+  });
+});
 
 const date = '2026-12-20T00:00:00Z';
 const inbox: InboxItem[] = [{ id: 'clip', title: 'Fresh link', sourceKind: 'other', tags: [], createdAt: date }];
@@ -107,7 +132,7 @@ function finishAudit() {
     `${rule} (${labels.size} distinct labels, e.g. "${labels.values().next().value}")`).join('\n'));
 }
 
-const topButtons = '.sb-toolbar button, .sb-zoom-pill button, .sb-note-inspector-dock button';
+const topButtons = '.sb-toolbar button, .sb-zoom-pill button, .sb-note-inspector-dock button, .sb-fan-dock button, .sb-image-dock button';
 function assertControlLabels(root: ParentNode) {
   for (const el of root.querySelectorAll('button, a[href], input, textarea, .sb-pocket-upload, hose-rating')) {
     if (!el.getAttribute('aria-label')?.trim()) record('Missing aria-label', el);
@@ -137,13 +162,14 @@ const webTools: Record<string, string> = {
 function assertWebTooltipSources(root: ParentNode) {
   assertControlLabels(root);
   for (const el of root.querySelectorAll('[data-tip][title]')) record('Both data-tip and title', el);
+  for (const el of root.querySelectorAll('[data-tooltip-position]')) record('Unexpected web tooltip position', el);
   for (const el of root.querySelectorAll('.sb-toolbar .sb-tool-btn')) {
     const label = el.getAttribute('aria-label') ?? '';
     if (el.getAttribute('data-tip') !== webTools[label]) record('Wrong web data-tip', el);
-    if (el.hasAttribute('title') || el.hasAttribute('data-tooltip-position')) record('Extra web tool hint', el);
+    if (el.hasAttribute('title')) record('Extra web tool hint', el);
   }
   const titled = [
-    '.sb-ink-btn', '.sb-zoom-val', '.sb-hose-nav-overlay button', '[data-note-inspector] button',
+    '.sb-ink-btn', '.sb-zoom-pill button', '.sb-hose-nav-overlay button', '[data-note-inspector] button',
     '[data-inbox-panel] button', '.sb-pocket-upload', '[data-evidence-drawer] button', '.sb-tear-plate',
     '.sb-peel-corner', '.sb-card-plunger', '.sb-edge-del', '.sb-tear-orig-link',
   ];
@@ -234,6 +260,7 @@ async function exerciseWorkspace(mode: 'Obsidian' | 'Single file' | 'Web') {
   await click('[data-node-id="pink"]');
   expectNames(inspector + '[data-note-kind="judgment"] button', noteActions);
   expectNames('.sb-note-inspector-dock button', dock);
+  expect(one('.sb-inspector-close').hasAttribute('data-tooltip-position')).toBe(false);
   await click('.sb-inspector-close');
   await click('[data-node-id="blue"]');
   expectNames(inspector + '[data-note-kind="ai"] button', [...noteActions, 'Edit AI commentary']);
@@ -250,6 +277,7 @@ async function exerciseWorkspace(mode: 'Obsidian' | 'Single file' | 'Web') {
   expectNames('.card-source .sb-tear-orig-link, .card-source .sb-tear-plate, .card-source .sb-snip-btn, hose-rating',
     ['Open original post in browser', 'Open image 1 for Field notes', 'Clip verbatim quote', 'Star rating for Field notes']);
   await click('.sb-tear-plate img');
+  expectNames('.sb-image-dock button', [...zoom, 'Close image lightbox']);
   expectNames('[data-image-lightbox] button', [...zoom, 'Close image lightbox', 'Zoom image to 175%']);
   await click('[data-image-lightbox] img');
   expectNames('[data-image-lightbox] button', [...zoom, 'Close image lightbox', 'Reset image zoom to 100%']);
@@ -259,10 +287,61 @@ async function exerciseWorkspace(mode: 'Obsidian' | 'Single file' | 'Web') {
   expectNames('.card-cuts button, .card-cuts hose-rating', [
     'Remove clipped note from board', '+ Margin Note', 'Return card to Inbox (⌘Z to undo)', 'Conviction rating for Field notes',
   ]);
+  if (embedded) {
+    await click('.sb-fan-close-pin');
+    await click('[data-node-id="local"]');
+    expectNames('.card-source .sb-tear-orig-link', ['Open in Obsidian']);
+  }
   finishAudit();
 }
 
 describe('Storyboard hover hints and accessible names', () => {
+  it.each(['Web', 'Obsidian'])('labels board options and the last-board restriction on %s', async mode => {
+    const embedded = mode === 'Obsidian';
+    await act(async () => root.render(createElement(App, {
+      adapter: embedded ? vault(false) : undefined, disableHashSync: true,
+      initialLoad: Promise.resolve({ mode: 'local' as const, site: DEFAULT_OBSIDIAN_SETTINGS.site, boards: [board], inbox }),
+    })));
+    await act(async () => one('[aria-label="Board options for alpha"]').click());
+    expectNames('.sb-hose-ctx-menu button', [
+      'Rename board', ...(embedded ? ['Open as Markdown', 'Reveal in Vault'] : ['Move to Draft']), 'Keep at least one board',
+    ]);
+    const lastBoard = one('.sb-hose-ctx-menu button:disabled');
+    expect(lastBoard.getAttribute('aria-label')).toBe('Keep at least one board');
+    expect(lastBoard.getAttribute('title')).toBe(embedded ? null : 'Keep at least 1 board in the workspace');
+    expect(one('.sb-hose-ctx-menu').querySelector('[data-tip], [title]:not(:disabled)')).toBeNull();
+
+    await act(async () => one('[aria-label="Rename board"]').click());
+    expectNames('.sb-hose-ctx-rename button', ['Save', 'Cancel']);
+    expect(one('.sb-hose-ctx-rename').querySelector('[data-tip], [title]')).toBeNull();
+  });
+
+  it.each(['embedded prop', 'context'])('applies Obsidian hints to the canvas and its cards via %s', async source => {
+    const canvas = createElement(StoryboardCanvas, {
+      board, embedded: source === 'embedded prop', editable: true, selectedItemId: null, inboxCount: 1,
+      viewportCenterRef: { current: { x: 0, y: 0 } },
+      onSelectItem: vi.fn(), onMoveNode: vi.fn(), onAddConnection: vi.fn(), onUpdateConnectionLabel: vi.fn(),
+      onDeleteConnection: vi.fn(), onAddJudgmentNote: vi.fn(), onUpdateJudgmentNote: vi.fn(), onDeleteNode: vi.fn(),
+      onCycleVerdict: vi.fn(), onToggleInbox: vi.fn(), onPickVaultFile: vi.fn(), onOpenVaultFile: vi.fn(),
+    });
+    await act(async () => root.render(source === 'context'
+      ? createElement(TooltipHostProvider, { mode: 'obsidian', children: canvas })
+      : canvas));
+    checkCanvas(true);
+    assertSingleObsidianTooltipSource(host);
+    finishAudit();
+  });
+
+  it('keeps Obsidian hints on the mobile stream and read-only clips', async () => {
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(390);
+    await act(async () => root.render(createElement(App, { adapter: vault(false), disableHashSync: true })));
+    await act(async () => one('[data-mobile-stream] [data-node-id="post"]').click());
+    await act(async () => one('.sb-snip-btn').click());
+    expectNames('.sb-cutout-rm', ['Remove clipped note']);
+    assertSingleObsidianTooltipSource(host);
+    finishAudit();
+  });
+
   it('uses a single Obsidian tooltip source across projects, canvas and overlays', () => exerciseWorkspace('Obsidian'));
   it('keeps single-file Obsidian controls labelled and positioned without navigation', () => exerciseWorkspace('Single file'));
   it('preserves web tool shortcuts and native titles across overlays', () => exerciseWorkspace('Web'));

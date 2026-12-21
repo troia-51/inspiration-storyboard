@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { buildTooltipProps, useTooltipHostMode, type TooltipHostMode } from '../api/TooltipHostContext';
 import { resolveEagerProjectIndex } from '../core/boardSwitchCache';
 import {
   normalizeProjectName,
@@ -131,6 +132,8 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
   onDeleteBoard,
   getBoardFilePath,
 }) => {
+  const contextTooltipMode = useTooltipHostMode();
+  const tooltipMode: TooltipHostMode = embedded ? 'obsidian' : contextTooltipMode;
   const overlayRef = useRef<HTMLElement | null>(null);
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const pipElsRef = useRef<Map<number, HTMLSpanElement>>(new Map());
@@ -615,8 +618,9 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                   <button
                     type="button"
                     className="sb-title-trigger sb-hose-proj-title-btn"
-                    aria-label="Rename workspace"
-                    title="Click to rename workspace"
+                    {...buildTooltipProps(tooltipMode, {
+                      ariaLabel: 'Rename workspace', title: 'Click to rename workspace',
+                    })}
                     onClick={onStartEditTitle}
                   >
                     <span className="sb-title-text">{workspaceTitle}</span>
@@ -653,22 +657,20 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                         data-drop-side={dropSide ?? undefined}
                         aria-current={isActive ? 'page' : undefined}
                         className={`sb-board-tab sb-wavy-station ${isActive ? 'is-active' : ''} ${canReorder ? 'is-draggable' : ''} ${isDraggingThis ? 'is-dragging-tab' : ''}`}
-                        aria-label={
-                          canReorder
+                        {...buildTooltipProps(tooltipMode, {
+                          ariaLabel: canReorder
                             ? bi === 0
                               ? `${b.title}: default opening board (drag to reorder)`
                               : `${b.title}: click to open (drag to reorder)`
-                            : `Open ${b.title}`
-                        }
-                        title={
-                          canReorder
+                            : `Open ${b.title}`,
+                          title: canReorder
                             ? bi === 0
                               ? 'Default opening board · Drag to reorder (or Alt+← / Alt+→) · Right-click for options'
                               : 'Click to open · Drag to reorder (or Alt+← / Alt+→) · Right-click for options'
                             : editable
                               ? 'Click to open · Right-click for options'
-                              : undefined
-                        }
+                              : undefined,
+                        })}
                         onContextMenu={e => openContextMenu(e, b, project.key)}
                         onPointerDown={e => {
                           if (canReorder && onStartTabDrag) onStartTabDrag(b.slug, bi, e);
@@ -717,8 +719,10 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                           type="button"
                           className={`sb-station-more ${activeBoardId === b.id ? 'is-active' : ''}`}
                           data-active-board-more={activeBoardId === b.id ? 'true' : undefined}
-                          aria-label={`Board options for ${b.title}`}
-                          title="Board actions (Rename, Reveal, Move, Trash)"
+                          {...buildTooltipProps(tooltipMode, {
+                            ariaLabel: `Board options for ${b.title}`,
+                            title: 'Board actions (Rename, Reveal, Move, Trash)',
+                          })}
                           onClick={e => openContextMenu(e, b, project.key)}
                         >
                           ⋯
@@ -732,8 +736,10 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                   <button
                     type="button"
                     className={`sb-board-tab add-tab sb-wavy-station is-add ${newBoardOpen && isCurrentProject ? 'is-active' : ''}`}
-                    title={`New board in ${project.name}`}
-                    aria-label={isCurrentProject ? 'New board' : `New board in ${project.name}`}
+                    {...buildTooltipProps(tooltipMode, {
+                      ariaLabel: isCurrentProject ? 'New board' : `New board in ${project.name}`,
+                      title: `New board in ${project.name}`,
+                    })}
                     onClick={() => onToggleNewBoard(project.key)}
                   >
                     <i
@@ -758,9 +764,8 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
               key={pr.key}
               type="button"
               className="sb-arc-pip-btn"
-              aria-label={`Switch to project ${pr.name}`}
+              {...buildTooltipProps(tooltipMode, { ariaLabel: `Switch to project ${pr.name}`, title: pr.name })}
               aria-current={pr.key === activeProjectKey ? 'true' : undefined}
-              title={pr.name}
               onClick={() => jumpToProject(idx)}
             >
               <span
@@ -777,8 +782,9 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
             <button
               type="button"
               className="sb-arc-add-proj"
-              aria-label="New project folder"
-              title="Create a new Project folder"
+              {...buildTooltipProps(tooltipMode, {
+                ariaLabel: 'New project folder', title: 'Create a new Project folder',
+              })}
               onClick={() => {
                 setCreatingProject(v => !v);
                 setNewProjectError(null);
@@ -852,10 +858,13 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                 }}
               />
               <div className="sb-hose-ctx-rename-row">
-                <button type="submit" className="sb-btn-primary">Save</button>
+                <button type="submit" className="sb-btn-primary" {...buildTooltipProps(tooltipMode, { ariaLabel: 'Save' })}>
+                  Save
+                </button>
                 <button
                   type="button"
                   className="sb-btn-ghost"
+                  {...buildTooltipProps(tooltipMode, { ariaLabel: 'Cancel' })}
                   onClick={() => setCtxMenu(prev => (prev ? { ...prev, renaming: false } : null))}
                 >
                   Cancel
@@ -868,7 +877,7 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                 <button
                   type="button"
                   role="menuitem"
-                  aria-label="Rename board"
+                  {...buildTooltipProps(tooltipMode, { ariaLabel: 'Rename board' })}
                   className="sb-hose-ctx-btn"
                   onClick={() => setCtxMenu(prev => (prev ? { ...prev, renaming: true } : null))}
                 >
@@ -880,7 +889,7 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                 <button
                   type="button"
                   role="menuitem"
-                  aria-label="Open as Markdown"
+                  {...buildTooltipProps(tooltipMode, { ariaLabel: 'Open as Markdown' })}
                   className="sb-hose-ctx-btn"
                   onClick={() => {
                     const id = ctxMenu.board.id;
@@ -896,7 +905,7 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                 <button
                   type="button"
                   role="menuitem"
-                  aria-label="Reveal in Vault"
+                  {...buildTooltipProps(tooltipMode, { ariaLabel: 'Reveal in Vault' })}
                   className="sb-hose-ctx-btn"
                   onClick={() => {
                     const id = ctxMenu.board.id;
@@ -913,7 +922,7 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                   <button
                     type="button"
                     role="menuitem"
-                    aria-label="Move to Project"
+                    {...buildTooltipProps(tooltipMode, { ariaLabel: 'Move to Project' })}
                     className="sb-hose-ctx-btn"
                     onClick={() => setCtxMenu(prev => (prev ? { ...prev, showMoveList: !prev.showMoveList } : null))}
                   >
@@ -928,7 +937,7 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                             key={dest.key}
                             type="button"
                             role="menuitem"
-                            aria-label={`Move board to ${dest.name}`}
+                            {...buildTooltipProps(tooltipMode, { ariaLabel: `Move board to ${dest.name}` })}
                             className="sb-hose-ctx-subbtn"
                             onClick={() => {
                               const id = ctxMenu.board.id;
@@ -948,7 +957,9 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                 <button
                   type="button"
                   role="menuitem"
-                  aria-label={ctxMenu.board.published ? 'Move to Draft' : 'Mark Public'}
+                  {...buildTooltipProps(tooltipMode, {
+                    ariaLabel: ctxMenu.board.published ? 'Move to Draft' : 'Mark Public',
+                  })}
                   className="sb-hose-ctx-btn"
                   onClick={() => {
                     const target = ctxMenu.board;
@@ -966,16 +977,16 @@ export const WavyHoseNav: React.FC<WavyHoseNavProps> = ({
                   <button
                     type="button"
                     role="menuitem"
-                    aria-label={
-                      totalBoardCount <= 1
+                    {...buildTooltipProps(tooltipMode, {
+                      ariaLabel: totalBoardCount <= 1
                         ? 'Keep at least one board'
                         : ctxMenu.armedDelete
                           ? `Confirm delete ${ctxMenu.board.title}`
-                          : 'Move board to Trash'
-                    }
+                          : 'Move board to Trash',
+                      title: totalBoardCount <= 1 ? 'Keep at least 1 board in the workspace' : undefined,
+                    })}
                     className={`sb-hose-ctx-btn is-danger ${ctxMenu.armedDelete ? 'is-armed' : ''}`}
                     disabled={totalBoardCount <= 1}
-                    title={totalBoardCount <= 1 ? 'Keep at least 1 board in the workspace' : undefined}
                     onClick={() => {
                       if (totalBoardCount <= 1) return;
                       if (!ctxMenu.armedDelete) {

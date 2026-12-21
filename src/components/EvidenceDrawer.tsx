@@ -19,6 +19,7 @@ import {
 import { paintPausedRating, pauseRubberHose, type HoseRatingElement } from '../core/rubberHoseBridge';
 import { createInkBurst } from '../core/tactileEngine';
 import { useAssetResolver } from '../api/AssetResolverContext';
+import { buildTooltipProps, useTooltipHostMode } from '../api/TooltipHostContext';
 import {
   isHttpUrl,
   normalizeAssetPath,
@@ -140,6 +141,7 @@ const StarChorusRating: React.FC<StarChorusRatingProps> = ({
 const BURST_COLORS = ['#b8255f', '#f0b02c', '#251d16', '#24227a'] as const;
 
 function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
+  const tooltipMode = useTooltipHostMode();
   const dialog = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const labelId = useId();
@@ -171,7 +173,8 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
       <span className="sb-sr-only" id={labelId}>Image viewer · {alt}</span>
       <div ref={viewport} className="sb-image-viewport">
         <button
-          type="button" className="sb-image-toggle" aria-label={toggleLabel} title={toggleLabel}
+          type="button" className="sb-image-toggle"
+          {...buildTooltipProps(tooltipMode, { ariaLabel: toggleLabel, title: toggleLabel })}
           aria-pressed={enlarged}
           onClick={() => setZoom(enlarged ? DEFAULT_INSPECTOR_ZOOM : 1.75)}
         >
@@ -185,7 +188,7 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
       </div>
       <div className="sb-image-dock">
         <ZoomControls zoom={zoom} setZoom={setZoom} />
-        <InspectorClose label="Close image lightbox" onClose={onClose} />
+        <InspectorClose label="Close image lightbox" tooltipPosition="top" onClose={onClose} />
       </div>
     </div>
   );
@@ -351,6 +354,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   const dockLabelId = useId();
   const [activeEditNoteId, setActiveEditNoteId] = useState<string | null>(null);
   const resolveAsset = useAssetResolver();
+  const tooltipMode = useTooltipHostMode();
   const noteInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
   const prevNoteIdsRef = useRef<Set<string>>(new Set());
   const focusNewestNoteRef = useRef(false);
@@ -659,8 +663,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       const label = `Open image ${idx + 1} for ${item.title}`;
       const trigger = {
         className: 'sb-tear-plate',
-        'aria-label': label,
-        title: label,
+        ...buildTooltipProps(tooltipMode, { ariaLabel: label, title: label }),
         onClick: (e: React.MouseEvent<HTMLElement>) => {
           if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
           e.preventDefault();
@@ -675,7 +678,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
         ? <a key={src} {...trigger} href={src} target="_blank" rel="noopener noreferrer">{image}</a>
         : <button key={src} {...trigger} type="button">{image}</button>;
     });
-  }, [images, item]);
+  }, [images, item, tooltipMode]);
 
   const paragraphNodes = useMemo(() => paragraphs.map((para, idx) => {
     const isClipped = clippedTexts.has(para);
@@ -696,8 +699,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
           type="button"
           className="sb-snip-btn"
           data-clip-para={idx}
-          aria-label="Clip verbatim quote"
-          title="Clip verbatim quote"
+          {...buildTooltipProps(tooltipMode, { ariaLabel: 'Clip verbatim quote', title: 'Clip verbatim quote' })}
           onClick={e => handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY })}
         >
           CLIP ✂
@@ -707,7 +709,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
         )}
       </div>
     );
-  }), [paragraphs, clippedTexts, snipFlash, handleClipParagraph]);
+  }), [paragraphs, clippedTexts, snipFlash, handleClipParagraph, tooltipMode]);
 
   const cutouts = useMemo(() => {
     if (!cutsGeom || !totalClips) return null;
@@ -727,8 +729,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                 <button
                   type="button"
                   className="sb-cutout-rm"
-                  aria-label="Remove clipped note"
-                  title="Remove clipped note"
+                  {...buildTooltipProps(tooltipMode, { ariaLabel: 'Remove clipped note', title: 'Remove clipped note' })}
                   onClick={() => setSessionClips(prev => prev.filter(c => c.id !== clip.id))}
                 >
                   ×
@@ -763,8 +764,9 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                     <button
                       type="button"
                       className="sb-cutout-rm"
-                      aria-label="Remove clipped note from board"
-                      title="Remove clipped note from board"
+                      {...buildTooltipProps(tooltipMode, {
+                        ariaLabel: 'Remove clipped note from board', title: 'Remove clipped note from board',
+                      })}
                       onClick={() => onDeleteNote(note.id)}
                     >
                       ×
@@ -796,7 +798,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
         })}
       </>
     );
-  }, [cutsGeom, totalClips, sessionClips, linkedJudgments, editable, activeEditNoteId, onUpdateNote, onDeleteNote]);
+  }, [cutsGeom, totalClips, sessionClips, linkedJudgments, editable, activeEditNoteId, onUpdateNote, onDeleteNote, tooltipMode]);
 
   const filingFields = useMemo(() => {
     if (!editable || !item) return null;
@@ -862,8 +864,9 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
             <button
               type="button"
               className="sb-paper-action"
-              aria-label="+ Margin Note"
-              title="Add margin note on canvas (⌘N)"
+              {...buildTooltipProps(tooltipMode, {
+                ariaLabel: '+ Margin Note', title: 'Add margin note on canvas (⌘N)',
+              })}
               onClick={() => {
                 focusNewestNoteRef.current = true;
                 flipDeck('cuts');
@@ -878,8 +881,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
               type="button"
               className="sb-paper-action is-danger"
               data-source-remove
-              aria-label={removeLabel}
-              title={removeLabel}
+              {...buildTooltipProps(tooltipMode, { ariaLabel: removeLabel, title: removeLabel })}
               onClick={onDeleteItem}
             >
               {item.vaultLink ? 'Remove from board' : 'Return to Inbox'}
@@ -888,7 +890,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
         </div>
       </>
     );
-  }, [editable, item, tagDraft, onUpdateTags, onUpdateNotes, onAddLinkedJudgment, flipDeck, onDeleteItem]);
+  }, [editable, item, tagDraft, onUpdateTags, onUpdateNotes, onAddLinkedJudgment, flipDeck, onDeleteItem, tooltipMode]);
 
   const deckControls = useMemo(() => item && (
     <>
@@ -905,8 +907,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
         type="button"
         className="sb-icon-close sb-fan-close-pin"
         onClick={onClose}
-        aria-label="Close detail deck"
-        title="Close (Esc)"
+        {...buildTooltipProps(tooltipMode, { ariaLabel: 'Close detail deck', title: 'Close (Esc)' })}
       >
         <span className="sb-close-esc" aria-hidden="true">esc</span>
         <svg
@@ -920,7 +921,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
         </svg>
       </button>
     </>
-  ), [item, editable, onSetVerdict, onClose]);
+  ), [item, editable, onSetVerdict, onClose, tooltipMode]);
 
   const zoomControls = useMemo(() => <ZoomControls zoom={zoom} setZoom={setZoom} />, [zoom]);
 
@@ -1002,6 +1003,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                 <button
                   type="button"
                   className="sb-tear-orig-link"
+                  {...buildTooltipProps(tooltipMode, { ariaLabel: 'Open in Obsidian', title: 'Open in Obsidian' })}
                   onClick={e => {
                     e.stopPropagation();
                     onOpenVaultFile(item.vaultLink!.path);
@@ -1016,8 +1018,9 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                   href={item.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-label="Open original post in browser"
-                  title="Open original post in browser"
+                  {...buildTooltipProps(tooltipMode, {
+                    ariaLabel: 'Open original post in browser', title: 'Open original post in browser',
+                  })}
                   onClick={e => e.stopPropagation()}
                 >
                   Original ↗

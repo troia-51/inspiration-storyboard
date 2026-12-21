@@ -133,8 +133,8 @@ describe('Round 16 · reading and editing on the board', () => {
       expect(document.getElementById(group.getAttribute('aria-labelledby')!)?.textContent).toBeTruthy();
     }
     for (const button of one(inspector).querySelectorAll('button')) {
-      expect(button.title).toBeTruthy();
-      expect(button.title).toBe(button.getAttribute('aria-label'));
+      expect(button.getAttribute('aria-label')).toBeTruthy();
+      expect(button.hasAttribute('title')).toBe(false);
     }
     await type('Current draft');
     expect((one('.sb-judgment-input') as HTMLTextAreaElement).value).toBe('Current draft');
