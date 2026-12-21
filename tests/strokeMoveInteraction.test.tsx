@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { defaultWebAdapter, type WorkspaceAdapter } from '../src/api/storageAdapter';
+import { StoryboardCanvas } from '../src/components/StoryboardCanvas';
 import * as rubberHose from '../src/core/rubberHoseBridge';
 import { strokeIntersectsEraserSegment, translateStrokePoints } from '../src/core/sketchGeometry';
 import { createBoard } from '../src/core/store';
@@ -107,6 +108,13 @@ const pointer = (target: EventTarget, type: string, [clientX, clientY]: Point, i
     isPrimary: true, button: 0, buttons: type === 'pointerdown' || type === 'pointermove' ? 1 : 0, ...init,
   }));
 
+async function draw(from: Point, to: Point) {
+  const stage = one('.sb-canvas-stage');
+  await pointer(stage, 'pointerdown', client(from));
+  await pointer(stage, 'pointermove', client(to));
+  await pointer(stage, 'pointerup', client(to));
+}
+
 async function drag(target: Element, from: Point, to: Point) {
   await pointer(target, 'pointerdown', client(from));
   const end = client(to);
@@ -124,9 +132,9 @@ async function select(id: string, point: Point, jitter = 0) {
   expect(one<SVGPathElement>(`[data-stroke-id="${id}"]`).closest('.sb-stroke-group.is-selected')).not.toBeNull();
 }
 
-async function reopenFromMarkdown(expected: RedlineStroke) {
-  expect(writes).toHaveLength(1);
-  const [saved] = writes;
+async function reopenFromMarkdown(expected: RedlineStroke, writeCount = 1) {
+  expect(writes).toHaveLength(writeCount);
+  const saved = writes[writeCount - 1];
   expect(validateBoardDocument(saved)).toBe(true);
   expect(saved.strokes).toEqual([expected]);
   const parsed = parseBoardFromMarkdown(serializeBoardToMarkdown(saved));
@@ -137,9 +145,162 @@ async function reopenFromMarkdown(expected: RedlineStroke) {
   root = createRoot(host);
   await mount([parsed.board]);
   expect(path(expected.id)).toBe(committed);
-  expect(writes).toHaveLength(1);
+  expect(writes).toHaveLength(writeCount);
   return parsed.board.strokes![0];
 }
+
+describe('drawing canvas strokes', () => {
+  const shapeTools = [['arrow', 'l'], ['rect', 'r'], ['ellipse', 'o']] as const;
+
+  it.each(shapeTools)('selects a new %s on release and saves an immediate drag to .storyboard.md', async (kind, shortcut) => {
+    await mount([board([])]);
+    await key(shortcut);
+    await draw([100, 120], [300, 240]);
+    expect(one('.sb-canvas-stage').classList.contains('tool-select')).toBe(true);
+    const [drawn] = writes[0].strokes!;
+    expect(drawn.kind).toBe(kind);
+    expect(hit(drawn.id).closest('.sb-stroke-group.is-selected')).not.toBeNull();
+    if (kind === 'arrow') expect(one(`[data-stroke-bend-handle="${drawn.id}"]`)).toBeTruthy();
+
+    const original = path(drawn.id);
+    const [x, y] = kind === 'arrow' ? [150, 150] : [200, 120];
+    await drag(hit(drawn.id), [x, y], [x + 50, y + 40]);
+    expect(path(drawn.id)).not.toBe(original);
+    await reopenFromMarkdown({ ...drawn, points: [[150, 160], [350, 280]] }, 2);
+  });
+
+  async function chooseFromToolbar(label: string) {
+    const button = one(`button[aria-label="${label}"]`);
+    button.focus();
+    await act(async () => button.click());
+    expect(document.activeElement).toBe(button);
+  }
+
+  async function renderCanvas(
+    data: BoardDocument, onAddStroke?: React.ComponentProps<typeof StoryboardCanvas>['onAddStroke'],
+  ) {
+    const noop = () => {};
+    await act(async () => root.render(
+      <div className="sb-app-shell" tabIndex={-1}>
+        <StoryboardCanvas
+          board={data} editable selectedItemId={null} inboxCount={0} viewportCenterRef={{ current: { x: 0, y: 0 } }}
+          onSelectItem={noop} onMoveNode={noop} onAddConnection={noop} onUpdateConnectionLabel={noop}
+          onDeleteConnection={noop} onAddJudgmentNote={noop} onUpdateJudgmentNote={noop} onDeleteNode={noop}
+          onToggleInbox={noop} onAddStroke={onAddStroke} onUpdateStroke={noop}
+        />
+      </div>,
+    ));
+    await advance(100);
+  }
+
+  it.each([
+    ['missing', undefined, 'rect', 'button[aria-label="Sketch box"]'],
+    ['returning null', vi.fn(() => null), 'rect', 'button[aria-label="Sketch box"]'],
+    ['returning void', vi.fn(() => {}), 'select', '.sb-app-shell'],
+  ] as const)('sets the tool and focus after a 6px box with onAddStroke %s', async (_, onAddStroke, tool, focus) => {
+    await renderCanvas(board(), onAddStroke);
+    const original = path('arrow');
+    await chooseFromToolbar('Sketch box');
+    await draw([100, 180], [106, 180]);
+    if (onAddStroke) expect(onAddStroke).toHaveBeenCalledOnce();
+    expect(one('.sb-canvas-stage').classList.contains('tool-' + tool)).toBe(true);
+    expect(document.activeElement).toBe(one(focus));
+    expect(path('arrow')).toBe(original);
+    expect(host.querySelector('.sb-stroke-group.is-selected')).toBeNull();
+  });
+
+  it('forgets selection and label editing when an arrow disappears and its ID returns in Select', async () => {
+    await renderCanvas(board());
+    await select('arrow', [180, 120]);
+    await key('Enter');
+    expect(document.activeElement).toBe(one('.sb-edge-input'));
+    await renderCanvas(board([]));
+    await renderCanvas(board());
+    expect(hit('arrow').closest('.is-selected')).toBeNull();
+    expect(host.querySelector('.sb-edge-input')).toBeNull();
+  });
+
+  it.each(['stroke', 'edge'])('closes the %s label editor and deselects when leaving Select', async kind => {
+    const note = { id: 'a', x: 0, y: 0, width: 200, text: 'Note' };
+    await renderCanvas({
+      ...board(), judgmentNotes: [note, { ...note, id: 'b', x: 400 }],
+      connections: [{ id: 'link', fromId: 'a', toId: 'b' }],
+    });
+    await dispatch(one(`[data-${kind}-hit]`), new MouseEvent('dblclick', { bubbles: true }));
+    expect(document.activeElement).toBe(one(`.sb-${kind}-group.is-selected .sb-edge-input`));
+    await click('button[aria-label="Redline pen"]');
+    expect(host.querySelector(`.sb-${kind}-group.is-selected`)).toBeNull();
+    expect(host.querySelector('.sb-edge-input')).toBeNull();
+  });
+
+  it('does not select or delete a pen stroke that reuses an undone rectangle ID', async () => {
+    await mount([board([])]);
+    await key('r');
+    await draw([100, 120], [300, 240]);
+    expect(hit('stroke-1').closest('.sb-stroke-group.is-selected')).not.toBeNull();
+    await key('z', { metaKey: true });
+    expect(host.querySelector('[data-stroke-id]')).toBeNull();
+    await key('p');
+    await draw([100, 180], [300, 180]);
+    expect(host.querySelector('.sb-stroke-group.is-selected')).toBeNull();
+    await key('Backspace');
+    expect(one('[data-stroke-id="stroke-1"]').getAttribute('data-stroke-kind')).toBe('freehand');
+  });
+
+  it.each([['pen', 'p'], ['erase', 'e'], ['pan', 'h']])('deselects the new arrow when switching to %s', async (tool, shortcut) => {
+    await mount([board([])]);
+    await key('l');
+    await draw([100, 120], [300, 240]);
+    expect(hit('stroke-1').closest('.sb-stroke-group.is-selected')).not.toBeNull();
+    await key(shortcut);
+    expect(one('.sb-canvas-stage').classList.contains('tool-' + tool)).toBe(true);
+    expect(host.querySelector('.sb-stroke-group.is-selected')).toBeNull();
+    await key('Enter');
+    expect(host.querySelector('.sb-edge-input')).toBeNull();
+    await key('Backspace');
+    expect(one('[data-stroke-id="stroke-1"]').getAttribute('data-stroke-kind')).toBe('arrow');
+  });
+
+  it('moves focus from Sketch arrow to the shell so Enter labels a 6px arrow immediately', async () => {
+    await mount([board([])]);
+    await chooseFromToolbar('Sketch arrow');
+    await draw([100, 120], [106, 120]);
+    expect(document.activeElement).toBe(one('.sb-app-shell'));
+    await key('Enter');
+    expect(document.activeElement).toBe(one('.sb-edge-input'));
+  });
+
+  it('moves focus from Sketch box to the shell so Backspace deletes only the new rectangle', async () => {
+    await mount([board([pen])]);
+    await chooseFromToolbar('Sketch box');
+    await draw([100, 120], [300, 240]);
+    expect(document.activeElement).toBe(one('.sb-app-shell'));
+    expect(one('[data-stroke-kind="rect"]')).toBeTruthy();
+    await key('Backspace');
+    expect(host.querySelector('[data-stroke-kind="rect"]')).toBeNull();
+    expect(writes.at(-1)?.strokes).toEqual([pen]);
+  });
+
+  it.each(shapeTools)('keeps %s active without creating a stroke after a 5px gesture', async (kind, shortcut) => {
+    await mount([board([])]);
+    await key(shortcut);
+    await draw([100, 120], [103, 124]);
+    expect(one('.sb-canvas-stage').classList.contains('tool-' + kind)).toBe(true);
+    expect(host.querySelector('[data-stroke-id]')).toBeNull();
+    expect(writes).toHaveLength(0);
+  });
+
+  it('keeps the pen active for two consecutive freehand strokes without selecting either', async () => {
+    await mount([board([])]);
+    await key('p');
+    for (const y of [120, 180]) {
+      await draw([100, y], [300, y]);
+      expect(one('.sb-canvas-stage').classList.contains('tool-pen')).toBe(true);
+      expect(host.querySelector('.sb-stroke-group.is-selected')).toBeNull();
+    }
+    expect(host.querySelectorAll('[data-stroke-kind="freehand"]')).toHaveLength(2);
+  });
+});
 
 describe('moving canvas strokes in Select mode', () => {
   it.each([[NaN, 1], [1, Infinity]])('copies points without moving them for invalid offset (%s, %s)', (dx, dy) => {
@@ -358,11 +519,7 @@ describe('moving canvas strokes in Select mode', () => {
   it('undoes and redoes drawing and moving a new arrow as separate actions', async () => {
     await mount([board([])]);
     await key('l');
-    const stage = one('.sb-canvas-stage');
-    await pointer(stage, 'pointerdown', client([100, 120]));
-    await pointer(stage, 'pointermove', client([420, 120]));
-    await pointer(stage, 'pointerup', client([420, 120]));
-    await key('v');
+    await draw([100, 120], [420, 120]);
     const [drawn] = writes[0].strokes!;
     expect(drawn.points).toEqual(arrow.points);
     await drag(hit(drawn.id), [180, 120], [280, 170]);
@@ -395,7 +552,7 @@ describe('moving canvas strokes in Select mode', () => {
     expect(writes.at(-1)?.strokes).toEqual([arrow, pen]);
   });
 
-  it('takes focus from the toolbar so holding Space temporarily pans the canvas', async () => {
+  it('takes focus from the toolbar and pauses stroke shortcuts without losing selection during Space-pan', async () => {
     await mount();
     const button = one('button[aria-label="Redline pen"]');
     button.focus();
@@ -404,8 +561,16 @@ describe('moving canvas strokes in Select mode', () => {
     expect(document.activeElement).toBe(one('.sb-app-shell'));
     expect((await key(' ', { code: 'Space' })).defaultPrevented).toBe(true);
     expect(one('.sb-canvas-stage').classList.contains('tool-pan')).toBe(true);
+    await key('Enter');
+    expect(host.querySelector('.sb-edge-input')).toBeNull();
+    await key('Backspace');
+    await key('Delete');
+    await draw([40, 40], [80, 60]);
     await dispatch(document.activeElement!, new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true }));
     expect(one('.sb-canvas-stage').classList.contains('tool-select')).toBe(true);
+    expect(hit('arrow').closest('.is-selected')).not.toBeNull();
+    await key('Enter');
+    expect(document.activeElement).toBe(one('.sb-edge-input'));
   });
 
   it('still drags a SourceCard and opens the Margin Note menu alongside free text after a stroke move', async () => {

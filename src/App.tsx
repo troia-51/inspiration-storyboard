@@ -2608,6 +2608,7 @@ export const App: React.FC<AppProps> = ({
                       : 'Redline marked!';
               popToast(label);
             }
+            return addedStroke;
           }}
           onUpdateStroke={(strokeId, patch, undoLabel) =>
             mutateBoardById(displayedActiveBoard.id, b => updateStroke(b, strokeId, patch), true,

@@ -107,7 +107,7 @@ interface StoryboardCanvasProps {
   onAddStroke?: (
     points: Array<[number, number]>,
     options?: { kind?: SketchKind; color?: string; width?: number; seed?: number },
-  ) => void;
+  ) => RedlineStroke | null | void;
   onUpdateStroke?: (strokeId: string, patch: { points?: Array<[number, number]>; label?: string }, undoLabel?: string) => void;
   onDeleteStrokes?: (strokeIds: string[]) => void;
   onUndoStroke?: () => void;
@@ -1438,8 +1438,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       return;
     }
 
-    if (!isCanvasBg && effectiveTool !== 'pan') return;
-    if (isCanvasBg) {
+    if (effectiveTool !== 'pan') {
+      if (!isCanvasBg) return;
       setSelectedEdgeId(null);
       setSelectedStrokeId(null);
     }
@@ -1581,7 +1581,13 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           boardId === board.id &&
           Math.hypot(roundedEnd[0] - start[0], roundedEnd[1] - start[1]) >= 6
         ) {
-          onAddStroke?.([start, roundedEnd], { kind, seed, color, width: 2.4 });
+          const created = onAddStroke?.([start, roundedEnd], { kind, seed, color, width: 2.4 });
+          if (!onAddStroke || created === null) return;
+          setTool('select');
+          setSelectedEdgeId(null);
+          freeTextRef.current?.clearSelection();
+          setSelectedStrokeId(created ? created.id : null);
+          e.currentTarget.closest<HTMLElement>('.sb-app-shell')?.focus({ preventScroll: true });
         }
       }
       return;
@@ -1719,9 +1725,22 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     setDraggingEdgeBend(null);
   }, [board.id]);
 
+  useEffect(() => {
+    if (activeTool === 'select') return;
+    setSelectedStrokeId(null);
+    setSelectedEdgeId(null);
+    setEditingStrokeId(null);
+    setEditingEdgeId(null);
+  }, [activeTool]);
+
+  useEffect(() => {
+    if (selectedStrokeId && !board.strokes?.some(s => s.id === selectedStrokeId)) setSelectedStrokeId(null);
+    if (editingStrokeId && !board.strokes?.some(s => s.id === editingStrokeId)) setEditingStrokeId(null);
+  }, [board.strokes, selectedStrokeId, editingStrokeId]);
+
   // Excalidraw keyboard workflow on selected connector / arrow: Enter to type label, Backspace/Delete to remove, Esc to deselect
   useEffect(() => {
-    if (overlayOpen || !editable || (!selectedEdgeId && !selectedStrokeId)) return;
+    if (overlayOpen || !editable || effectiveTool !== 'select' || (!selectedEdgeId && !selectedStrokeId)) return;
     const ownsKey = (e: KeyboardEvent) => {
       const shell = containerRef.current?.closest<HTMLElement>('.sb-app-shell') ?? containerRef.current;
       return isEventOwnedByShell(shell, e) && !isEditingTarget(e.target) && !e.isComposing && e.keyCode !== 229;
@@ -1779,7 +1798,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       window.removeEventListener('keydown', onDragKeyDown, true);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [overlayOpen, editable, selectedEdgeId, selectedStrokeId, board.connections, board.strokes, onDeleteConnection, onDeleteStrokes]);
+  }, [
+    overlayOpen, editable, effectiveTool, selectedEdgeId, selectedStrokeId,
+    board.connections, board.strokes, onDeleteConnection, onDeleteStrokes,
+  ]);
 
   const startEdgeBendDrag = (edge: Connection, e: React.PointerEvent) => {
     if (!canQuickEdit || !onUpdateConnectionBend || e.button !== 0 || e.isPrimary === false) return;
