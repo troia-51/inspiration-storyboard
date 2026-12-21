@@ -38,30 +38,21 @@ function rectangle(x: number, y: number, width: number, height: number): [number
 
 describe('buildSmoothLassoPath', () => {
   it('draws nothing until the pointer moves', () => {
-    const empty = { strokeD: '', fillD: '', closingD: '' };
-    expect(buildSmoothLassoPath([])).toEqual(empty);
-    expect(buildSmoothLassoPath([[3, 4]])).toEqual(empty);
+    expect(buildSmoothLassoPath([])).toBe('');
+    expect(buildSmoothLassoPath([[3, 4]])).toBe('');
   });
 
   it('draws only an open line for two points', () => {
-    expect(buildSmoothLassoPath([[3, 4], [-5, 8]])).toEqual({
-      strokeD: 'M 3 4 L -5 8', fillD: '', closingD: '',
-    });
+    expect(buildSmoothLassoPath([[3, 4], [-5, 8]])).toBe('M 3 4 L -5 8');
   });
 
-  it('starts the curve, wash and separate closing chord at three points', () => {
-    expect(buildSmoothLassoPath([[0, 0], [10, 0], [10, 9]])).toEqual({
-      strokeD: 'M 0 0 Q 10 0 10 4.5 L 10 9',
-      fillD: 'M 0 0 Q 10 0 10 4.5 L 10 9 Z',
-      closingD: 'M 10 9 L 0 0',
-    });
+  it('draws an open quadratic curve from three points', () => {
+    expect(buildSmoothLassoPath([[0, 0], [10, 0], [10, 9]])).toBe('M 0 0 Q 10 0 10 4.5 L 10 9');
   });
 
   it('joins quadratic segments at midpoints and ends exactly at the pointer', () => {
     const path = buildSmoothLassoPath([[-2, 1], [4, 8], [10, 12], [15, 3], [8, -2]]);
-    expect(path.strokeD).toBe('M -2 1 Q 4 8 7 10 Q 10 12 12.5 7.5 Q 15 3 11.5 0.5 L 8 -2');
-    expect(path.fillD).toBe(`${path.strokeD} Z`);
-    expect(path.closingD).toBe('M 8 -2 L -2 1');
+    expect(path).toBe('M -2 1 Q 4 8 7 10 Q 10 12 12.5 7.5 Q 15 3 11.5 0.5 L 8 -2');
   });
 });
 

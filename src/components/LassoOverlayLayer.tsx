@@ -9,24 +9,15 @@ interface LassoOverlayLayerProps {
 
 export function LassoOverlayLayer({ interaction, selectionBounds, onBeginDrag }: LassoOverlayLayerProps) {
   if (interaction.mode === 'drawing' && interaction.points.length >= 2) {
-    const { strokeD, fillD, closingD } = buildSmoothLassoPath(interaction.points);
+    const strokeD = buildSmoothLassoPath(interaction.points);
     return (
       <svg
         className="sb-lasso-svg" aria-hidden="true" width="1" height="1" overflow="visible" pointerEvents="none"
         style={{ position: 'absolute', left: 0, top: 0, zIndex: 22, overflow: 'visible' }}
       >
-        {fillD && (
-          <path className="sb-lasso-fill" d={fillD} fill="currentColor" fillOpacity="0.065" stroke="none" fillRule="evenodd" />
-        )}
-        {closingD && (
-          <path
-            className="sb-lasso-closing" d={closingD} fill="none" stroke="currentColor"
-            strokeDasharray="3 5" vectorEffect="non-scaling-stroke"
-          />
-        )}
         <path
           className="sb-lasso-path" data-lasso-path="true" d={strokeD} fill="none" stroke="currentColor"
-          strokeDasharray="6 4" vectorEffect="non-scaling-stroke"
+          strokeDasharray="8 6" vectorEffect="non-scaling-stroke"
         />
       </svg>
     );

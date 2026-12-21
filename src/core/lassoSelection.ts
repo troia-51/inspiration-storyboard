@@ -28,10 +28,8 @@ export type LassoInteraction =
       moved: boolean;
     };
 
-export function buildSmoothLassoPath(points: readonly [number, number][]): {
-  strokeD: string; fillD: string; closingD: string;
-} {
-  if (points.length < 2) return { strokeD: '', fillD: '', closingD: '' };
+export function buildSmoothLassoPath(points: readonly Point[]): string {
+  if (points.length < 2) return '';
   const [startX, startY] = points[0];
   const [lastX, lastY] = points[points.length - 1];
   let strokeD = `M ${startX} ${startY}`;
@@ -40,13 +38,7 @@ export function buildSmoothLassoPath(points: readonly [number, number][]): {
     const [nextX, nextY] = points[i + 1];
     strokeD += ` Q ${x} ${y} ${(x + nextX) / 2} ${(y + nextY) / 2}`;
   }
-  strokeD += ` L ${lastX} ${lastY}`;
-  if (points.length === 2) return { strokeD, fillD: '', closingD: '' };
-  return {
-    strokeD,
-    fillD: `${strokeD} Z`,
-    closingD: `M ${lastX} ${lastY} L ${startX} ${startY}`,
-  };
+  return `${strokeD} L ${lastX} ${lastY}`;
 }
 
 export function isEmptySelection(target: LassoSelectionTarget): boolean {

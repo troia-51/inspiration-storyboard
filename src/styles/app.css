@@ -2228,18 +2228,8 @@ html, body, #root {
   color: var(--navy, #26246e);
 }
 
-.sb-lasso-fill {
-  fill-opacity: 0.065;
-}
-
-.sb-lasso-closing {
-  stroke-width: 1.35;
-  stroke-opacity: 0.38;
-  stroke-linecap: round;
-}
-
 .sb-lasso-path {
-  stroke-width: 1.85;
+  stroke-width: 2.25;
   stroke-linecap: round;
   stroke-linejoin: round;
 }

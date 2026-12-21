@@ -189,40 +189,38 @@ describe('lasso tool boundaries', () => {
     expect(disk().judgmentNotes).toHaveLength(2);
   });
 
-  it('highlights nodes and text during pointer moves and shows the group frame only on release', async () => {
+  it('draws only an open dashed stroke and selects cards, notes and text on release', async () => {
     await mount();
     await key('s');
     await down(stage(), [0, 0]);
-    await move([240, 0]);
-    const svg = one('.sb-lasso-svg');
-    expect(svg.style.overflow).toBe('visible');
-    expect(svg.querySelector(pathSelector)?.getAttribute('d')).toMatch(/^M .* L [^Z]+$/);
-    expect(svg.querySelector('.sb-lasso-fill, .sb-lasso-closing')).toBeNull();
-    expect(host.querySelector(selectedSelector)).toBeNull();
-    expect(host.querySelector(frameSelector)).toBeNull();
+    const moves: Point[] = [[480, 0], [480, 580], [0, 580]];
+    for (const point of moves) {
+      await move(point);
+      const svg = one('.sb-lasso-svg');
+      expect(svg.getAttribute('overflow')).toBe('visible');
+      expect(svg.style.overflow).toBe('visible');
+      expect(svg.children).toHaveLength(1);
+      expect(svg.querySelector('.sb-lasso-fill, .sb-lasso-closing')).toBeNull();
+      const stroke = one('.sb-lasso-svg > path' + pathSelector);
+      expect(stroke.getAttribute('d')).toMatch(/^M [^LZ]+ L [^LZ]+$/i);
+      expect(stroke.getAttribute('fill')).toBe('none');
+      expect(stroke.getAttribute('stroke')).toBe('currentColor');
+      expect(stroke.getAttribute('stroke-dasharray')).toBe('8 6');
+      expect(stroke.getAttribute('vector-effect')).toBe('non-scaling-stroke');
+      expect(host.querySelector(selectedSelector)).toBeNull();
+      expect(host.querySelector('[data-lasso-selection-box]')).toBeNull();
+    }
+    expect(one(pathSelector).getAttribute('d')).toContain(' Q ');
 
-    await move([240, 275]);
-    const stroke = one('.sb-lasso-svg ' + pathSelector);
-    expect(stroke.getAttribute('d')).toContain(' Q ');
-    expect(stroke.getAttribute('fill')).toBe('none');
-    expect(one('.sb-lasso-fill').getAttribute('d')).toBe(`${stroke.getAttribute('d')} Z`);
-    expect(one('.sb-lasso-closing').getAttribute('stroke-dasharray')).toBe('3 5');
-    expect(host.querySelectorAll(selectedSelector)).toHaveLength(1);
-    expect(wrapper('source').matches(selectedSelector)).toBe(true);
-    expect(host.querySelector(frameSelector)).toBeNull();
-
-    // Pull the closing chord back above the card before widening the loop again.
-    await move([232, 5]);
-    expect(host.querySelector(selectedSelector)).toBeNull();
-    await move([240, 580]);
-    await move([0, 580]);
-    expect(host.querySelectorAll(selectedSelector)).toHaveLength(3);
-    expect(wrapper('margin').matches(selectedSelector)).toBe(true);
-    expect(one(textSelector).matches(selectedSelector)).toBe(true);
-    expect(host.querySelector(frameSelector)).toBeNull();
-    await up([0, 0]);
+    await up([0, 580]);
     expect(host.querySelector('.sb-lasso-svg')).toBeNull();
-    expect(frame().dataset.lassoSelectedCount).toBe('3');
+    expect(frame().dataset.lassoSelectedCount).toBe('5');
+    expect(host.querySelectorAll(selectedSelector)).toHaveLength(5);
+    for (const id of ['source', 'pinned', 'margin', 'ai']) {
+      expect(wrapper(id).matches(selectedSelector), id).toBe(true);
+    }
+    expect(one(textSelector).matches(selectedSelector)).toBe(true);
+    expect(wrapper('outside').matches(selectedSelector)).toBe(false);
     expect(vault.host.processFile).not.toHaveBeenCalled();
   });
 

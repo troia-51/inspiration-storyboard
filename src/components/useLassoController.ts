@@ -189,13 +189,8 @@ export function useLassoController({
   }
 
   const target = 'target' in interaction ? interaction.target : null;
-  const previewTarget = useMemo(() => {
-    if (interaction.mode !== 'drawing' || !candidates || interaction.points.length < 3) return null;
-    return hitTestLassoPolygon(interaction.points, candidates);
-  }, [interaction, candidates]);
-  const highlighted = target ?? previewTarget;
-  const selectedNodeIds = useMemo<ReadonlySet<string>>(() => new Set(highlighted?.nodeIds), [highlighted]);
-  const selectedTextIds = useMemo<ReadonlySet<string>>(() => new Set(highlighted?.textIds), [highlighted]);
+  const selectedNodeIds = useMemo<ReadonlySet<string>>(() => new Set(target?.nodeIds), [target]);
+  const selectedTextIds = useMemo<ReadonlySet<string>>(() => new Set(target?.textIds), [target]);
   const delta = interaction.mode === 'dragging' && interaction.moved ? interaction.delta : undefined;
   const liveBatchDelta = delta
     ? { nodeIds: selectedNodeIds, textIds: selectedTextIds, dx: delta[0], dy: delta[1] } : null;
