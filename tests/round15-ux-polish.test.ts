@@ -573,7 +573,18 @@ describe('Round 15 · Obsidian hover targets', () => {
     expect(hover(one('.sb-pocket-caption-input'))).toBe('Optional image caption');
     auditControls();
     await click(one('.sb-pocket-pin'));
-    expect(show).toHaveBeenCalledWith('Pinned onto canvas · Peel corner left to return', 'Peel corner left to return');
+    const dock = one('.sb-hose-toast-dock[data-dock-anchor="right"]');
+    const mascot = dock.querySelector('.sb-hose-mascot-pop');
+    if (mascot) {
+      expect(show).not.toHaveBeenCalled();
+      const hint = mascot.querySelector('.sb-hose-mascot-caption')?.textContent ??
+        mascot.querySelector('hose-tooltip')?.getAttribute('text');
+      expect(hint).toMatch(/peel.*left.*return/i);
+    } else {
+      expect(one('hose-toast', dock)).toBe(toast);
+      expect(show).toHaveBeenCalledOnce();
+      expect(show).toHaveBeenCalledWith('Pinned onto canvas · Peel corner left to return', 'Peel corner left to return');
+    }
     expect(all('[data-inbox-panel]')).toHaveLength(0);
     const pinned = one('.tool-select [data-source-peel="pin"]');
     expect(hover(pinned)).toBe('Peel Fresh link left to return to Inbox');
