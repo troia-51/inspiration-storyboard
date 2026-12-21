@@ -48,7 +48,7 @@ describe('canvas text validation', () => {
     expect(validateBoardDocument({ ...boardWithIds(), texts: [] })).toBe(true);
     expect(validateBoardDocument(mixedBoard())).toBe(true);
     for (const item of [title, caption, { ...caption, fontSize: 10, color: 'navy' },
-      { ...caption, fontSize: 200, text: '字'.repeat(4000), color: 'rgb(0 0 0 / 50%)' }]) {
+      { ...caption, fontSize: 320, text: '字'.repeat(4000), color: 'rgb(0 0 0 / 50%)' }]) {
       expect(isCanvasTextItem(item)).toBe(true);
       expect(validateBoardDocument({ ...boardWithIds(), texts: [item] })).toBe(true);
     }
@@ -62,7 +62,7 @@ describe('canvas text validation', () => {
     for (const patch of [
       { id: '' }, { id: '../bad' }, { x: NaN }, { y: Infinity }, { x: '3' },
       { text: 4 }, { text: '' }, { text: ' \n\t　' }, { text: '字'.repeat(4001) },
-      { fontSize: 9.99 }, { fontSize: 200.01 }, { fontSize: NaN }, { fontSize: '24' }, { fontSize: Infinity },
+      { fontSize: 9.99 }, { fontSize: 320.01 }, { fontSize: NaN }, { fontSize: '24' }, { fontSize: Infinity },
       { color: null }, { color: 'url(#paint)' }, { color: '#xyz' }, { color: 'var(--ink)' },
     ]) {
       const invalid = { ...caption, ...patch };
@@ -175,7 +175,7 @@ describe('world-space text geometry', () => {
     ['se', 10, -20, 1, 1],
   ] as const)('pins the opposite corner for %s at every zoom, including beyond both limits',
     (corner, anchorX, anchorY, dirX, dirY) => {
-      for (const [scale, fontSize] of [[0.5, 20], [1.5, 60], [-1, 10], [0.1, 10], [8, 200]]) {
+      for (const [scale, fontSize] of [[0.5, 20], [1.5, 60], [-1, 10], [0.1, 10], [10, 320]]) {
         // A component perpendicular to the diagonal must have no effect on the result.
         const worldX = anchorX + dirX * 120 * scale - dirY * 10;
         const worldY = anchorY + dirY * 50 * scale + dirX * 24;
@@ -191,10 +191,29 @@ describe('world-space text geometry', () => {
       }
     });
 
+  it.each([
+    ['nw', -1, -1], ['ne', 1, -1], ['sw', -1, 1], ['se', 1, 1],
+  ] as const)('pins the center when scaling %s down, up and past the size limits', (corner, dirX, dirY) => {
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    for (const [scale, fontSize] of [[0.8, 16], [1.5, 30], [0.1, 10], [20, 320]]) {
+      // Include pointer motion perpendicular to the half-diagonal.
+      const next = computeCornerResize(box, corner, [
+        cx + dirX * 60 * scale - dirY * 5,
+        cy + dirY * 25 * scale + dirX * 12,
+      ], 20, { fromCenter: true });
+      expect(next.fontSize).toBe(fontSize);
+      const ratio = fontSize / 20;
+      expect(next.x + box.width * ratio / 2).toBeCloseTo(cx);
+      expect(next.y + box.height * ratio / 2).toBeCloseTo(cy);
+    }
+  });
+
   it('uses the rounded font size to place the box and handles a box with no diagonal', () => {
     expect(clampFreeTextFontSize(-10)).toBe(10);
     expect(clampFreeTextFontSize(23.86)).toBe(23.9);
-    expect(clampFreeTextFontSize(201)).toBe(200);
+    expect(clampFreeTextFontSize(201)).toBe(201);
+    expect(clampFreeTextFontSize(321)).toBe(320);
     expect(computeCornerResize({ x: 10, y: 5, width: 100, height: 40 }, 'nw', [-13.4, -4.36], 24))
       .toEqual({ x: -13.3, y: -4.3, fontSize: 29.6 });
     expect(computeCornerResize({ x: 3, y: 4, width: 0, height: 0 }, 'ne', [100, 100], 24))

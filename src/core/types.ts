@@ -116,7 +116,7 @@ export interface CanvasTextItem {
 
 export const DEFAULT_FREE_TEXT_FONT_SIZE = 24;
 export const MIN_FREE_TEXT_FONT_SIZE = 10;
-export const MAX_FREE_TEXT_FONT_SIZE = 200;
+export const MAX_FREE_TEXT_FONT_SIZE = 320;
 export const MAX_FREE_TEXT_LENGTH = 4000;
 export const DEFAULT_FREE_TEXT_COLOR = '#252323';
 

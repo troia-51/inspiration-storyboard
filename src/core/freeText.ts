@@ -5,6 +5,8 @@ import {
   isCanvasTextItem, type BoardDocument, type CanvasTextItem,
 } from './types.ts';
 
+export const FREE_TEXT_LINE_HEIGHT = 1.32;
+
 export type ResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
 export type FreeTextBox = { x: number; y: number; width: number; height: number };
 export type FreeTextPatch = Partial<Pick<CanvasTextItem, 'x' | 'y' | 'text' | 'fontSize' | 'color'>>;
@@ -56,26 +58,31 @@ export function normalizeFreeTextContent(raw: string): string {
 
 export function computeCornerResize(
   startBox: FreeTextBox, corner: ResizeCorner, pointerWorld: readonly [number, number], startFontSize: number,
+  options?: { fromCenter?: boolean },
 ): ResizePreview {
   const { x, y, width, height } = startBox;
   const west = corner[1] === 'w';
   const north = corner[0] === 'n';
-  const anchorX = west ? x + width : x;
-  const anchorY = north ? y + height : y;
   const diagonal = Math.hypot(width, height);
   if (!diagonal || !Number.isFinite(startFontSize) || startFontSize <= 0) {
     return { x, y, fontSize: clampFreeTextFontSize(startFontSize) };
   }
 
+  // The center and opposite corner lie on the same diagonal.
+  const offsetX = options?.fromCenter ? width / 2 : west ? width : 0;
+  const offsetY = options?.fromCenter ? height / 2 : north ? height : 0;
+  const anchorX = x + offsetX;
+  const anchorY = y + offsetY;
+  const startDistance = options?.fromCenter ? diagonal / 2 : diagonal;
   const unitX = (west ? -width : width) / diagonal;
   const unitY = (north ? -height : height) / diagonal;
   const projection = (pointerWorld[0] - anchorX) * unitX + (pointerWorld[1] - anchorY) * unitY;
-  const fontSize = clampFreeTextFontSize(startFontSize * (projection / diagonal));
+  const fontSize = clampFreeTextFontSize(startFontSize * (projection / startDistance));
   // Position the box using the size actually applied, including rounding and limits.
   const appliedRatio = fontSize / startFontSize;
   return {
-    x: roundCoordinate(west ? anchorX - width * appliedRatio : anchorX),
-    y: roundCoordinate(north ? anchorY - height * appliedRatio : anchorY),
+    x: roundCoordinate(anchorX - offsetX * appliedRatio),
+    y: roundCoordinate(anchorY - offsetY * appliedRatio),
     fontSize,
   };
 }
@@ -90,7 +97,7 @@ export function estimateFreeTextBounds({ x, y, text, fontSize }: CanvasTextItem)
     for (const char of line) width += wideCharacter.test(char) ? 1 : 0.6;
     widest = Math.max(widest, width);
   }
-  return { x, y, width: widest * fontSize, height: lines.length * fontSize * 1.32 };
+  return { x, y, width: widest * fontSize, height: lines.length * fontSize * FREE_TEXT_LINE_HEIGHT };
 }
 
 export function addFreeText(

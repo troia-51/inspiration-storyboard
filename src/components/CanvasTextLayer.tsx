@@ -1,4 +1,4 @@
-import React, { useImperativeHandle, useLayoutEffect } from 'react';
+import React, { useId, useImperativeHandle, useLayoutEffect } from 'react';
 import { DEFAULT_FREE_TEXT_COLOR, MAX_FREE_TEXT_LENGTH } from '../core/types';
 import {
   useFreeTextController, type FreeTextControllerHandle, type FreeTextControllerOptions,
@@ -11,6 +11,7 @@ const corners = ['nw', 'ne', 'sw', 'se'] as const;
 export const CanvasTextLayer = React.forwardRef<FreeTextControllerHandle, CanvasTextLayerProps>(
   function CanvasTextLayer(props, ref) {
     const { texts, effectiveTool, editable } = props;
+    const editorLabelId = useId();
     const controller = useFreeTextController(props);
     const { interaction, textareaRef, handle } = controller;
     useImperativeHandle(ref, () => handle, [handle]);
@@ -25,6 +26,7 @@ export const CanvasTextLayer = React.forwardRef<FreeTextControllerHandle, Canvas
 
     return (
       <div className="sb-free-text-layer" data-free-text-layer="true">
+        <span id={editorLabelId} className="sb-sr-only">Canvas free text</span>
         {texts.map(item => {
           if (editing && !editing.isNew && editing.id === item.id) return null;
           const active = interaction.mode !== 'idle' && interaction.mode !== 'editing' && interaction.id === item.id;
@@ -51,12 +53,10 @@ export const CanvasTextLayer = React.forwardRef<FreeTextControllerHandle, Canvas
             >
               <div className="sb-free-text-content">{item.text}</div>
               {active && editable && effectiveTool === 'select' && corners.map(corner => (
-                <button
-                  type="button"
+                <div
                   key={corner}
                   className={`sb-free-text-handle corner-${corner}`}
                   data-resize-corner={corner}
-                  aria-label={`Resize text ${corner}`}
                   onPointerDown={e => controller.handleCornerPointerDown(item, corner, e.currentTarget.parentElement, e)}
                   onDoubleClick={e => e.stopPropagation()}
                 />
@@ -78,7 +78,7 @@ export const CanvasTextLayer = React.forwardRef<FreeTextControllerHandle, Canvas
               ref={textareaRef}
               className="sb-free-text-editor"
               data-free-text-editor="true"
-              aria-label="Canvas free text"
+              aria-labelledby={editorLabelId}
               rows={1}
               wrap="off"
               spellCheck={false}
