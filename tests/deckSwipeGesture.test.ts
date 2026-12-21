@@ -15,6 +15,8 @@ const cycles = [
   { swipe: 'left to right', sign: -1, fronts: ['source', 'cuts', 'ai', 'source'] },
 ] as const;
 
+const flick60Hz = [55, 65, 54, 39, 26, 18, 10, 6, 3, 1];
+
 function sample(timeStamp: number, deltaX: number, deltaY = 0): DeckWheelSample {
   return { timeStamp, deltaX, deltaY };
 }
@@ -59,6 +61,141 @@ describe('stepDeckSwipe', () => {
     for (const step of steps.slice(2)) {
       expect(step).toMatchObject({ state: { phase: 'locked' }, direction: 0, consume: true });
     }
+  });
+
+  describe.each([
+    { hz: 60, interval: 16, flick: flick60Hz, flipAt: 0 },
+    {
+      hz: 120, interval: 8, flipAt: 5,
+      flick: [6, 7, 8, 9, 9, 9, 11, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2.5, 2, 1.5, 1, 1],
+    },
+  ])('continuous $hz Hz trackpad input', ({ interval, flick, flipAt }) => {
+    it.each(cycles)('cycles $swipe without a quiet gap', ({ sign, fronts }) => {
+      const stream = [...flick, ...flick, ...flick].map((dx, i) => sample(i * interval, sign * dx));
+      let order = INITIAL_DECK_ORDER;
+      const seen = [order[0]];
+      for (const [i, { direction }] of sequence(...stream).entries()) {
+        if (!direction) continue;
+        expect(i % flick.length).toBe(flipAt);
+        order = stepDeckCard(order, direction);
+        seen.push(order[0]);
+      }
+      expect(seen).toEqual(fronts);
+    });
+  });
+
+  it.each([
+    { swipe: [24, 16, 7, 2], peak: 24 },
+    { swipe: [25, 22, 1], peak: 25 },
+  ])('recognizes a second swipe when $swipe slows down crossing 48px', ({ swipe, peak }) => {
+    const steps = sequence(
+      ...swipe.map((dx, i) => sample(i * 8, dx)),
+      sample(160, 24), sample(168, 24),
+    );
+    expect(steps.at(-3)).toMatchObject({ state: { phase: 'locked', peakAbsDx: peak, troughAbsDx: swipe.at(-1) } });
+    expect(steps.slice(-3).map(s => s.direction)).toEqual([1, 0, 1]);
+  });
+
+  it('keeps the horizontal peak when a vertical correction completes the swipe', () => {
+    const [diagonal, correction] = sequence(sample(0, 50, 38), sample(8, 0, -2));
+    expect(diagonal.direction).toBe(0);
+    expect(correction).toMatchObject({ state: { phase: 'locked', peakAbsDx: 50, troughAbsDx: 0 }, direction: 1 });
+  });
+
+  const gentleSwipe = [8, 8, 8, 8, 8, 8].map((dx, i) => sample(i * 8, dx));
+
+  it('stays ready when a gentle onset narrowly exceeds the previous peak', () => {
+    const steps = sequence(
+      ...gentleSwipe, sample(144, 4),
+      ...[8.5, 16, 24, 24].map((dx, i) => sample(160 + i * 8, dx)),
+    );
+    expect(steps.slice(-6).map(s => s.direction)).toEqual([1, 0, 0, 0, 0, 1]);
+  });
+
+  it.each([
+    { trough: 1, ramp: [3, 6, 9, 12, 14, 10], directions: [0, 0, 0, 0, 0, 1] },
+    { trough: 1, ramp: [4, 8, 12, 14, 14], directions: [0, 0, 0, 0, 1] },
+    { trough: 10, ramp: [10, 15, 17, 17, 16, 15], directions: [0, 0, 0, 1, 0, 0] },
+  ])('counts a gentle ramp $ramp after a 56ms lift at $trough px', ({ trough, ramp, directions }) => {
+    const steps = sequence(
+      sample(0, 12), sample(8, 16), sample(16, 20), sample(104, trough),
+      ...ramp.map((dx, i) => sample(160 + i * 8, dx)),
+    );
+    expect(steps.map(s => s.direction)).toEqual([0, 0, 1, 0, ...directions]);
+  });
+
+  it('keeps the peak of buffered ticks when the next swipe starts tracking', () => {
+    const steps = sequence(
+      sample(0, 55), sample(104, 1),
+      ...[10, 6, 7, 9, 9, 7].map((dx, i) => sample(160 + i * 8, dx)),
+      sample(280, 5), sample(320, 48),
+    );
+    expect(steps.map(s => s.direction)).toEqual([1, 0, 0, 0, 0, 0, 0, 1, 0, 1]);
+  });
+
+  it.each([
+    { peak: 65, trough: 1 },
+    { peak: 9, trough: 1 },
+    { peak: 20, trough: 10 },
+  ])('flips on tick three of a 120 Hz ramp after a clean lift ($peak → $trough px)', ({ peak, trough }) => {
+    const steps = sequence(
+      ...gentleSwipe, sample(48, peak), sample(144, trough),
+      ...[10, 16, 22, 20].map((dx, i) => sample(200 + i * 8, dx)),
+    );
+    expect(steps.slice(-4).map(s => s.direction)).toEqual([0, 0, 1, 0]);
+  });
+
+  it.each([
+    { peak: 30, trough: 11 },
+    { peak: 16, trough: 9 },
+  ])('keeps the lock without enough decay ($peak → $trough px)', ({ peak, trough }) => {
+    const steps = sequence(...gentleSwipe, sample(48, peak), sample(128, trough), sample(180, 55));
+    expect(steps.slice(-4).map(s => s.direction)).toEqual([1, 0, 0, 0]);
+  });
+
+  it('rejects quantized momentum and isolated bumps even after the cooldown', () => {
+    const tail = [5, 3, 2, 3, 2, 1, 2, 1, 6, 1, 6, 1, 6, 1, 0.5];
+    const steps = sequence(sample(0, 55), sample(16, 65), ...tail.map((dx, i) => sample(120 + i * 16, dx)));
+    for (const step of steps.slice(1)) {
+      expect(step).toMatchObject({ state: { phase: 'locked' }, direction: 0, consume: true });
+    }
+  });
+
+  it.each([
+    { tail: [10, 10, 10, 10, 10] },
+    { tail: [10, 15, 13, 12, 10] },
+    { tail: [10, 18, 1, 19] },
+  ])('requires a confirmed rise after a pause, even with 48px of tail movement ($tail)', ({ tail }) => {
+    const steps = sequence(sample(0, 55), sample(104, 10), ...tail.map((dx, i) => sample(160 + i * 8, dx)));
+    expect(steps.filter(s => s.direction).map(s => s.direction)).toEqual([1]);
+  });
+
+  it.each([sample(128, 1), sample(128, -2), sample(128, 0), sample(128, 1, 30)])(
+    'discards a tentative ramp interrupted by ($deltaX, $deltaY)', interruption => {
+      const steps = sequence(
+        sample(0, 55), sample(96, 1), sample(120, 9), interruption, sample(136, 39), sample(144, 9),
+      );
+      expect(steps.map(s => s.direction)).toEqual([1, 0, 0, 0, 0, 1]);
+    },
+  );
+
+  it('ignores a surge before 120ms and its continuing momentum after the cooldown', () => {
+    const steps = sequence(sample(0, 55), sample(50, 8), sample(90, 1), sample(119, 50), sample(135, 49));
+    expect(steps.map(s => s.direction)).toEqual([1, 0, 0, 0, 0]);
+  });
+
+  it('rearms on a single 14px flick at 120ms, even if the next tick is small', () => {
+    const steps = sequence(sample(0, 55), sample(96, 7), sample(120, 14), sample(128, 2), sample(136, 32));
+    expect(steps.map(s => s.direction)).toEqual([1, 0, 0, 0, 1]);
+  });
+
+  it('includes both axes of the new ramp when checking horizontal intent', () => {
+    const steps = sequence(
+      sample(0, 55), sample(96, 1), sample(120, 9, 8), sample(128, 9, 5),
+      sample(136, 30, 23), sample(144, 3),
+    );
+    expect(steps[4]).toMatchObject({ direction: 0, consume: false });
+    expect(steps[5].direction).toBe(1);
   });
 
   it('resets both a lock and a partial swipe only after more than 180ms of quiet', () => {
@@ -170,6 +307,18 @@ describe('EvidenceDrawer wheel gestures', () => {
       expect(front()).toBe(seen.at(-1));
     }
     expect(seen).toEqual(fronts);
+  });
+
+  it('cycles source → ai → cuts → source in one continuous wheel stream', async () => {
+    let timeStamp = 0;
+    expect(front()).toBe('source');
+    for (const card of ['ai', 'cuts', 'source']) {
+      for (const dx of flick60Hz) {
+        expect(await wheel(timeStamp, dx)).toBe(true);
+        expect(front()).toBe(card);
+        timeStamp += 16;
+      }
+    }
   });
 
   it('leaves vertical reading and already handled wheels alone', async () => {
