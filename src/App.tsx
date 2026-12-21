@@ -13,6 +13,7 @@ import {
   saveSiteRemote,
 } from './api/client';
 import { AssetResolverProvider } from './api/AssetResolverContext';
+import { TooltipHostProvider } from './api/TooltipHostContext';
 import type { WorkspaceAdapter } from './api/storageAdapter';
 import { orderBoards, reorderBoards } from './core/boardOrder';
 import { afterPaint } from './core/boardSwitchCache';
@@ -2403,67 +2404,70 @@ export const App: React.FC<AppProps> = ({
     />
   );
 
+  // In an embedded workspace Obsidian also treats landmark labels as hover hints.
+  const embedded = Boolean(adapter);
+  const withProviders = (shell: React.ReactNode) => (
+    <TooltipHostProvider mode={embedded ? 'obsidian' : 'web'}>
+      <AssetResolverProvider resolver={adapter?.resolveAssetUrl}>{shell}</AssetResolverProvider>
+    </TooltipHostProvider>
+  );
+
   if (isMobile) {
     const mobileEvidenceOpen = Boolean(selectedContext.item && selectedContext.board);
-    return (
-      <AssetResolverProvider resolver={adapter?.resolveAssetUrl}>
-        <div
-          ref={appShellRef}
-          className="sb-app-shell is-mobile"
-          data-overlay={mobileEvidenceOpen ? 'evidence' : inspector ? 'note' : 'none'}
-        >
-          <MobileStream
-            site={workspace.site}
-            boards={workspace.boards}
-            linkedBoardId={mobileLinkedBoard.boardId}
-            linkedBoardSeq={mobileLinkedBoard.seq}
-            onOpenNote={(board, kind, id) => {
-              setActiveBoardId(board.id);
-              openNote(board.id, kind, id);
-            }}
-            onSelectItem={(board, item) => {
-              setActiveBoardId(board.id);
-              dispatchInteraction({ type: 'OPEN_EVIDENCE', boardId: board.id, itemId: item.id });
-            }}
+    return withProviders(
+      <div
+        ref={appShellRef}
+        className="sb-app-shell is-mobile"
+        data-overlay={mobileEvidenceOpen ? 'evidence' : inspector ? 'note' : 'none'}
+      >
+        <MobileStream
+          site={workspace.site}
+          boards={workspace.boards}
+          linkedBoardId={mobileLinkedBoard.boardId}
+          linkedBoardSeq={mobileLinkedBoard.seq}
+          onOpenNote={(board, kind, id) => {
+            setActiveBoardId(board.id);
+            openNote(board.id, kind, id);
+          }}
+          onSelectItem={(board, item) => {
+            setActiveBoardId(board.id);
+            dispatchInteraction({ type: 'OPEN_EVIDENCE', boardId: board.id, itemId: item.id });
+          }}
+        />
+        {(mobileEvidenceOpen || inspector) && (
+          <div
+            className="sb-overlay-backdrop is-frosted-paper"
+            data-overlay-backdrop="frosted-paper"
+            aria-hidden="true"
+            onClick={() => dispatchInteraction({ type: 'BACKDROP_CLICK' })}
           />
-          {(mobileEvidenceOpen || inspector) && (
-            <div
-              className="sb-overlay-backdrop is-frosted-paper"
-              data-overlay-backdrop="frosted-paper"
-              aria-hidden="true"
-              onClick={() => dispatchInteraction({ type: 'BACKDROP_CLICK' })}
-            />
-          )}
-          {inspector}
-          <EvidenceDrawer
-            item={selectedContext.item}
-            board={selectedContext.board}
-            editable={false}
-            onOpenVaultFile={handleOpenVaultFile}
-            onClose={() => dispatchInteraction({ type: 'CLOSE_OVERLAY' })}
-          />
-        </div>
-      </AssetResolverProvider>
+        )}
+        {inspector}
+        <EvidenceDrawer
+          item={selectedContext.item}
+          board={selectedContext.board}
+          editable={false}
+          onOpenVaultFile={handleOpenVaultFile}
+          onClose={() => dispatchInteraction({ type: 'CLOSE_OVERLAY' })}
+        />
+      </div>
     );
   }
 
   const backdropVariant = getBackdropVariant(interaction.overlay);
-  // In an embedded workspace Obsidian also treats landmark labels as hover hints.
-  const embedded = Boolean(adapter);
   const nextUndo = latestUndoForBoard(undoStackRef.current, displayedActiveBoard?.id ?? null);
   const undoLabel = nextUndo?.kind === 'board-snapshot' && nextUndo.deleted
     ? `Undo ${nextUndo.deleted.kind} removal`
     : nextUndo && nextUndo.kind !== 'stroke-op' ? 'Undo last action' : 'Undo sketch';
 
-  return (
-    <AssetResolverProvider resolver={adapter?.resolveAssetUrl}>
-      <div
-        ref={appShellRef}
-        tabIndex={-1}
-        className={singleFileMode ? 'sb-app-shell is-single-file' : 'sb-app-shell'}
-        data-overlay={overlayKind}
-        data-inbox-dragging={inboxDrag ? 'true' : undefined}
-      >
+  return withProviders(
+    <div
+      ref={appShellRef}
+      tabIndex={-1}
+      className={singleFileMode ? 'sb-app-shell is-single-file' : 'sb-app-shell'}
+      data-overlay={overlayKind}
+      data-inbox-dragging={inboxDrag ? 'true' : undefined}
+    >
       {/* Left-Center 120fps Wavy Rubber Hose Navigation (omitted in Excalidraw single-file Obsidian mode) */}
       {!singleFileMode && (
       <WavyHoseNav
@@ -2904,7 +2908,6 @@ export const App: React.FC<AppProps> = ({
       {inboxDrag && <InboxDragGhost item={inboxDrag.item} ref={inboxDrag.attachGhost} />}
 
       <RubberHoseStage toastRef={toastRef} reaction={marginReaction} anchor={feedbackAnchor} />
-      </div>
-    </AssetResolverProvider>
+    </div>
   );
 };

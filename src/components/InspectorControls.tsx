@@ -1,4 +1,5 @@
 import { useEffect, useId, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { buildTooltipProps, useTooltipHostMode, type ObsidianTooltipPosition } from '../api/TooltipHostContext';
 import {
   DEFAULT_INSPECTOR_ZOOM,
   INSPECTOR_ZOOM_STEP,
@@ -12,23 +13,29 @@ import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
 type SetZoom = Dispatch<SetStateAction<number>>;
 
 export function ZoomControls({ zoom, setZoom }: { zoom: number; setZoom: SetZoom }) {
+  const tooltipMode = useTooltipHostMode();
   const labelId = useId();
   return (
     <div className="sb-zoom-dock-group" role="group" aria-labelledby={labelId}>
       <span className="sb-sr-only" id={labelId}>Zoom</span>
       <button
-        type="button" aria-label="Zoom out" title="Zoom out"
+        type="button"
+        {...buildTooltipProps(tooltipMode, { ariaLabel: 'Zoom out', title: 'Zoom out', position: 'top' })}
         disabled={zoom <= MIN_INSPECTOR_ZOOM}
         onClick={() => setZoom(z => stepInspectorZoom(z, -INSPECTOR_ZOOM_STEP))}
       >−</button>
       <button
-        type="button" className="sb-zoom-reset" aria-label="Reset zoom to 100%" title="Reset zoom to 100%"
+        type="button" className="sb-zoom-reset"
+        {...buildTooltipProps(tooltipMode, {
+          ariaLabel: 'Reset zoom to 100%', title: 'Reset zoom to 100%', position: 'top',
+        })}
         onClick={() => setZoom(DEFAULT_INSPECTOR_ZOOM)}
       >
         <span aria-live="polite">{formatZoomPercent(zoom)}</span>
       </button>
       <button
-        type="button" aria-label="Zoom in" title="Zoom in"
+        type="button"
+        {...buildTooltipProps(tooltipMode, { ariaLabel: 'Zoom in', title: 'Zoom in', position: 'top' })}
         disabled={zoom >= MAX_INSPECTOR_ZOOM}
         onClick={() => setZoom(z => stepInspectorZoom(z, INSPECTOR_ZOOM_STEP))}
       >+</button>
@@ -36,9 +43,18 @@ export function ZoomControls({ zoom, setZoom }: { zoom: number; setZoom: SetZoom
   );
 }
 
-export function InspectorClose({ label, onClose }: { label: string; onClose: () => void }) {
+export function InspectorClose({ label, tooltipPosition, onClose }: {
+  label: string;
+  tooltipPosition?: ObsidianTooltipPosition;
+  onClose: () => void;
+}) {
+  const tooltipMode = useTooltipHostMode();
   return (
-    <button type="button" className="sb-inspector-close" aria-label={label} title={label} onClick={onClose}>
+    <button
+      type="button" className="sb-inspector-close"
+      {...buildTooltipProps(tooltipMode, { ariaLabel: label, title: label, position: tooltipPosition })}
+      onClick={onClose}
+    >
       <span aria-hidden="true">esc</span>
       <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
         <path d="M3 3l8 8M11 3l-8 8" />

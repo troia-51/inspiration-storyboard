@@ -433,7 +433,7 @@ describe('Round 13 • Card 03', () => {
     await cuts(pane);
     const editor = pane.one('.sb-cutout-input');
     for (const k of ['z', 'n', '1', '[', 'p', 'h', 'i']) {
-      expect((await key(editor, k, { metaKey: ['z', 'n'].includes(k) })).defaultPrevented, k).toBe(false);
+      expect((await key(editor, k, { metaKey: k === 'z' })).defaultPrevented, k).toBe(false);
     }
     expect((await paste(editor)).defaultPrevented).toBe(false);
     expect(front(pane)).toBe('cuts');
@@ -640,7 +640,7 @@ async function openView(v: Vault, state: import('../src/obsidian/StoryboardView'
 
 describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
   it.each([
-    ['⌘N', 'n', true], ['⌘Z', 'z', true], ['P', 'p', false], ['H', 'h', false],
+    ['N', 'n', false], ['⌘Z', 'z', true], ['P', 'p', false], ['H', 'h', false],
     ['I', 'i', false], ['Escape', 'Escape', false], ['Space', ' ', false],
   ] as const)('leaves %s in a focused external Markdown reading pane', async (_, k, metaKey) => {
     const v = vault();
@@ -676,7 +676,7 @@ describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
     const { pane } = await openView(v);
     external.isContentEditable = true;
     for (const k of ['n', 'z', 'p', 'h', 'i', ' ']) {
-      expect((await key(external, k, { metaKey: ['z', 'n'].includes(k) })).defaultPrevented, k).toBe(false);
+      expect((await key(external, k, { metaKey: k === 'z' })).defaultPrevented, k).toBe(false);
     }
     expect((await paste(external)).defaultPrevented).toBe(false);
     expect(overlay(pane)).toBe('none');
@@ -739,13 +739,26 @@ describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
     }).toEqual({ prevented: true, uploads: 1, saves: 1, active: 'inbox', other: 'none', otherErrors: [] });
   });
 
-  it('⌘N creates a margin note on just the focused board', async () => {
+  it('N creates a margin note on just the focused board', async () => {
     const v = vault();
     const a = await openView(v, { boardId: 'id-alpha' });
     await openView(v, { boardId: 'id-beta' });
-    await key(activeTab(a.pane), 'n', { metaKey: true });
+    const event = await key(activeTab(a.pane), 'n', { metaKey: false });
+    expect(event.defaultPrevented).toBe(true);
     expect(order.map(s => v.saved(s).judgmentNotes.length)).toEqual([2, 1, 1]);
   });
+
+  it.each([['⌘N', 'metaKey'], ['Ctrl+N', 'ctrlKey']] as const)(
+    'leaves %s to Obsidian in a focused Storyboard pane', async (_, modifier) => {
+      const v = vault();
+      const { pane } = await openView(v);
+      const event = await key(activeTab(pane), 'n', { [modifier]: true });
+      expect(event.defaultPrevented).toBe(false);
+      expect(pane.querySelectorAll('.sb-judgment-note')).toHaveLength(1);
+      expect(v.saved('alpha').judgmentNotes.map(n => n.text)).toEqual(['Original take']);
+      expect(v.host.processFile).not.toHaveBeenCalled();
+    },
+  );
 
   it('a cached paste never creates a second Inbox entry for a background view', async () => {
     const v = vault();
@@ -781,12 +794,12 @@ describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
     expect(v.saved('alpha').strokes).toEqual(b.strokes);
   });
 
-  it('respects an already handled ⌘N that bubbles past the host pane', async () => {
+  it('respects an already handled N that bubbles past the host pane', async () => {
     const v = vault();
     const { pane } = await openView(v);
     const handled = vi.fn((e: Event) => e.preventDefault());
     pane.one('.sb-obsidian-root').addEventListener('keydown', handled, { once: true });
-    const event = await key(activeTab(pane), 'n', { metaKey: true });
+    const event = await key(activeTab(pane), 'n', { metaKey: false });
     expect(handled).toHaveBeenCalledOnce();
     expect(event.defaultPrevented).toBe(true);
     expect(v.saved('alpha').judgmentNotes.map(n => n.text)).toEqual(['Original take']);
@@ -820,7 +833,7 @@ describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
     expect(listeners()[0]).toBeGreaterThan(baseline[0]);
     await close();
     expect(listeners()).toEqual(baseline);
-    expect((await key(external, 'n', { metaKey: true })).defaultPrevented).toBe(false);
+    expect((await key(external, 'n', { metaKey: false })).defaultPrevented).toBe(false);
     expect((await paste(external)).defaultPrevented).toBe(false);
     expect(v.host.processFile).not.toHaveBeenCalled();
   });

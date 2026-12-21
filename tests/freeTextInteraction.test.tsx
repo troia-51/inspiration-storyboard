@@ -916,7 +916,7 @@ describe('other canvas tools and read-only mode', () => {
     expect(one(id === 'card' ? '[data-evidence-drawer]' : '[data-note-inspector]')).toBeTruthy();
   });
 
-  it('keeps text separate from cards, pen, eraser and Cmd+N Margin Notes', async () => {
+  it('keeps text separate from cards, pen, eraser and Margin Notes added with N', async () => {
     await mount([{ ...board(), items: [card] }]);
     const source = one('[data-node-id="card"]');
     await key('t');
@@ -946,7 +946,7 @@ describe('other canvas tools and read-only mode', () => {
     await pointer(window, 'pointerup', 266, 326);
     expect(writes.at(-1)?.items[0]).toMatchObject({ x: 100, y: 100 });
     expect(item().dataset.selected).toBeUndefined();
-    await key('n', { metaKey: true });
+    await key('n');
     expect(host.querySelectorAll('.sb-judgment-note')).toHaveLength(1);
     expect(readText()).toEqual(original);
   });

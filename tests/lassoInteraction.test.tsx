@@ -114,7 +114,6 @@ const overOutside: Point = [735.24, 174.87];
 async function drawGroup() {
   await down(stage(), [0, 0]);
   await move([480, 0]);
-  expect(one(pathSelector).getAttribute('d')).toMatch(/^M.* Z$/);
   await move([480, 580]);
   await move([0, 580]);
   await up([0, 0]);
@@ -163,7 +162,7 @@ describe('lasso tool boundaries', () => {
       expect(one(button).getAttribute('aria-pressed')).toBe('false');
     }
     expect((await key('S')).defaultPrevented).toBe(true);
-    expect(one(button + '[aria-pressed="true"]').dataset.tip).toBe('Lasso select [S]');
+    expect(one(button + '[aria-pressed="true"]').hasAttribute('data-tip')).toBe(false);
     expect(stage().matches('.tool-lasso')).toBe(true);
     expect(host.querySelector('[data-source-peel], [data-note-peel], [data-verdict-plunger]')).toBeNull();
     await key('s');
@@ -172,6 +171,59 @@ describe('lasso tool boundaries', () => {
     expect(stage().matches('.tool-lasso')).toBe(true);
     await click(one(button));
     expect(stage().matches('.tool-select')).toBe(true);
+  });
+
+  it('shows the S keycap and keeps bare S and N independent on the same canvas', async () => {
+    await mount();
+    const keycap = one('.sb-tool-lasso .sb-tool-key');
+    expect(keycap.textContent).toBe('S');
+    expect(keycap.getAttribute('aria-hidden')).toBe('true');
+    expect((await key('s')).defaultPrevented).toBe(true);
+    expect(stage().matches('.tool-lasso')).toBe(true);
+    expect(disk().judgmentNotes).toHaveLength(1);
+    expect((await key('n')).defaultPrevented).toBe(true);
+    expect(stage().matches('.tool-select')).toBe(true);
+    expect(disk().judgmentNotes.map(note => note.text)).toEqual(['Margin note', '']);
+    expect((await key('s')).defaultPrevented).toBe(true);
+    expect(stage().matches('.tool-lasso')).toBe(true);
+    expect(disk().judgmentNotes).toHaveLength(2);
+  });
+
+  it('highlights nodes and text during pointer moves and shows the group frame only on release', async () => {
+    await mount();
+    await key('s');
+    await down(stage(), [0, 0]);
+    await move([240, 0]);
+    const svg = one('.sb-lasso-svg');
+    expect(svg.style.overflow).toBe('visible');
+    expect(svg.querySelector(pathSelector)?.getAttribute('d')).toMatch(/^M .* L [^Z]+$/);
+    expect(svg.querySelector('.sb-lasso-fill, .sb-lasso-closing')).toBeNull();
+    expect(host.querySelector(selectedSelector)).toBeNull();
+    expect(host.querySelector(frameSelector)).toBeNull();
+
+    await move([240, 275]);
+    const stroke = one('.sb-lasso-svg ' + pathSelector);
+    expect(stroke.getAttribute('d')).toContain(' Q ');
+    expect(stroke.getAttribute('fill')).toBe('none');
+    expect(one('.sb-lasso-fill').getAttribute('d')).toBe(`${stroke.getAttribute('d')} Z`);
+    expect(one('.sb-lasso-closing').getAttribute('stroke-dasharray')).toBe('3 5');
+    expect(host.querySelectorAll(selectedSelector)).toHaveLength(1);
+    expect(wrapper('source').matches(selectedSelector)).toBe(true);
+    expect(host.querySelector(frameSelector)).toBeNull();
+
+    // Pull the closing chord back above the card before widening the loop again.
+    await move([232, 5]);
+    expect(host.querySelector(selectedSelector)).toBeNull();
+    await move([240, 580]);
+    await move([0, 580]);
+    expect(host.querySelectorAll(selectedSelector)).toHaveLength(3);
+    expect(wrapper('margin').matches(selectedSelector)).toBe(true);
+    expect(one(textSelector).matches(selectedSelector)).toBe(true);
+    expect(host.querySelector(frameSelector)).toBeNull();
+    await up([0, 0]);
+    expect(host.querySelector('.sb-lasso-svg')).toBeNull();
+    expect(frame().dataset.lassoSelectedCount).toBe('3');
+    expect(vault.host.processFile).not.toHaveBeenCalled();
   });
 
   it('omits lasso from the public toolbar and leaves S unhandled', async () => {
@@ -433,6 +485,7 @@ describe('gesture ownership and cancellation', () => {
       await up([490, 20]);
       expect(host.querySelector(pathSelector)).toBeNull();
       expect(host.querySelector(frameSelector)).toBeNull();
+      expect(host.querySelector(selectedSelector)).toBeNull();
       expect(stage().matches('.tool-lasso')).toBe(true);
     }
     expect(vault.host.processFile).not.toHaveBeenCalled();

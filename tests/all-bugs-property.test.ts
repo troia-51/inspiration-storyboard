@@ -390,11 +390,11 @@ property('shortcut permissions, modifiers, editing focus and IME precedence', 0x
   expect(resolveCanvasShortcut({ key, isComposing: true }, ctx)).toBeNull();
   expect(resolveCanvasShortcut({ key, keyCode: 229 }, ctx)).toBeNull();
   if (key !== 'Escape') expect(resolveCanvasShortcut({ key }, { ...ctx, isEditingText: true })).toBeNull();
-  expect(resolveCanvasShortcut({ key: r.pick(['p','k','i','a','o','r','l','e','t','s']) }, { ...ctx, editable: false })).toBeNull();
+  expect(resolveCanvasShortcut({ key: r.pick(['p','k','i','a','o','r','l','e','t','n','s']) }, { ...ctx, editable: false })).toBeNull();
   const modifier = r.pick(['ctrlKey', 'metaKey']);
   expect(resolveCanvasShortcut({ key: 'z', [modifier]: true }, ctx)).toEqual(editable && overlayKind === 'none' ? { kind: 'undo-stroke' } : null);
   expect(resolveCanvasShortcut({ key: 'p', altKey: true }, ctx)).toBeNull();
-  expect(resolveCanvasShortcut({ key: r.pick(['o','r','l','e','t','s']), shiftKey: true }, ctx)).toBeNull();
+  expect(resolveCanvasShortcut({ key: r.pick(['o','r','l','e','t','n','s']), shiftKey: true }, ctx)).toBeNull();
 });
 
 property('URL parsers enforce exact hosts, handle and decimal ID bounds and repository stems', 0x839b0b7, r => {

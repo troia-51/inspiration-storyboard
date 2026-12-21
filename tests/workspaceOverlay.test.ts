@@ -282,24 +282,16 @@ describe('canvas shortcuts', () => {
     }
   });
 
-  it.each(['metaKey', 'ctrlKey'] as const)('requires edit access and no Shift for %s + N', modifier => {
-    for (const key of ['n', 'N']) {
-      const chord = { key, [modifier]: true };
-      for (const overlayKind of ['none', 'inbox', 'evidence', 'new-board'] as const) {
-        const context = { ...canvas, overlayKind };
-        expect(shortcut(chord, context)).toStrictEqual({ kind: 'add-pink-note' });
-        expect(shortcut({ ...chord, shiftKey: true }, context)).toBeNull();
-        expect(shortcut(chord, { ...context, editable: false })).toBeNull();
-        expect(shortcut(chord, { ...context, isEditingText: true })).toBeNull();
+  it.each(['n', 'N'])('adds a margin note only for bare %s with edit access outside text editing and IME', key => {
+    for (const overlayKind of ['none', 'inbox', 'evidence', 'new-board'] as const) {
+      const context = { ...canvas, overlayKind };
+      expect(shortcut({ key, shiftKey: false }, context)).toStrictEqual({ kind: 'add-pink-note' });
+      for (const flag of ['metaKey', 'ctrlKey', 'shiftKey', 'altKey', 'isComposing'] as const) {
+        expect(shortcut({ key, [flag]: true }, context), flag).toBeNull();
       }
-    }
-  });
-
-  it.each(['n', 'N'])('leaves bare %s, Shift+N and Alt+N alone', key => {
-    for (const context of [canvas, reading, typing, { ...canvas, overlayKind: 'inbox' } as const]) {
-      expect(shortcut({ key }, context)).toBeNull();
-      expect(shortcut({ key, shiftKey: true }, context)).toBeNull();
-      expect(shortcut({ key, altKey: true }, context)).toBeNull();
+      expect(shortcut({ key, keyCode: 229 }, context)).toBeNull();
+      expect(shortcut({ key }, { ...context, editable: false })).toBeNull();
+      expect(shortcut({ key }, { ...context, isEditingText: true })).toBeNull();
     }
   });
 

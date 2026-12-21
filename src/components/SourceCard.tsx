@@ -1,5 +1,6 @@
 import React from 'react';
 import { useAssetResolver } from '../api/AssetResolverContext';
+import { buildTooltipProps, useTooltipHostMode } from '../api/TooltipHostContext';
 import type { CanvasItem, Verdict } from '../core/types';
 import { CardActionShell } from './CardActionShell';
 
@@ -91,6 +92,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
   vaultFileMissing = false,
 }) => {
   const assetSrc = useAssetResolver();
+  const tooltipMode = useTooltipHostMode();
   const createdAt = item.xData?.createdAt;
   const shortDate = React.useMemo(() => formatShortDate(createdAt ?? ''), [createdAt]);
   const peelAction = item.vaultLink ? onDelete : (onPeelToInbox ?? onDelete);
@@ -239,8 +241,10 @@ export const SourceCard: React.FC<SourceCardProps> = ({
                 <button
                   type="button"
                   className="vault-note-link-btn"
-                  aria-label={`Open ${item.vaultLink.path} in Obsidian`}
-                  title={`Open ${item.vaultLink.path} in split pane`}
+                  {...buildTooltipProps(tooltipMode, {
+                    ariaLabel: `Open ${item.vaultLink.path} in Obsidian`,
+                    title: `Open ${item.vaultLink.path} in split pane`,
+                  })}
                   onClick={e => {
                     e.stopPropagation();
                     onOpenVaultFile(item.vaultLink!.path);
@@ -278,7 +282,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
         )}
       </>
     ),
-    [item, assetSrc, compact, shortDate, onOpenVaultFile, vaultFileMissing],
+    [item, assetSrc, compact, shortDate, onOpenVaultFile, vaultFileMissing, tooltipMode],
   );
 
   const caption = React.useMemo(() => showCaption && (

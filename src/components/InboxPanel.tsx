@@ -1,5 +1,6 @@
 import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { defaultAssetResolver, useAssetResolver } from '../api/AssetResolverContext';
+import { buildTooltipProps, useTooltipHostMode, type TooltipHostMode } from '../api/TooltipHostContext';
 import { normalizeAssetPath, type BoardDocument, type InboxItem } from '../core/types';
 
 interface InboxPanelProps {
@@ -26,6 +27,8 @@ const SOURCE_LABELS: Record<InboxItem['sourceKind'], string> = {
   screenshot: 'Image',
   other: 'Link',
 };
+
+const uploadLabel = 'Upload screenshot or image (or press ⌘V anywhere)';
 
 function inboxThumbnail(item: InboxItem, resolve: ReturnType<typeof useAssetResolver>) {
   const path = item.thumbnailAsset ?? item.screenshotData?.imageAsset ?? item.pinterestData?.imageAsset;
@@ -62,6 +65,8 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
   draggingItemId,
   freshCapturedId,
 }) => {
+  const contextTooltipMode = useTooltipHostMode();
+  const tooltipMode: TooltipHostMode = embedded ? 'obsidian' : contextTooltipMode;
   const [urlInput, setUrlInput] = useState('');
   const [captionInput, setCaptionInput] = useState('');
   const [showCaption, setShowCaption] = useState(false);
@@ -160,8 +165,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
             type="button"
             className="sb-pocket-close"
             onClick={onClose}
-            aria-label="Close inbox"
-            title="Close (Esc)"
+            {...buildTooltipProps(tooltipMode, { ariaLabel: 'Close inbox', title: 'Close (Esc)' })}
           >
             <span className="sb-close-esc" aria-hidden="true">esc</span>
             <svg className="sb-close-glyph" viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
@@ -188,8 +192,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
             <button
               type="submit"
               className="sb-pocket-add"
-              aria-label="Capture URL into Inbox"
-              title="Capture URL into Inbox"
+              {...buildTooltipProps(tooltipMode, { ariaLabel: 'Capture URL into Inbox', title: 'Capture URL into Inbox' })}
               disabled={busy || !urlInput.trim()}
             >
               {busy ? 'Saving...' : 'Drop'}
@@ -197,8 +200,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
             <label
               className="sb-pocket-upload"
               data-disabled={busy ? 'true' : undefined}
-              aria-label="Upload screenshot or image (or press ⌘V anywhere)"
-              title="Upload screenshot or image (or press ⌘V anywhere)"
+              {...buildTooltipProps(tooltipMode, { ariaLabel: uploadLabel, title: uploadLabel })}
               onClick={() => {
                 if (!busy) setShowCaption(true);
               }}
@@ -212,7 +214,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
               <input
                 type="file"
                 className="sb-sr-only"
-                aria-label="Upload screenshot or image (or press ⌘V anywhere)"
+                aria-label={uploadLabel}
                 accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
                 disabled={busy}
                 onChange={handleFileChange}
@@ -288,8 +290,9 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
                           className="sb-pocket-confirm-yes"
                           data-inbox-confirm-delete={item.id}
                           disabled={busy}
-                          aria-label={`Confirm delete ${item.title}`}
-                          title="Confirm permanent delete"
+                          {...buildTooltipProps(tooltipMode, {
+                            ariaLabel: `Confirm delete ${item.title}`, title: 'Confirm permanent delete',
+                          })}
                           onClick={async () => {
                             setConfirmDeleteId(null);
                             await onDelete(item.id);
@@ -302,8 +305,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
                           className="sb-pocket-confirm-no"
                           data-inbox-cancel-delete={item.id}
                           disabled={busy}
-                          aria-label="Cancel delete"
-                          title="Cancel"
+                          {...buildTooltipProps(tooltipMode, { ariaLabel: 'Cancel delete', title: 'Cancel' })}
                           onClick={() => setConfirmDeleteId(null)}
                         >
                           Cancel
@@ -314,8 +316,9 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
                         <button
                           type="button"
                           className="sb-pocket-pin"
-                          aria-label={`Pin ${item.title} onto current board`}
-                          title="Pin onto current board"
+                          {...buildTooltipProps(tooltipMode, {
+                            ariaLabel: `Pin ${item.title} onto current board`, title: 'Pin onto current board',
+                          })}
                           disabled={!activeBoard || busy}
                           onClick={() => onPromote(item.id)}
                         >
@@ -325,8 +328,7 @@ export const InboxPanel: React.FC<InboxPanelProps> = ({
                           type="button"
                           className="sb-pocket-rm"
                           disabled={busy}
-                          aria-label={`Delete ${item.title}`}
-                          title="Delete"
+                          {...buildTooltipProps(tooltipMode, { ariaLabel: `Delete ${item.title}`, title: 'Delete' })}
                           onClick={() => setConfirmDeleteId(item.id)}
                         >
                           ×

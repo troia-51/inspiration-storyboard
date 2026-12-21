@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { estimateFreeTextBounds } from '../src/core/freeText';
 import {
-  collectLassoCandidates, computeSelectionBounds, hitTestLassoPolygon, isEmptySelection,
+  buildSmoothLassoPath, collectLassoCandidates, computeSelectionBounds, hitTestLassoPolygon, isEmptySelection,
   pruneSelectionToBoard, translateLassoSelection, type LassoRect, type LassoSelectionTarget,
 } from '../src/core/lassoSelection';
 import { parseBoardFromMarkdown, serializeBoardToMarkdown } from '../src/core/storyboardMarkdown';
@@ -35,6 +35,35 @@ const none = { nodeIds: [], textIds: [] };
 function rectangle(x: number, y: number, width: number, height: number): [number, number][] {
   return [[x, y], [x + width, y], [x + width, y + height], [x, y + height]];
 }
+
+describe('buildSmoothLassoPath', () => {
+  it('draws nothing until the pointer moves', () => {
+    const empty = { strokeD: '', fillD: '', closingD: '' };
+    expect(buildSmoothLassoPath([])).toEqual(empty);
+    expect(buildSmoothLassoPath([[3, 4]])).toEqual(empty);
+  });
+
+  it('draws only an open line for two points', () => {
+    expect(buildSmoothLassoPath([[3, 4], [-5, 8]])).toEqual({
+      strokeD: 'M 3 4 L -5 8', fillD: '', closingD: '',
+    });
+  });
+
+  it('starts the curve, wash and separate closing chord at three points', () => {
+    expect(buildSmoothLassoPath([[0, 0], [10, 0], [10, 9]])).toEqual({
+      strokeD: 'M 0 0 Q 10 0 10 4.5 L 10 9',
+      fillD: 'M 0 0 Q 10 0 10 4.5 L 10 9 Z',
+      closingD: 'M 10 9 L 0 0',
+    });
+  });
+
+  it('joins quadratic segments at midpoints and ends exactly at the pointer', () => {
+    const path = buildSmoothLassoPath([[-2, 1], [4, 8], [10, 12], [15, 3], [8, -2]]);
+    expect(path.strokeD).toBe('M -2 1 Q 4 8 7 10 Q 10 12 12.5 7.5 Q 15 3 11.5 0.5 L 8 -2');
+    expect(path.fillD).toBe(`${path.strokeD} Z`);
+    expect(path.closingD).toBe('M 8 -2 L -2 1');
+  });
+});
 
 describe('lasso candidates and closed polygon geometry', () => {
   it('uses measured boxes in board order and ignores foreign boxes, strokes and connections', () => {
