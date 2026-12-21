@@ -1,6 +1,6 @@
 import type { BoardDocument } from './types.ts';
 
-export type ToolMode = 'select' | 'pan' | 'pen' | 'ellipse' | 'rect' | 'arrow' | 'erase' | 'text' | 'connect';
+export type ToolMode = 'select' | 'pan' | 'lasso' | 'pen' | 'ellipse' | 'rect' | 'arrow' | 'erase' | 'text' | 'connect';
 
 export interface EvidenceTarget {
   boardId: string;
@@ -223,6 +223,7 @@ export function resolveCanvasShortcut(ev: KeyEventLike, ctx: {
   if (!editable) return null;
   if (!ev.shiftKey) {
     switch (key) {
+      case 's': return { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'lasso', editable } };
       case 'o': return { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'ellipse', editable } };
       case 'r': return { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'rect', editable } };
       case 'l': return { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'arrow', editable } };

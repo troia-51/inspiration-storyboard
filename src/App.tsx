@@ -25,6 +25,7 @@ import {
 } from './core/inboxDrag';
 import { findLinkedSourceItem } from './core/noteInspector';
 import { addFreeText, deleteFreeText, moveFreeText, resizeFreeText, updateFreeText } from './core/freeText';
+import { translateLassoSelection } from './core/lassoSelection';
 import { isObsidianLocalLink } from './core/obsidianLinkParser';
 import {
   clearRedoForBoard,
@@ -1564,7 +1565,7 @@ export const App: React.FC<AppProps> = ({
         if (
           cmd.action.type === 'ESCAPE' &&
           interaction.overlay.kind === 'none' &&
-          canvasActionsRef.current?.cancelEraserDrag()
+          (canvasActionsRef.current?.cancelLassoSelection?.() || canvasActionsRef.current?.cancelEraserDrag())
         ) {
           e.preventDefault();
           return;
@@ -2599,6 +2600,10 @@ export const App: React.FC<AppProps> = ({
               return;
             }
             mutateBoardById(targetBoardId, b => moveNode(b, nodeId, x, y), true, 'Moved card');
+          }}
+          onTranslateSelection={(target, dx, dy, boardIdOverride) => {
+            const id = boardIdOverride ?? displayedActiveBoard.id;
+            mutateBoardById(id, b => translateLassoSelection(b, target, dx, dy), true, 'Moved selection');
           }}
           onReparentNode={(parentId, childId, boxes, boardIdOverride) => {
             const targetBoardId = boardIdOverride ?? displayedActiveBoard.id;

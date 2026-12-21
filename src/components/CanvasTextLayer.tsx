@@ -1,16 +1,20 @@
 import React, { useId, useImperativeHandle, useLayoutEffect } from 'react';
+import { roundCoordinate } from '../core/canvasCoordinates';
 import { DEFAULT_FREE_TEXT_COLOR, MAX_FREE_TEXT_LENGTH } from '../core/types';
 import {
   useFreeTextController, type FreeTextControllerHandle, type FreeTextControllerOptions,
 } from './useFreeTextController';
 
-export type CanvasTextLayerProps = FreeTextControllerOptions;
+export type CanvasTextLayerProps = FreeTextControllerOptions & {
+  batchOffset?: { ids: ReadonlySet<string>; dx: number; dy: number } | null;
+  lassoSelectedIds?: ReadonlySet<string>;
+};
 
 const corners = ['nw', 'ne', 'sw', 'se'] as const;
 
 export const CanvasTextLayer = React.forwardRef<FreeTextControllerHandle, CanvasTextLayerProps>(
   function CanvasTextLayer(props, ref) {
-    const { texts, effectiveTool, editable } = props;
+    const { texts, effectiveTool, editable, batchOffset, lassoSelectedIds } = props;
     const editorLabelId = useId();
     const controller = useFreeTextController(props);
     const { interaction, textareaRef, handle } = controller;
@@ -33,10 +37,14 @@ export const CanvasTextLayer = React.forwardRef<FreeTextControllerHandle, Canvas
           const isDragging = active && interaction.mode === 'dragging' && interaction.moved;
           const isResizing = active && interaction.mode === 'resizing';
           const { x, y, fontSize } = isResizing ? interaction.preview : item;
-          const [left, top] = active && interaction.mode === 'dragging' ? interaction.previewPos : [x, y];
+          const [left, top] = batchOffset?.ids.has(item.id)
+            ? [roundCoordinate(x + batchOffset.dx), roundCoordinate(y + batchOffset.dy)]
+            : active && interaction.mode === 'dragging' ? interaction.previewPos : [x, y];
+          const lassoSelected = lassoSelectedIds?.has(item.id);
           const itemClass = [
             'sb-free-text-item',
             active ? 'is-selected' : '',
+            lassoSelected ? 'is-lasso-selected' : '',
             isDragging ? 'is-dragging' : '',
             isResizing ? 'is-resizing' : '',
           ].filter(Boolean).join(' ');
@@ -47,6 +55,7 @@ export const CanvasTextLayer = React.forwardRef<FreeTextControllerHandle, Canvas
               data-free-text-id={item.id}
               data-font-size={fontSize}
               data-selected={active ? 'true' : undefined}
+              data-lasso-selected={lassoSelected ? 'true' : undefined}
               style={{ left, top, fontSize, color: item.color ?? DEFAULT_FREE_TEXT_COLOR }}
               onPointerDown={e => controller.handleItemPointerDown(item, e)}
               onDoubleClick={e => controller.handleItemDoubleClick(item, e)}
