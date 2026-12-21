@@ -493,10 +493,10 @@ describe('Margin and collaborator note actions', () => {
     const counts = () => panes.map(vault => parse(vault.files.get(path)!).judgmentNotes.length);
     // Both panes have the same note ID and an edit to undo.
     one('#pane1 ' + card).focus();
-    await key('n', true);
+    await key('n');
     if (action !== 'Paste') {
       one('#pane2 ' + card).focus();
-      await key('n', true);
+      await key('n');
     }
     await rightClick('#pane2 ' + card);
     expect(document.activeElement === one('#pane2 ' + copy)).toBe(true);

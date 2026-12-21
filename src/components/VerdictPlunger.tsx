@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { buildTooltipProps, useTooltipHostMode } from '../api/TooltipHostContext';
 import type { Verdict } from '../core/types';
 
 interface VerdictPlungerProps {
@@ -21,6 +22,7 @@ export const VerdictPlunger: React.FC<VerdictPlungerProps> = ({
   className = '',
   alwaysVisible = false,
 }) => {
+  const tooltipMode = useTooltipHostMode();
   const [holdProgress, setHoldProgress] = useState<number | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
   const pointerHandledRef = useRef(false);
@@ -113,8 +115,10 @@ export const VerdictPlunger: React.FC<VerdictPlungerProps> = ({
       data-source-plunger={scope === 'source' ? itemId : undefined}
       data-note-plunger={scope === 'note' ? itemId : undefined}
       data-verdict-plunger={itemId}
-      aria-label={label}
-      title={scope === 'note' ? label : 'Tap: Highlight / Board · Hold: Red Cross'}
+      {...buildTooltipProps(tooltipMode, {
+        ariaLabel: label,
+        title: scope === 'note' ? label : 'Tap: Highlight / Board · Hold: Red Cross',
+      })}
       onPointerDown={handlePointerDown}
       onClick={e => {
         e.stopPropagation();

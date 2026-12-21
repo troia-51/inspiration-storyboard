@@ -2063,6 +2063,37 @@ html, body, #root {
   stroke-linejoin: round;
 }
 
+.sb-tool-btn.has-shortcut svg {
+  width: 15.5px;
+  height: 15.5px;
+  transform: translate(-2px, -2px);
+}
+
+.sb-tool-key {
+  position: absolute;
+  right: 3.5px;
+  bottom: 2px;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 8.5px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0;
+  color: rgba(58, 55, 51, 0.48);
+  pointer-events: none;
+  user-select: none;
+  transition: color 0.12s ease, opacity 0.12s ease;
+}
+
+.sb-tool-btn:hover .sb-tool-key {
+  color: rgba(28, 26, 24, 0.72);
+}
+
+.sb-tool-btn.is-active .sb-tool-key,
+.sb-tool-btn.pink-accent:hover .sb-tool-key {
+  color: currentColor;
+  opacity: 0.74;
+}
+
 .sb-tool-btn:hover {
   background: rgba(42, 35, 28, 0.06);
   color: #1c1a18;
@@ -2080,6 +2111,7 @@ html, body, #root {
   color: var(--crimson);
 }
 
+.sb-tool-btn.sb-tool-lasso.is-active,
 .sb-tool-btn.sb-tool-text.is-active {
   background: #eceef9;
   border-color: rgba(38, 36, 110, 0.2);
@@ -2176,10 +2208,67 @@ html, body, #root {
   cursor: cell;
 }
 
+.sb-canvas-stage.tool-lasso,
 .sb-canvas-stage.tool-ellipse,
 .sb-canvas-stage.tool-rect,
 .sb-canvas-stage.tool-arrow {
   cursor: crosshair;
+}
+
+/* Excalidraw-Style Lasso Loop & Unified Batch Selection Frame */
+.sb-lasso-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible !important;
+  pointer-events: none;
+  z-index: 22;
+  color: var(--navy, #26246e);
+}
+
+.sb-lasso-path {
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sb-lasso-frame {
+  box-sizing: border-box;
+  border: 1.5px dashed rgba(38, 36, 110, 0.56);
+  border-radius: 12px;
+  background: rgba(38, 36, 110, 0.035);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.52),
+    0 2px 10px rgba(38, 36, 110, 0.06);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.sb-lasso-frame:hover {
+  border-color: rgba(38, 36, 110, 0.78);
+  background: rgba(38, 36, 110, 0.055);
+}
+
+.sb-lasso-frame[data-lasso-dragging='true'] {
+  cursor: grabbing;
+  border-color: var(--navy, #26246e);
+  background: rgba(38, 36, 110, 0.065);
+}
+
+.sb-node-pos.is-lasso-selected {
+  outline: 2px solid rgba(38, 36, 110, 0.34);
+  outline-offset: 4px;
+  border-radius: 12px;
+}
+
+.sb-free-text-item.is-lasso-selected {
+  outline: 1.5px dashed rgba(38, 36, 110, 0.5);
+  outline-offset: 4px;
+  border-radius: 4px;
 }
 
 .sb-tool-badge {
@@ -4589,6 +4678,16 @@ html, body, #root {
   .sb-tool-btn {
     width: 30px;
     height: 30px;
+  }
+  .sb-tool-btn.has-shortcut svg {
+    width: 14px;
+    height: 14px;
+    transform: translate(-2px, -2px);
+  }
+  .sb-tool-key {
+    font-size: 8px;
+    right: 2.5px;
+    bottom: 1.5px;
   }
   .sb-hud-right {
     bottom: 66px;

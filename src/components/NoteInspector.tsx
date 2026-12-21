@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { buildTooltipProps, useTooltipHostMode } from '../api/TooltipHostContext';
 import { DEFAULT_INSPECTOR_ZOOM } from '../core/noteInspector';
 import type { AINoteCard, CanvasItem, JudgmentNoteCard, Verdict } from '../core/types';
 import { InspectorClose, useInspectorKeys, ZoomControls } from './InspectorControls';
@@ -21,6 +22,7 @@ export function NoteInspector({
   note, editable, linkedSource, onJumpToSource, onClose, onLocateOnBoard,
   onChangeText, onSetVerdict, onUpdateAINoteCommentary,
 }: NoteInspectorProps) {
+  const tooltipMode = useTooltipHostMode();
   const dialog = useRef<HTMLElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
@@ -96,7 +98,7 @@ export function NoteInspector({
           {linkedSource && (
             <button
               type="button" className="sb-note-link"
-              aria-label="Open linked card" title="Open linked card"
+              {...buildTooltipProps(tooltipMode, { ariaLabel: 'Open linked card', title: 'Open linked card' })}
               onClick={() => onJumpToSource(linkedSource)}
             >Linked card →</button>
           )}
@@ -118,18 +120,19 @@ export function NoteInspector({
                 draft === null ? (
                   <button
                     type="button" className="sb-fan-tab-btn"
-                    aria-label="Edit AI commentary" title="Edit AI commentary"
+                    {...buildTooltipProps(tooltipMode, { ariaLabel: 'Edit AI commentary', title: 'Edit AI commentary' })}
                     onClick={() => setDraft(note.commentary ?? '')}
                   >Edit</button>
                 ) : (
                   <>
                     <button
                       type="button" className="sb-fan-tab-btn"
-                      aria-label="Cancel editing" title="Cancel editing" onClick={() => setDraft(null)}
+                      {...buildTooltipProps(tooltipMode, { ariaLabel: 'Cancel editing', title: 'Cancel editing' })}
+                      onClick={() => setDraft(null)}
                     >Cancel</button>
                     <button
                       type="button" className="sb-fan-tab-btn is-front"
-                      aria-label="Save AI commentary" title="Save AI commentary"
+                      {...buildTooltipProps(tooltipMode, { ariaLabel: 'Save AI commentary', title: 'Save AI commentary' })}
                       onClick={() => {
                         onUpdateAINoteCommentary(draft);
                         setDraft(null);
@@ -163,7 +166,10 @@ export function NoteInspector({
         {onLocateOnBoard && (
           <button
             type="button" className="sb-note-locate"
-            aria-label="Locate on board" title="Locate on board" onClick={onLocateOnBoard}
+            {...buildTooltipProps(tooltipMode, {
+              ariaLabel: 'Locate on board', title: 'Locate on board', position: 'top',
+            })}
+            onClick={onLocateOnBoard}
           >
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
               <circle cx="8" cy="8" r="5" />

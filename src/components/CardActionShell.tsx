@@ -1,4 +1,5 @@
 import React from 'react';
+import { buildTooltipProps, useTooltipHostMode } from '../api/TooltipHostContext';
 import type { Verdict } from '../core/types';
 import { VerdictPlunger } from './VerdictPlunger';
 
@@ -16,7 +17,7 @@ interface CardActionShellProps {
   peelClassName?: string;
   peelAttr?: 'source' | 'note';
   plungerScope?: 'source' | 'note';
-  peelAriaLabel?: string;
+  peelAriaLabel: string;
   peelTitle?: string;
   onPeel?: () => void;
   onSetVerdict?: (next: Verdict) => void;
@@ -32,6 +33,7 @@ export function CardActionShell({
   unitClassName, peelClassName, peelAttr = 'source', plungerScope = 'source', peelAriaLabel, peelTitle,
   onPeel, onSetVerdict, onPointerDown, onClick, onContextMenu, afterCard, children,
 }: CardActionShellProps) {
+  const tooltipMode = useTooltipHostMode();
   const cardRef = React.useRef<HTMLElement>(null);
   const [peelState, setPeelState] = React.useState<{ progress: number; arcY: number; releasing?: boolean } | null>(null);
   const cleanupRef = React.useRef<(() => void) | null>(null);
@@ -149,8 +151,7 @@ export function CardActionShell({
             className={['sb-peel-corner', peelClassName].filter(Boolean).join(' ')}
             data-source-peel={peelAttr === 'source' ? nodeId : undefined}
             data-note-peel={peelAttr === 'note' ? nodeId : undefined}
-            aria-label={peelAriaLabel}
-            title={peelTitle}
+            {...buildTooltipProps(tooltipMode, { ariaLabel: peelAriaLabel, title: peelTitle })}
             onPointerDown={handlePeelPointerDown}
             onClick={e => {
               e.stopPropagation();

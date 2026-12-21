@@ -490,7 +490,7 @@ function generate(ui, random) {
     (ui.canDelete || ui.confirm) && removeBoard,
     controls.length >= 2 && storm, tools.length && sketch, background.length && wheel,
     tools.length && (() => action('add-margin-note', chance(.5)
-      ? click('.sb-tool-btn[aria-label="Add margin note"]') : press('Meta+n'))),
+      ? click('.sb-tool-btn[aria-label="Add margin note"]') : press('n'))),
     tools.length && (() => action('keyboard-storm', press('i'))),
     keyboard, keyboard, !ui.select && select, !ui.select && select,
     !cards.length && ui.select && (() => action('keyboard-storm', press('Meta+0'))),

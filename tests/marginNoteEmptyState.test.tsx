@@ -67,16 +67,24 @@ const type = (text: string) => act(async () => {
 });
 
 describe('Margin Note empty state', () => {
-  it.each(['toolbar', 'Cmd+N', 'Ctrl+N'])('creates and saves an empty note via %s', async via => {
+  it.each(['toolbar', 'N'])('creates and saves an empty note via %s', async via => {
     const saved = await mount();
     if (via === 'toolbar') await click(addNote);
     else {
       one('.sb-app-shell').focus();
-      expect(await key('n', via === 'Cmd+N' ? { metaKey: true } : { ctrlKey: true })).toBe(true);
+      expect(await key('n')).toBe(true);
     }
     const notes = saved().judgmentNotes;
     expect(notes).toHaveLength(1);
     expect(notes[0].text).toBe('');
+  });
+
+  it('leaves Cmd+N and Ctrl+N to Obsidian without creating notes', async () => {
+    const saved = await mount();
+    one('.sb-app-shell').focus();
+    expect(await key('n', { metaKey: true })).toBe(false);
+    expect(await key('n', { ctrlKey: true })).toBe(false);
+    expect(saved().judgmentNotes).toEqual([]);
   });
 
   it('focuses the new note and shows only the typed text in the inspector and on the canvas', async () => {

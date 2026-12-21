@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { buildTooltipProps, TooltipHostProvider, useTooltipHostMode, type TooltipHostMode } from '../api/TooltipHostContext';
 import { DEFAULT_FREE_TEXT_COLOR } from '../core/types';
 import { estimateFreeTextBounds } from '../core/freeText';
+import { roundCoordinate } from '../core/canvasCoordinates';
+import type { LassoSelectionTarget } from '../core/lassoSelection';
 import type {
   BoardDocument,
   CanvasItem,
@@ -41,6 +44,8 @@ import {
 import type { NoteTarget, ToolMode } from '../core/workspaceOverlay';
 import { CanvasTextLayer, type CanvasTextLayerProps } from './CanvasTextLayer';
 import type { FreeTextControllerHandle } from './useFreeTextController';
+import { useLassoController } from './useLassoController';
+import { LassoOverlayLayer } from './LassoOverlayLayer';
 import { SourceCard } from './SourceCard';
 import { AINoteView, JudgmentNoteView } from './NoteCard';
 import { NoteContextMenu, type CopiedAINote, type CopiedJudgmentNote, type CopiedNote } from './NoteContextMenu';
@@ -60,6 +65,7 @@ export interface CanvasActions {
   focusFrame: (direction: 1 | -1) => void;
   focusNode: (nodeId: string) => void;
   cancelEraserDrag: () => boolean;
+  cancelLassoSelection: () => boolean;
   abortActiveGestures: () => void;
   evictBoardCache: (boardId: string) => void;
 }
@@ -84,6 +90,7 @@ interface StoryboardCanvasProps {
   onSelectItem: (item: CanvasItem | null) => void;
   onOpenNote?: (noteKind: NoteTarget['noteKind'], noteId: string) => void;
   onMoveNode: (nodeId: string, x: number, y: number, commit: boolean, boardId?: string) => void;
+  onTranslateSelection?: (target: LassoSelectionTarget, dx: number, dy: number, boardId?: string) => void;
   onReparentNode?: (
     parentId: string,
     childId: string,
@@ -224,6 +231,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   onSelectItem,
   onOpenNote,
   onMoveNode,
+  onTranslateSelection,
   onReparentNode,
   onAddConnection,
   onUpdateConnectionLabel,
@@ -254,6 +262,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   viewportCenterRef,
   canvasActionsRef,
 }) => {
+  const contextTooltipMode = useTooltipHostMode();
+  const tooltipMode: TooltipHostMode = embedded ? 'obsidian' : contextTooltipMode;
   const edgesLabelId = useId();
   const strokesLabelId = useId();
   const toolbarLabelId = useId();
@@ -1006,6 +1016,51 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     return [(lx - vp.x) / vp.scale, (ly - vp.y) / vp.scale];
   }, []);
 
+  // Unified node bounding boxes and explicit paint order for shared-trunk routing and drop-onto-parent detection
+  const { nodeBoxes: baseNodeBoxes, paintOrder } = useMemo(() => {
+    const boxes: Record<string, EdgeNodeBox> = Object.create(null);
+    const order: string[] = [];
+    for (const item of board.items) {
+      boxes[item.id] = {
+        id: item.id,
+        kind: 'item',
+        x: item.x,
+        y: item.y,
+        width: item.width,
+        height: getMeasuredHeight(measuredHeights, item.id, 240),
+      };
+      order.push(item.id);
+    }
+    for (const note of board.aiNotes) {
+      boxes[note.id] = {
+        id: note.id,
+        kind: 'ai',
+        x: note.x,
+        y: note.y,
+        width: note.width,
+        height: getMeasuredHeight(measuredHeights, note.id, 180),
+      };
+      order.push(note.id);
+    }
+    for (const note of board.judgmentNotes) {
+      boxes[note.id] = {
+        id: note.id,
+        kind: 'judgment',
+        x: note.x,
+        y: note.y,
+        width: note.width,
+        height: getMeasuredHeight(measuredHeights, note.id, 140),
+      };
+      order.push(note.id);
+    }
+    return { nodeBoxes: boxes, paintOrder: order };
+  }, [board.items, board.aiNotes, board.judgmentNotes, measuredHeights]);
+
+  const lasso = useLassoController({
+    board, nodeBoxes: baseNodeBoxes, worldRef, editable, effectiveTool, overlayOpen, clientToWorldExact, onTranslateSelection,
+  });
+  const { clearSelection: cancelLassoSelection, abortGesture: abortLassoGesture, liveBatchDelta } = lasso;
+
   const evictBoardCache = useCallback((targetBoardId: string) => {
     cache.evict(targetBoardId);
     if (activeBoardIdRef.current === targetBoardId) resetMeasurements();
@@ -1028,13 +1083,14 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       focusFrame,
       focusNode,
       cancelEraserDrag: () => cancelEraserDragRef.current(),
+      cancelLassoSelection,
       abortActiveGestures: () => abortActiveGesturesRef.current(),
       evictBoardCache,
     };
     return () => {
       canvasActionsRef.current = null;
     };
-  }, [canvasActionsRef, clientToWorldExact, fitBoard, zoomBy, focusFrame, focusNode, evictBoardCache]);
+  }, [canvasActionsRef, clientToWorldExact, fitBoard, zoomBy, focusFrame, focusNode, evictBoardCache, cancelLassoSelection]);
 
   const emptyBoard = !allNodes.length && !board.strokes?.length;
   useLayoutEffect(() => {
@@ -1327,6 +1383,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   }, [clearPendingErase, releaseStageCapture, stopEraserTrailLoop]);
 
   const abortStageGestures = useCallback(() => {
+    abortLassoGesture();
     freeTextRef.current?.abortGesture();
     activeStrokeDragCleanupRef.current?.();
     if (penState.current) {
@@ -1348,7 +1405,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     panState.current.active = false;
     panState.current.pointerId = null;
     cancelActiveNodeDrag();
-  }, [cancelActiveNodeDrag, clearPendingErase, releaseStageCapture, stopEraserTrailLoop]);
+  }, [abortLassoGesture, cancelActiveNodeDrag, clearPendingErase, releaseStageCapture, stopEraserTrailLoop]);
 
   cancelEraserDragRef.current = cancelEraserDrag;
   abortActiveGesturesRef.current = abortStageGestures;
@@ -1408,6 +1465,16 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
     const isCanvasBg = e.target === e.currentTarget || (e.target as HTMLElement).dataset?.canvasBg === 'true';
     const freeText = freeTextRef.current;
+    if (effectiveTool === 'lasso') {
+      if (!editable || overlayOpen || freeText?.isComposing()) return;
+      userTouchedCameraRef.current = true;
+      freeText?.clearSelection();
+      onSelectItem(null);
+      setSelectedEdgeId(null);
+      setSelectedStrokeId(null);
+      lasso.beginDraw(e);
+      return;
+    }
     if (effectiveTool === 'text') {
       if (isCanvasBg && editable && !overlayOpen) {
         if (freeText?.isComposing?.()) return;
@@ -1657,45 +1724,18 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     }
   };
 
-  // Unified node bounding boxes and explicit paint order for shared-trunk routing and drop-onto-parent detection
-  const { nodeBoxes, paintOrder } = useMemo(() => {
-    const boxes: Record<string, EdgeNodeBox> = Object.create(null);
-    const order: string[] = [];
-    for (const item of board.items) {
-      boxes[item.id] = {
-        id: item.id,
-        kind: 'item',
-        x: item.x,
-        y: item.y,
-        width: item.width,
-        height: getMeasuredHeight(measuredHeights, item.id, 240),
+  // Keep hit testing in board space. The frame, card wrappers and routes each apply the preview once.
+  const nodeBoxes = useMemo(() => {
+    if (!liveBatchDelta || !liveBatchDelta.nodeIds.size) return baseNodeBoxes;
+    const boxes: Record<string, EdgeNodeBox> = Object.assign(Object.create(null), baseNodeBoxes);
+    for (const id of liveBatchDelta.nodeIds) {
+      const box = baseNodeBoxes[id];
+      if (box) boxes[id] = {
+        ...box, x: roundCoordinate(box.x + liveBatchDelta.dx), y: roundCoordinate(box.y + liveBatchDelta.dy),
       };
-      order.push(item.id);
     }
-    for (const note of board.aiNotes) {
-      boxes[note.id] = {
-        id: note.id,
-        kind: 'ai',
-        x: note.x,
-        y: note.y,
-        width: note.width,
-        height: getMeasuredHeight(measuredHeights, note.id, 180),
-      };
-      order.push(note.id);
-    }
-    for (const note of board.judgmentNotes) {
-      boxes[note.id] = {
-        id: note.id,
-        kind: 'judgment',
-        x: note.x,
-        y: note.y,
-        width: note.width,
-        height: getMeasuredHeight(measuredHeights, note.id, 140),
-      };
-      order.push(note.id);
-    }
-    return { nodeBoxes: boxes, paintOrder: order };
-  }, [board.items, board.aiNotes, board.judgmentNotes, measuredHeights]);
+    return boxes;
+  }, [baseNodeBoxes, liveBatchDelta]);
 
   const nodeBoxesRef = useRef(nodeBoxes);
   nodeBoxesRef.current = nodeBoxes;
@@ -1967,7 +2007,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const startNodeDrag = (node: CardNode, e: React.PointerEvent, onTap?: () => void) => {
     suppressClickRef.current = false;
     if (e.button !== 0 || e.ctrlKey || e.isPrimary === false || overlayOpen) return;
-    if (effectiveTool === 'pan' || effectiveTool === 'text' || isCanvasSketchTool(effectiveTool)) return;
+    if (effectiveTool === 'pan' || effectiveTool === 'text' || effectiveTool === 'lasso' || isCanvasSketchTool(effectiveTool)) return;
     if (effectiveTool === 'connect') {
       e.stopPropagation();
       suppressClickRef.current = true;
@@ -2153,6 +2193,22 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     target.addEventListener?.('lostpointercapture', onCancel);
   };
 
+  const nodeWrapperProps = (node: CardNode, layer: 'source' | 'ai' | 'pink') => {
+    const { id, width } = node;
+    const { x, y } = nodeBoxes[id];
+    const selected = lasso.selectedNodeIds.has(id);
+    return {
+      className: [
+        'sb-node-pos', `layer-${layer}`, draggingNodeId === id && 'is-dragging',
+        dropTargetId === id && 'is-drop-target', selected && 'is-lasso-selected',
+      ].filter(Boolean).join(' '),
+      'data-node-wrapper': id,
+      'data-pinned': isNodePinned(node) ? 'true' : undefined,
+      'data-lasso-selected': selected ? 'true' : undefined,
+      style: { left: x, top: y, width },
+    };
+  };
+
   const renderPinnedHint = (node: CardNode) => pinnedHintNodeId === node.id && isNodePinned(node) && (
     <span className="sb-pinned-hint" role="status" aria-live="polite" data-pinned-hint={node.id}>
       Pinned — hold Option/Alt to move
@@ -2190,6 +2246,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     };
   };
 
+  const deleteConnectionProps = buildTooltipProps(tooltipMode, {
+    ariaLabel: 'Delete connection', title: 'Delete connection',
+  });
   const renderEdge = (edge: Connection, index: number) => {
     const routed = sparseRoutes ? sparseRoutes.get(edge.id) : routes[index];
     if (!routed) return null;
@@ -2317,8 +2376,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                     <button
                       type="button"
                       className="sb-edge-del"
-                      aria-label="Delete connection"
-                      title="Delete connection"
+                      {...deleteConnectionProps}
                       onPointerDown={e => e.stopPropagation()}
                       onClick={e => {
                         e.stopPropagation();
@@ -2344,8 +2402,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   <button
                     type="button"
                     className="sb-edge-del"
-                    aria-label="Delete connection"
-                    title="Delete connection"
+                    {...deleteConnectionProps}
                     onPointerDown={e => e.stopPropagation()}
                     onClick={e => {
                       e.stopPropagation();
@@ -2387,7 +2444,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const gridWidth = Math.ceil(stageSize.width / gridScaleFloor) + 36;
   const gridHeight = Math.ceil(stageSize.height / gridScaleFloor) + 36;
 
-  return (
+  const toolButtonProps = (ariaLabel: string, dataTip: string) =>
+    buildTooltipProps(tooltipMode, { ariaLabel, dataTip, position: 'top' });
+
+  const stage = (
     <div
       ref={containerRef}
       className={`sb-canvas-stage tool-${effectiveTool}`}
@@ -2459,6 +2519,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         onPointerDownCapture={e => {
           if (e.button !== 0 || e.isPrimary === false) return;
           if (!(e.target as Element | null)?.closest?.('.sb-node-pos, .sb-edges-svg, .sb-strokes-svg')) return;
+          // Note inputs and link controls stop bubbling. Claim their pointer before they can edit or navigate.
+          if (effectiveTool === 'lasso') return handleStagePointerDown(e);
           if (freeTextRef.current?.isEditing() || effectiveTool === 'text') {
             suppressClickRef.current = true;
             // A node drag would reset click suppression and could open a note on pointerup.
@@ -2466,6 +2528,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           }
           freeTextRef.current?.clearSelection();
         }}
+        onClickCapture={effectiveTool === 'lasso' ? e => {
+          e.preventDefault();
+          e.stopPropagation();
+        } : undefined}
         style={{
           ['--canvas-scale' as string]: String(renderCamera.scale),
           transform: worldRef.current
@@ -2480,10 +2546,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         {board.items.map(item => item.y > openingBottom ? null : (
           <div
             key={`${board.id}:${item.id}`}
-            className={`sb-node-pos layer-source ${draggingNodeId === item.id ? 'is-dragging' : ''} ${dropTargetId === item.id ? 'is-drop-target' : ''}`}
-            data-node-wrapper={item.id}
-            data-pinned={isNodePinned(item) ? 'true' : undefined}
-            style={{ left: item.x, top: item.y, width: item.width }}
+            {...nodeWrapperProps(item, 'source')}
           >
             {dropTargetId === item.id && (
               <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
@@ -2509,15 +2572,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   suppressClickRef.current = false;
                   return;
                 }
-                if (
-                  effectiveTool === 'pan' ||
-                  effectiveTool === 'text' ||
-                  effectiveTool === 'connect' ||
-                  isCanvasSketchTool(effectiveTool) ||
-                  dragNodeRef.current?.moved
-                ) {
-                  return;
-                }
+                if (effectiveTool !== 'select' || dragNodeRef.current?.moved) return;
                 onSelectItem(item);
               }}
             />
@@ -2528,10 +2583,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         {board.aiNotes.map(note => note.y > openingBottom ? null : (
           <div
             key={`${board.id}:${note.id}`}
-            className={`sb-node-pos layer-ai ${draggingNodeId === note.id ? 'is-dragging' : ''} ${dropTargetId === note.id ? 'is-drop-target' : ''}`}
-            data-node-wrapper={note.id}
-            data-pinned={isNodePinned(note) ? 'true' : undefined}
-            style={{ left: note.x, top: note.y, width: note.width }}
+            {...nodeWrapperProps(note, 'ai')}
           >
             {dropTargetId === note.id && (
               <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
@@ -2544,10 +2596,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         {board.judgmentNotes.map(note => note.y > openingBottom ? null : (
           <div
             key={`${board.id}:${note.id}`}
-            className={`sb-node-pos layer-pink ${draggingNodeId === note.id ? 'is-dragging' : ''} ${dropTargetId === note.id ? 'is-drop-target' : ''}`}
-            data-node-wrapper={note.id}
-            data-pinned={isNodePinned(note) ? 'true' : undefined}
-            style={{ left: note.x, top: note.y, width: note.width }}
+            {...nodeWrapperProps(note, 'pink')}
           >
             {dropTargetId === note.id && (
               <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
@@ -2717,6 +2766,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           ref={freeTextRef}
           boardId={board.id}
           texts={board.texts ?? EMPTY_TEXTS}
+          batchOffset={liveBatchDelta && { ids: liveBatchDelta.textIds, dx: liveBatchDelta.dx, dy: liveBatchDelta.dy }}
+          lassoSelectedIds={lasso.selectedTextIds}
           editable={editable}
           effectiveTool={effectiveTool}
           overlayOpen={overlayOpen}
@@ -2734,6 +2785,14 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             setSelectedEdgeId(null);
             setSelectedStrokeId(null);
             onSelectItem(null);
+          }}
+        />
+        <LassoOverlayLayer
+          interaction={lasso.interaction}
+          selectionBounds={lasso.selectionBounds}
+          onBeginDrag={e => {
+            cancelFocus();
+            lasso.beginDragSelection(e);
           }}
         />
       </div>
@@ -2777,28 +2836,31 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       >
         <button
           type="button"
-          className={`sb-tool-btn ${effectiveTool === 'select' ? 'is-active' : ''}`}
-          data-tip={editable ? 'Select & drag [V]' : 'Select card [V]'}
-          aria-label={editable ? 'Select and drag' : 'Select card'}
+          className={`sb-tool-btn has-shortcut ${effectiveTool === 'select' ? 'is-active' : ''}`}
+          {...toolButtonProps(
+            editable ? 'Select and drag' : 'Select card',
+            editable ? 'Select & drag [V]' : 'Select card [V]',
+          )}
           aria-pressed={effectiveTool === 'select'}
           onClick={() => setTool('select')}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M5.5 4.2L18.2 11.2L12.5 13L10.2 19L5.5 4.2Z" />
           </svg>
+          <span className="sb-tool-key" aria-hidden="true">V</span>
         </button>
 
         <button
           type="button"
-          className={`sb-tool-btn ${effectiveTool === 'pan' ? 'is-active' : ''}`}
-          data-tip="Pan canvas [H / Space]"
-          aria-label="Pan canvas"
+          className={`sb-tool-btn has-shortcut ${effectiveTool === 'pan' ? 'is-active' : ''}`}
+          {...toolButtonProps('Pan canvas', 'Pan canvas [H / Space]')}
           aria-pressed={effectiveTool === 'pan'}
           onClick={() => setTool('pan')}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M18 11V6a1.5 1.5 0 0 0-3 0v4M15 10V4.5a1.5 1.5 0 0 0-3 0V10M12 10V5.5a1.5 1.5 0 0 0-3 0V12M9 12v-2a1.5 1.5 0 0 0-3 0v4.5A5.5 5.5 0 0 0 11.5 20h1A5.5 5.5 0 0 0 18 14.5V11" />
           </svg>
+          <span className="sb-tool-key" aria-hidden="true">H</span>
         </button>
 
         <span className="sb-tool-divider" aria-hidden="true" />
@@ -2807,9 +2869,22 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           <>
             <button
               type="button"
-              className={`sb-tool-btn pen-nib ${effectiveTool === 'pen' ? 'is-active' : ''}`}
-              data-tip="Freehand pen [P]"
-              aria-label="Redline pen"
+              className={`sb-tool-btn sb-tool-lasso has-shortcut ${effectiveTool === 'lasso' ? 'is-active' : ''}`}
+              {...toolButtonProps('Lasso select', 'Lasso select [S]')}
+              aria-pressed={effectiveTool === 'lasso'}
+              onClick={() => toggleTool('lasso')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M7 15.8C.5 13.1 2 5.6 10.1 3.9C20.8 1.6 25 12.4 16.7 15.8Q13 17.3 9.4 16.5" strokeDasharray="3 2.5" />
+                <path d="M9.5 16.6C8.3 13.5 4.8 15.1 6.5 17.4C8 19.2 10 17 9.1 15.9C13.2 17 14.6 23 19 19.7" />
+              </svg>
+              <span className="sb-tool-key" aria-hidden="true">S</span>
+            </button>
+
+            <button
+              type="button"
+              className={`sb-tool-btn pen-nib has-shortcut ${effectiveTool === 'pen' ? 'is-active' : ''}`}
+              {...toolButtonProps('Redline pen', 'Freehand pen [P]')}
               aria-pressed={effectiveTool === 'pen'}
               onClick={() => toggleTool('pen')}
             >
@@ -2817,39 +2892,39 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M15.8 4.8l3.4 3.4L8.6 18.8 4.5 19.5l.7-4.1L15.8 4.8Z" />
                 <path d="M4.5 19.5l2.8-.5-2.3-2.3-.5 2.8Z" fill={activeInk} stroke={activeInk} />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">P</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn ${effectiveTool === 'ellipse' ? 'is-active' : ''}`}
-              data-tip="Sketch circle [O]"
-              aria-label="Sketch circle"
+              className={`sb-tool-btn has-shortcut ${effectiveTool === 'ellipse' ? 'is-active' : ''}`}
+              {...toolButtonProps('Sketch circle', 'Sketch circle [O]')}
               aria-pressed={effectiveTool === 'ellipse'}
               onClick={() => toggleTool('ellipse')}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M12.4 4.6c4.6.2 7.5 3.4 7.3 7.4-.2 4.3-3.7 7.4-8.1 7.3-4.3-.1-7.4-3.3-7.2-7.5.2-4.1 3.7-7.4 8.5-7.1" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">O</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn ${effectiveTool === 'rect' ? 'is-active' : ''}`}
-              data-tip="Sketch box [R]"
-              aria-label="Sketch box"
+              className={`sb-tool-btn has-shortcut ${effectiveTool === 'rect' ? 'is-active' : ''}`}
+              {...toolButtonProps('Sketch box', 'Sketch box [R]')}
               aria-pressed={effectiveTool === 'rect'}
               onClick={() => toggleTool('rect')}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M5.2 6.1c4.5-.4 9.1-.3 13.7-.1.2 4.1.3 8.1.1 12.1-4.5.3-9.2.2-13.9 0-.2-4-.1-8 .1-12Z" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">R</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn ${effectiveTool === 'arrow' ? 'is-active' : ''}`}
-              data-tip="Sketch arrow [L]"
-              aria-label="Sketch arrow"
+              className={`sb-tool-btn has-shortcut ${effectiveTool === 'arrow' ? 'is-active' : ''}`}
+              {...toolButtonProps('Sketch arrow', 'Sketch arrow [L]')}
               aria-pressed={effectiveTool === 'arrow'}
               onClick={() => toggleTool('arrow')}
             >
@@ -2857,13 +2932,13 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M5.5 18.2c3.8-4.1 7.9-8 12.6-12.1" />
                 <path d="M11.6 6.2l6.6-.2-.6 6.5" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">L</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn sb-tool-text ${effectiveTool === 'text' ? 'is-active' : ''}`}
-              data-tip="Text [T]"
-              aria-label="Text tool"
+              className={`sb-tool-btn sb-tool-text has-shortcut ${effectiveTool === 'text' ? 'is-active' : ''}`}
+              {...toolButtonProps('Text tool', 'Text [T]')}
               aria-pressed={effectiveTool === 'text'}
               onClick={() => toggleTool('text')}
             >
@@ -2871,13 +2946,13 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M5.5 19L12 4.8L18.5 19" />
                 <path d="M7.9 14.2h8.2" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">T</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn eraser-btn ${effectiveTool === 'erase' ? 'is-active' : ''}`}
-              data-tip="Eraser [E]"
-              aria-label="Eraser"
+              className={`sb-tool-btn eraser-btn has-shortcut ${effectiveTool === 'erase' ? 'is-active' : ''}`}
+              {...toolButtonProps('Eraser', 'Eraser [E]')}
               aria-pressed={effectiveTool === 'erase'}
               onClick={() => toggleTool('erase')}
             >
@@ -2886,6 +2961,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M10.2 10.4l4.8 4.8" />
                 <path d="M13 19.3h6.5" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">E</span>
             </button>
 
             <span className="sb-tool-divider" aria-hidden="true" />
@@ -2901,8 +2977,11 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   type="button"
                   className={`sb-ink-btn ${activeInk === ink.hex ? 'is-active' : ''}`}
                   data-ink={ink.id}
-                  title={ink.label}
-                  aria-label={embedded && ink.label.endsWith(' Ink') ? ink.label : `${ink.label} ink`}
+                  {...buildTooltipProps(tooltipMode, {
+                    ariaLabel: tooltipMode === 'obsidian' && ink.label.endsWith(' Ink') ? ink.label : `${ink.label} ink`,
+                    title: ink.label,
+                    position: 'top',
+                  })}
                   aria-pressed={activeInk === ink.hex}
                   onClick={() => setActiveInk(ink.hex)}
                 >
@@ -2920,8 +2999,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             <button
               type="button"
               className="sb-tool-btn"
-              data-tip={`${undoLabel} [⌘Z]`}
-              aria-label={undoLabel}
+              {...toolButtonProps(undoLabel, `${undoLabel} [⌘Z]`)}
               disabled={!canUndoStroke && (board.strokes?.length ?? 0) === 0}
               onClick={() => onUndoStroke?.()}
             >
@@ -2935,23 +3013,22 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
         <button
           type="button"
-          className="sb-tool-btn"
-          data-tip="Fit / Step focus [F]"
-          aria-label="Fit board or step through cards"
+          className="sb-tool-btn has-shortcut"
+          {...toolButtonProps('Fit board or step through cards', 'Fit / Step focus [F]')}
           onClick={() => focusFrame(1)}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="7.5" strokeDasharray="3.2 2.8" />
           </svg>
+          <span className="sb-tool-key" aria-hidden="true">F</span>
         </button>
 
         {editable && (
           <>
             <button
               type="button"
-              className="sb-tool-btn pink-accent"
-              data-tip="Add margin note [⌘N]"
-              aria-label="Add margin note"
+              className="sb-tool-btn pink-accent has-shortcut"
+              {...toolButtonProps('Add margin note', 'Add margin note [N]')}
               onClick={() =>
                 onAddJudgmentNote(viewportCenterRef.current.x, viewportCenterRef.current.y)
               }
@@ -2960,27 +3037,27 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M5 4.5h14v10.2L14.7 19.5H5V4.5Z" />
                 <path d="M14.5 19.5v-5h5" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">N</span>
             </button>
 
             <button
               type="button"
-              className={`sb-tool-btn ${effectiveTool === 'connect' ? 'is-active' : ''}`}
-              data-tip="Connect cards [A]"
-              aria-label="Draw curved arrow"
+              className={`sb-tool-btn has-shortcut ${effectiveTool === 'connect' ? 'is-active' : ''}`}
+              {...toolButtonProps('Draw curved arrow', 'Connect cards [A]')}
               aria-pressed={effectiveTool === 'connect'}
               onClick={() => toggleTool('connect')}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M6 18L18 6M10 6h8v8" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">A</span>
             </button>
 
             {onPickVaultFile && (
               <button
                 type="button"
                 className="sb-tool-btn sb-tool-vault-link"
-                data-tip="Link local Vault note (.md)"
-                aria-label="Link local Vault file"
+                {...toolButtonProps('Link local Vault file', 'Link local Vault note (.md)')}
                 onClick={onPickVaultFile}
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -2992,9 +3069,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
             <button
               type="button"
-              className={`sb-tool-btn sb-tool-inbox ${inboxOpen ? 'is-active' : ''}`}
-              data-tip={`Inbox (${inboxCount}) [I]`}
-              aria-label={`Inbox (${inboxCount})`}
+              className={`sb-tool-btn sb-tool-inbox has-shortcut ${inboxOpen ? 'is-active' : ''}`}
+              {...toolButtonProps(`Inbox (${inboxCount})`, `Inbox (${inboxCount}) [I]`)}
               aria-expanded={inboxOpen}
               onClick={onToggleInbox}
             >
@@ -3003,6 +3079,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <circle cx="9.2" cy="9.8" r="1.3" />
                 <path d="M4.8 16.5l4.4-4.2 3.2 3.1 2.4-2.2 4.4 4.3" />
               </svg>
+              <span className="sb-tool-key" aria-hidden="true">I</span>
               {inboxCount > 0 && <span className="sb-tool-badge">{inboxCount}</span>}
             </button>
           </>
@@ -3012,24 +3089,35 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       {/* Minimal Bottom-Right Zoom Pill Only (Minimap removed) */}
       <div className="sb-hud-right" onPointerDown={e => e.stopPropagation()}>
         <div className="sb-zoom-pill">
-          <button type="button" onClick={() => zoomBy(-0.1)} aria-label="Zoom out">
+          <button
+            type="button"
+            onClick={() => zoomBy(-0.1)}
+            {...buildTooltipProps(tooltipMode, { ariaLabel: 'Zoom out', title: 'Zoom out', position: 'top' })}
+          >
             −
           </button>
           <button
             ref={zoomTextRef}
             type="button"
             className="sb-zoom-val"
-            aria-label="Reset zoom to fit (⌘0)"
-            title="Reset zoom to fit (⌘0)"
+            {...buildTooltipProps(tooltipMode, {
+              ariaLabel: 'Reset zoom to fit (⌘0)', title: 'Reset zoom to fit (⌘0)', position: 'top',
+            })}
             onClick={fitBoard}
           >
             {`${Math.round(renderCamera.scale * 100)}%`}
           </button>
-          <button type="button" onClick={() => zoomBy(0.1)} aria-label="Zoom in">
+          <button
+            type="button"
+            onClick={() => zoomBy(0.1)}
+            {...buildTooltipProps(tooltipMode, { ariaLabel: 'Zoom in', title: 'Zoom in', position: 'top' })}
+          >
             +
           </button>
         </div>
       </div>
     </div>
   );
+
+  return <TooltipHostProvider mode={tooltipMode}>{stage}</TooltipHostProvider>;
 };

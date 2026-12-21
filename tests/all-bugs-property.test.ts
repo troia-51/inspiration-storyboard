@@ -384,17 +384,17 @@ property('a pip jump keeps the next mouse drag or native swipe under user contro
 });
 
 property('shortcut permissions, modifiers, editing focus and IME precedence', 0x1ae, r => {
-  const key = r.pick(['p','i','k','a','o','r','l','e','f','=','-','v','h','Escape','z','n','0']);
+  const key = r.pick(['p','i','k','a','o','r','l','e','t','s','f','=','-','v','h','Escape','z','n','0']);
   const overlayKind = r.pick<OverlaySurface['kind']>(['none','inbox','note','evidence','new-board']);
   const editable = !!r.int(2), ctx = { editable, overlayKind, isEditingText: false };
   expect(resolveCanvasShortcut({ key, isComposing: true }, ctx)).toBeNull();
   expect(resolveCanvasShortcut({ key, keyCode: 229 }, ctx)).toBeNull();
   if (key !== 'Escape') expect(resolveCanvasShortcut({ key }, { ...ctx, isEditingText: true })).toBeNull();
-  expect(resolveCanvasShortcut({ key: r.pick(['p','k','i','a','o','r','l','e']) }, { ...ctx, editable: false })).toBeNull();
+  expect(resolveCanvasShortcut({ key: r.pick(['p','k','i','a','o','r','l','e','t','n','s']) }, { ...ctx, editable: false })).toBeNull();
   const modifier = r.pick(['ctrlKey', 'metaKey']);
   expect(resolveCanvasShortcut({ key: 'z', [modifier]: true }, ctx)).toEqual(editable && overlayKind === 'none' ? { kind: 'undo-stroke' } : null);
   expect(resolveCanvasShortcut({ key: 'p', altKey: true }, ctx)).toBeNull();
-  expect(resolveCanvasShortcut({ key: r.pick(['o','r','l','e']), shiftKey: true }, ctx)).toBeNull();
+  expect(resolveCanvasShortcut({ key: r.pick(['o','r','l','e','t','n','s']), shiftKey: true }, ctx)).toBeNull();
 });
 
 property('URL parsers enforce exact hosts, handle and decimal ID bounds and repository stems', 0x839b0b7, r => {

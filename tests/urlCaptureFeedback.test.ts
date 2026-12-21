@@ -48,8 +48,8 @@ function one<T extends HTMLElement = HTMLElement>(selector: string): T {
 }
 const click = (selector: string) => act(async () => one(selector).click());
 const openInbox = () => click('.sb-tool-inbox');
-const pressKey = (key: string, metaKey = false) => act(async () => {
-  one('.sb-app-shell').dispatchEvent(new KeyboardEvent('keydown', { key, metaKey, bubbles: true }));
+const pressKey = (key: string) => act(async () => {
+  one('.sb-app-shell').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
 });
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const input = () => one<HTMLInputElement>('#sb-url-input');
@@ -330,12 +330,12 @@ describe('Inbox capture feedback', () => {
   it.each([
     { kind: 'toast', random: 0.999999 },
     { kind: 'mascot', random: 0 },
-  ])('closes Inbox on Cmd+N and shows the Margin Note $kind on the left', async ({ kind, random }) => {
+  ])('closes Inbox on N and shows the Margin Note $kind on the left', async ({ kind, random }) => {
     await mount();
     await openInbox();
     expect(one('[data-inbox-panel]')).toBeTruthy();
     vi.spyOn(Math, 'random').mockReturnValue(random);
-    await pressKey('n', true);
+    await pressKey('n');
     expect(host.querySelector('[data-inbox-panel]')).toBeNull();
     expect(one('.sb-judgment-note')).toBeTruthy();
     expect(activeReaction(leftDock()) === toast()).toBe(kind === 'toast');
@@ -361,14 +361,14 @@ describe('Inbox capture feedback', () => {
     activeReaction();
   });
 
-  it('keeps Inbox vault links on the right after close and returns to the left for Cmd+N or canvas paste', async () => {
+  it('keeps Inbox vault links on the right after close and returns to the left for N or canvas paste', async () => {
     const { show } = await mount();
     await openInbox();
     await submit('[[Study]]');
     expect(host.querySelector('[data-inbox-panel]')).toBeNull();
     expect(one('.vault-note-path').textContent).toBe('Study.md');
     activeReaction();
-    await pressKey('n', true);
+    await pressKey('n');
     expect(one('.sb-judgment-note')).toBeTruthy();
     expect(one('.sb-hose-toast-dock').dataset.dockAnchor).toBe('left');
     await paste('[[Study]]');
