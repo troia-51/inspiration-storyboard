@@ -1,8 +1,7 @@
 import type { PasteImageInput } from '../api/storageAdapter';
-import { isHttpUrl, isRecord, isSourceKind } from '../core/types';
-import type { InboxItem, SourceKind } from '../core/types';
-import { detectSourceKind, text } from '../core/sourceUrlParsers';
-import { captureSource, imageDataPrefix, imageExtension, imageFailureNote, redirectLocation, responseMime } from '../core/sourceFetchCore';
+import { isSourceKind } from '../core/types';
+import type { InboxItem } from '../core/types';
+import { captureUrl, imageDataPrefix, imageExtension, publicUrl } from '../core/sourceFetchCore';
 
 export * from '../core/sourceUrlParsers';
 
@@ -120,44 +119,6 @@ export function decodeDataUrlImage(dataUrl: string) {
   return { bytes, ext };
 }
 
-function blockedHost(host: string) {
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
-  // URL canonicalizes shortened, octal and hexadecimal IPv4 addresses and compresses IPv6.
-  if (host.startsWith('[')) {
-    const ip = host.slice(1, -1);
-    if (ip === '::' || ip === '::1' || /^(?:f[cd][\da-f]{2}|fe[89ab][\da-f]|ff[\da-f]{2}):/.test(ip)) return true;
-    const mapped = /^::(?:ffff:)?([\da-f]{1,4}):([\da-f]{1,4})$/.exec(ip);
-    if (!mapped) return false;
-    const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
-    host = [high >> 8, high & 255, low >> 8, low & 255].join('.');
-  }
-  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
-  const [a, b] = host.split('.').map(Number);
-  return a === 0 || a === 10 || a === 127 || a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
-    (a === 198 && (b === 18 || b === 19));
-}
-
-function publicUrl(input: string, base?: string) {
-  const invalid = new TypeError('Blocked URL. Use a public HTTP or HTTPS URL without credentials.');
-  if (!base && !isHttpUrl(input)) throw invalid;
-  let url: URL;
-  try {
-    url = new URL(input, base);
-  } catch {
-    throw invalid;
-  }
-  if (!isHttpUrl(url.href) || blockedHost(url.hostname.replace(/\.+$/, ''))) throw invalid;
-  return url;
-}
-
-class HttpError extends Error {
-  constructor(readonly status: number) {
-    super('The site blocked the request or is unavailable (HTTP ' + status + ').');
-  }
-}
-
 async function request(url: string, deps: ObsidianFetcherDeps) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -172,43 +133,11 @@ async function request(url: string, deps: ObsidianFetcherDeps) {
   }
 }
 
-// requestUrl buffers the body. DNS and any redirects followed internally belong to the transport.
-async function download(input: string, deps: ObsidianFetcherDeps) {
-  let url = publicUrl(input);
-  for (let redirects = 0; redirects <= 5; redirects++) {
-    const response = await request(url.href, deps);
-    const headers = new Headers(response.headers);
-    checkSize(Number(headers.get('content-length')));
-    checkSize(response.arrayBuffer.byteLength);
-    const location = redirectLocation(response.status, headers);
-    if (location) {
-      url = publicUrl(location, url.href);
-      continue;
-    }
-    if (response.status !== 200) throw new HttpError(response.status);
-    const mime = responseMime(headers);
-    return { response, url: url.href, mime };
-  }
-  throw new Error('The site redirected too many times.');
-}
-
 function responseText(response: UrlResponse) {
   const body = response.text;
   checkSize(body.length);
   if (body.length > MAX_BYTES / 3) checkSize(new TextEncoder().encode(body).byteLength);
   return body;
-}
-
-async function metadata(url: string, deps: ObsidianFetcherDeps) {
-  const { response } = await download(url, deps);
-  const body = responseText(response);
-  try {
-    const data: unknown = response.json ?? JSON.parse(body);
-    if (isRecord(data)) return data;
-  } catch {
-    // Obsidian may parse JSON lazily. Keep raw response details out of user-facing errors.
-  }
-  throw new Error('The site returned invalid metadata.');
 }
 
 async function saveAsset(bytes: Uint8Array, ext: string, hash: string, deps: ObsidianFetcherDeps) {
@@ -221,53 +150,31 @@ async function saveAsset(bytes: Uint8Array, ext: string, hash: string, deps: Obs
   throw new Error('Could not save the image in your vault. Check the attachment folder and available space.');
 }
 
-function imageCache(item: InboxItem, deps: ObsidianFetcherDeps) {
-  const byUrl = new Map<string, string | undefined>();
+function newId() {
+  return globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+}
+
+export function captureUrlInObsidian(rawUrl: string, deps: ObsidianFetcherDeps): Promise<InboxItem> {
   const byHash = new Map<string, string>();
-  return async (input?: string, base?: string) => {
-    if (!input) return;
-    const url = publicUrl(input, base);
-    url.hash = '';
-    if (byUrl.has(url.href)) return byUrl.get(url.href);
-    let image;
-    try {
-      image = await download(url.href, deps);
-    } catch (error) {
-      if (!(error instanceof HttpError) || error.status !== 404) throw error;
-    }
-    if (image) {
-      const bytes = new Uint8Array(image.response.arrayBuffer);
-      const ext = imageExtension(bytes, image.mime, 'vault');
-      if (ext) {
-        const hash = await sha256(bytes);
-        const path = byHash.get(hash) ?? await saveAsset(bytes, ext, hash, deps);
-        byHash.set(hash, path);
-        byUrl.set(url.href, path);
-        return path;
-      }
-    }
-    item.notes = imageFailureNote;
-    byUrl.set(url.href, undefined);
-  };
-}
-
-function newItem(sourceKind: SourceKind, title: string, url?: string): InboxItem {
-  const id = globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-  return { id, sourceKind, title, url, tags: [], createdAt: new Date().toISOString() };
-}
-
-export async function captureUrlInObsidian(rawUrl: string, deps: ObsidianFetcherDeps): Promise<InboxItem> {
-  const url = text(rawUrl);
-  publicUrl(url);
-  const item = newItem(detectSourceKind(url), url, url);
-  return Object.assign(item, await captureSource(url, item.sourceKind, 'vault', {
-    metadata: input => metadata(input, deps), cacheImage: imageCache(item, deps), checkImageUrl: publicUrl,
-    isRepositoryRateLimit: error => error instanceof HttpError && [403, 429].includes(error.status),
-    async page(input) {
-      const page = await download(input, deps);
-      return { html: responseText(page.response), url: page.url };
+  return captureUrl(rawUrl, newId(), 'vault', {
+    async request(url) {
+      const response = await request(url.href, deps);
+      const headers = new Headers(response.headers);
+      checkSize(Number(headers.get('content-length')));
+      checkSize(response.arrayBuffer.byteLength);
+      return {
+        status: response.status, headers, bytes: new Uint8Array(response.arrayBuffer),
+        get text() { return responseText(response); },
+        get json() { return response.json; },
+      };
     },
-  }));
+    async saveImage(bytes, ext) {
+      const hash = await sha256(bytes);
+      const path = byHash.get(hash) ?? await saveAsset(bytes, ext, hash, deps);
+      byHash.set(hash, path);
+      return path;
+    },
+  });
 }
 
 export async function captureImageInObsidian(input: PasteImageInput, deps: ObsidianFetcherDeps): Promise<InboxItem> {
@@ -281,7 +188,7 @@ export async function captureImageInObsidian(input: PasteImageInput, deps: Obsid
   const { bytes, ext } = decodeDataUrlImage(dataUrl);
   const imageAsset = await saveAsset(bytes, ext, await sha256(bytes), deps);
   return {
-    ...newItem(sourceKind, caption?.trim() || 'Screenshot', url),
+    id: newId(), sourceKind, title: caption?.trim() || 'Screenshot', url, tags: [], createdAt: new Date().toISOString(),
     thumbnailAsset: imageAsset, screenshotData: { imageAsset, caption },
   };
 }

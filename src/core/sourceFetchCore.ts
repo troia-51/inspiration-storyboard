@@ -1,19 +1,11 @@
-import { count, list, parseGitHubUrl, parseXUrl, text } from './sourceUrlParsers.ts';
-import { isRecord, type InboxItem, type SourceKind, type XPostData } from './types.ts';
+import { count, detectSourceKind, list, parseGitHubUrl, parseXUrl, text } from './sourceUrlParsers.ts';
+import { isHttpUrl, isRecord, type InboxItem, type SourceKind, type XPostData } from './types.ts';
 
 type CaptureHost = 'server' | 'vault';
-export const imageFailureNote = 'Some images failed to download. Try pasting a screenshot.';
+const imageFailureNote = 'Some images failed to download. Try pasting a screenshot.';
 
 export function assetFilename(hash: string, extension: string) {
   return hash + '.' + extension;
-}
-
-export function redirectLocation(status: number, headers: Headers) {
-  return [301, 302, 303, 307, 308].includes(status) ? headers.get('location') : null;
-}
-
-export function responseMime(headers: Headers) {
-  return headers.get('content-type')?.split(';')[0].trim().toLowerCase();
 }
 
 export function imageDataPrefix(dataUrl: string, host: CaptureHost) {
@@ -248,4 +240,134 @@ export async function captureSource(url: string, kind: SourceKind, host: Capture
   if (repo) return captureRepository(repo, host, io);
   const page = await capturePage(url, host, io);
   return kind === 'pinterest' ? { ...page, pinterestData: { description: page.description, imageAsset: page.thumbnailAsset } } : page;
+}
+
+function blockedHost(host: string) {
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+  // URL canonicalizes shortened, octal and hexadecimal IPv4 addresses and compresses IPv6.
+  if (host.startsWith('[')) {
+    const ip = host.slice(1, -1);
+    if (ip === '::' || ip === '::1' || /^(?:f[cd][\da-f]{2}|fe[89ab][\da-f]|ff[\da-f]{2}):/.test(ip)) return true;
+    const mapped = /^::(?:ffff:)?([\da-f]{1,4}):([\da-f]{1,4})$/.exec(ip);
+    if (!mapped) return false;
+    const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
+    host = [high >> 8, high & 255, low >> 8, low & 255].join('.');
+  }
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
+  const [a, b] = host.split('.').map(Number);
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19));
+}
+
+export function publicUrl(input: string, base?: string) {
+  const invalid = new TypeError('Blocked URL. Use a public HTTP or HTTPS URL without credentials.');
+  if (!base && !isHttpUrl(input)) throw invalid;
+  let url: URL;
+  try {
+    url = new URL(input, base);
+  } catch {
+    throw invalid;
+  }
+  if (!isHttpUrl(url.href) || blockedHost(url.hostname.replace(/\.+$/, ''))) throw invalid;
+  return url;
+}
+
+class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super('The site blocked the request or is unavailable (HTTP ' + status + ').');
+    this.status = status;
+  }
+}
+
+interface SourceResponse {
+  status: number;
+  headers: Headers;
+  url?: string;
+  bytes: Uint8Array<ArrayBuffer>;
+  readonly text: string;
+  readonly json?: unknown;
+}
+
+interface SourceTransport {
+  request(url: URL, image: boolean, signal?: AbortSignal): Promise<SourceResponse>;
+  saveImage(bytes: Uint8Array<ArrayBuffer>, ext: string): Promise<string>;
+}
+
+export async function captureUrl(raw: string, id: string, host: CaptureHost, transport: SourceTransport): Promise<InboxItem> {
+  const vault = host === 'vault';
+  const url = vault ? text(raw) : raw;
+  if (vault) publicUrl(url);
+  else if (!isHttpUrl(url)) throw new TypeError('Invalid HTTP URL');
+  const sourceKind = detectSourceKind(url);
+  const item: InboxItem = { id, url, sourceKind, title: url, tags: [], createdAt: new Date().toISOString() };
+  const byUrl = new Map<string, string | undefined>();
+
+  async function download(target: URL, image = false) {
+    // Node streams share a deadline across redirects. requestUrl times out each buffered request.
+    const signal = vault ? undefined : AbortSignal.timeout(15_000);
+    for (let redirects = 0; redirects <= 5; redirects++) {
+      const response = await transport.request(target, image, signal);
+      const { status, headers } = response;
+      const location = [301, 302, 303, 307, 308].includes(status) && headers.get('location');
+      if (location) {
+        target = publicUrl(location, target.href);
+        continue;
+      }
+      if (status !== 200) throw new HttpError(status);
+      return { response, url: response.url || target.href };
+    }
+    throw new Error('The site redirected too many times.');
+  }
+
+  async function cacheImage(input: string, base?: string) {
+    if (!input) return;
+    let target: URL | undefined;
+    try {
+      target = publicUrl(input, base);
+      if (vault) target.hash = '';
+      if (byUrl.has(target.href)) return byUrl.get(target.href);
+      const { response } = await download(target, true);
+      const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+      const ext = imageExtension(response.bytes, mime, host);
+      const path = ext ? await transport.saveImage(response.bytes, ext) : undefined;
+      if (vault) byUrl.set(target.href, path);
+      if (path) return path;
+    } catch (error) {
+      if (vault && !(error instanceof HttpError && error.status === 404)) throw error;
+      if (vault && target) byUrl.set(target.href, undefined);
+    }
+    item.notes = imageFailureNote;
+  }
+
+  try {
+    return Object.assign(item, await captureSource(url, sourceKind, host, {
+      cacheImage,
+      checkImageUrl: vault ? publicUrl : undefined,
+      isRepositoryRateLimit: error => vault && error instanceof HttpError && [403, 429].includes(error.status),
+      // In server JSON, page metadata precedes any warning added while the preview downloads.
+      onPageMetadata: fields => { if (!vault) Object.assign(item, fields); },
+      async page(input) {
+        const page = await download(publicUrl(input));
+        return { html: page.response.text, url: page.url };
+      },
+      async metadata(input) {
+        const { response } = await download(publicUrl(input));
+        const body = response.text;
+        try {
+          const data: unknown = response.json ?? JSON.parse(body);
+          if (isRecord(data)) return data;
+        } catch {
+          // Obsidian may parse JSON lazily. Never expose the response body.
+        }
+        throw new Error('The site returned invalid metadata.');
+      },
+    }));
+  } catch (error) {
+    if (vault) throw error;
+    item.notes = 'We saved the link but could not load the page. Paste text or a screenshot to add context.';
+    return item;
+  }
 }
