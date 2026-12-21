@@ -1,23 +1,29 @@
+interface SwipeMotion {
+  accumX: number;
+  accumY: number;
+  peakSpeed: number;
+  peakAbsDx: number;
+}
+
+interface PendingSwipe extends SwipeMotion {
+  lastSpeed: number | null;
+  liftOnsetAbsDx: number;
+}
+
 interface LockedSwipe {
   phase: 'locked';
   lockedDirection: -1 | 1;
   lockedAt: number;
   lastEventAt: number;
-  peakAbsDx: number;
+  peakSpeed: number;
+  troughSpeed: number;
   troughAbsDx: number;
-  reaccelAccumX: number;
-  reaccelAccumY: number;
-  lastReaccelAbsDx: number;
-  reaccelPeakAbsDx: number;
+  pending: PendingSwipe | null;
 }
-
-const EMPTY_REACCEL = {
-  reaccelAccumX: 0, reaccelAccumY: 0, lastReaccelAbsDx: 0, reaccelPeakAbsDx: 0,
-};
 
 export type DeckSwipeState =
   | { phase: 'idle' }
-  | { phase: 'tracking'; accumX: number; accumY: number; peakAbsDx: number; lastEventAt: number }
+  | ({ phase: 'tracking'; lastEventAt: number } & SwipeMotion)
   | LockedSwipe;
 
 export const INITIAL_DECK_SWIPE_STATE: DeckSwipeState = { phase: 'idle' };
@@ -36,13 +42,15 @@ interface DeckSwipeStep {
   consume: boolean;
 }
 
-const QUIET_GAP_MS = 180;
-const SAME_DIRECTION_COOLDOWN_MS = 120;
+const DEFAULT_FRAME_MS = 16;
+const TRACKING_GAP_MS = 180;
+const LOCK_GAP_MS = 85;
+const SAME_DIRECTION_COOLDOWN_MS = 80;
 const LIFT_GAP_MS = 40;
-const QUIET_TAIL_PX = 10;
+const DECAY_RATIO = 0.55;
 const INTENT_PX = 12;
 const FLICK_PX = 14;
-const REACCEL_PX = 18;
+const REACCEL_PX = 14;
 const SWIPE_PX = 48;
 
 export function normalizeWheelPixels(delta: number, deltaMode = 0): number {
@@ -51,38 +59,79 @@ export function normalizeWheelPixels(delta: number, deltaMode = 0): number {
   return delta;
 }
 
-function updateMomentumLock(state: LockedSwipe, dx: number, dy: number, lastEventAt: number): LockedSwipe | null {
-  const absDx = Math.abs(dx);
-  const { peakAbsDx: peak, troughAbsDx: trough } = state;
-  const decayed = trough <= QUIET_TAIL_PX && trough <= peak * 0.5;
-  const ready = decayed && lastEventAt - state.lockedAt >= SAME_DIRECTION_COOLDOWN_MS;
-  const surge = absDx >= FLICK_PX && absDx >= trough * 2 && absDx - trough >= 6;
-  if (ready) {
-    const previous = state.lastReaccelAbsDx;
-    const elevatedPx = Math.max(trough * 1.8, trough + 5);
-    const elevated = absDx >= elevatedPx;
-    const reaccelAccumX = state.reaccelAccumX + dx;
-    const sustained = elevated && previous >= elevatedPx && Math.abs(reaccelAccumX) >= REACCEL_PX;
-    const heldRise = Math.abs(state.reaccelAccumX) >= REACCEL_PX && absDx >= previous;
-    if (surge || sustained || heldRise) return null;
+function isSpeedSurge(speed: number, trough: number): boolean {
+  return speed >= trough * 2 && speed - trough >= 0.5;
+}
 
-    // A clean lift can start at the old tail speed. Buffer the onset until a rise confirms it.
-    const afterLift = lastEventAt - state.lastEventAt >= LIFT_GAP_MS && absDx >= QUIET_TAIL_PX;
-    const rising = previous > 0 ? absDx - previous >= 5 : afterLift;
-    if (elevated || rising) {
+function confirmsLift(pending: PendingSwipe, absDx: number, speed: number, trough: number): boolean {
+  const { liftOnsetAbsDx: onset, lastSpeed } = pending;
+  if (absDx > onset) {
+    // A small onset needs a clear rise or two growing samples to rule out an isolated bump.
+    return (absDx >= onset + 2 || speed > trough) &&
+      (onset >= FLICK_PX || absDx >= onset * 1.5 || (lastSpeed !== null && speed >= lastSpeed));
+  }
+  if (speed < 0.5) return false;
+  // Equal deltas should only count if the new push is faster than the pre-pause tail.
+  if (absDx === onset) return onset >= FLICK_PX && pending.peakSpeed > trough && speed > trough;
+  // A faster cadence can produce smaller deltas. Require a clear speed jump in that case.
+  return isSpeedSurge(speed, trough);
+}
+
+function updateMomentumLock(
+  state: LockedSwipe, dx: number, dy: number, speed: number, lastEventAt: number,
+): LockedSwipe | null {
+  const absDx = Math.abs(dx);
+  const { peakSpeed, troughSpeed, troughAbsDx, pending } = state;
+  // The pause could be a lift or missed frames. Keep the distance but wait for a timed sample.
+  if (!pending && lastEventAt - state.lastEventAt >= LIFT_GAP_MS) {
+    return {
+      ...state, lastEventAt,
+      pending: { accumX: dx, accumY: dy, peakSpeed: speed, peakAbsDx: absDx, lastSpeed: null, liftOnsetAbsDx: absDx },
+    };
+  }
+
+  const decayed = troughSpeed <= peakSpeed * DECAY_RATIO;
+  const cooled = lastEventAt - state.lockedAt >= SAME_DIRECTION_COOLDOWN_MS;
+  const ready = cooled && decayed;
+  const riseThreshold = Math.max(troughSpeed * 1.5, troughSpeed + 0.25);
+  // Closely spaced timestamps can inflate speed even as displacement shrinks.
+  const flickSurge = absDx >= FLICK_PX && isSpeedSurge(speed, troughSpeed) &&
+    absDx >= troughAbsDx * 1.5 && absDx - troughAbsDx >= 6;
+  if (ready && !pending && flickSurge) return null;
+
+  const rising = speed >= Math.max(troughSpeed * 1.25, troughSpeed + 0.125) &&
+    absDx >= Math.max(troughAbsDx * 1.25, troughAbsDx + 1);
+  const lift = pending?.liftOnsetAbsDx ? pending : null;
+  const sustained = !pending || speed >= (pending.lastSpeed ?? pending.peakSpeed) * 0.9 ||
+    (lift?.lastSpeed === null && (absDx >= lift.liftOnsetAbsDx || flickSurge));
+  if (sustained && (lift || (ready && rising))) {
+    const accumX = (pending?.accumX ?? 0) + dx;
+    const reaccelPeakSpeed = Math.max(pending?.peakSpeed ?? 0, speed);
+    const reaccelPeakAbsDx = Math.max(pending?.peakAbsDx ?? 0, absDx);
+    const confirmed = lift
+      ? confirmsLift(lift, absDx, speed, troughSpeed)
+      : reaccelPeakSpeed >= riseThreshold && reaccelPeakAbsDx >= Math.max(troughAbsDx * 1.5, troughAbsDx + 2);
+    if (cooled && pending && confirmed && Math.abs(accumX) >= REACCEL_PX) return null;
+
+    if (!lift || confirmed || (lift.lastSpeed === null && absDx > lift.liftOnsetAbsDx)) {
       return {
-        ...state, lastEventAt, reaccelAccumX, reaccelAccumY: state.reaccelAccumY + dy,
-        lastReaccelAbsDx: absDx, reaccelPeakAbsDx: Math.max(state.reaccelPeakAbsDx, absDx),
+        ...state, lastEventAt,
+        pending: {
+          accumX, accumY: (pending?.accumY ?? 0) + dy, peakSpeed: reaccelPeakSpeed,
+          peakAbsDx: reaccelPeakAbsDx,
+          lastSpeed: speed, liftOnsetAbsDx: pending?.liftOnsetAbsDx ?? 0,
+        },
       };
     }
   }
 
-  // A burst during cooldown belongs to the first stroke. Wait for it to decay again.
-  const restartDecay = !ready && (absDx > peak || (decayed && surge));
+  // A rebound during cooldown belongs to the same stroke.
+  const restartDecay = speed > peakSpeed || (decayed && speed >= riseThreshold);
   return {
-    ...state, lastEventAt, ...EMPTY_REACCEL,
-    peakAbsDx: ready ? peak : Math.max(peak, absDx),
-    troughAbsDx: restartDecay ? absDx : Math.min(trough, absDx),
+    ...state, lastEventAt, pending: null,
+    peakSpeed: Math.max(peakSpeed, speed),
+    troughSpeed: restartDecay ? speed : Math.min(troughSpeed, speed),
+    troughAbsDx: restartDecay ? absDx : Math.min(troughAbsDx, absDx),
   };
 }
 
@@ -95,28 +144,41 @@ export function stepDeckSwipe(state: DeckSwipeState, sample: DeckWheelSample): D
   }
 
   const gap = state.phase === 'idle' ? Infinity : lastEventAt - state.lastEventAt;
-  const continuing = gap >= 0 && gap <= QUIET_GAP_MS;
+  const maxGap = state.phase === 'locked' ? LOCK_GAP_MS : TRACKING_GAP_MS;
+  const continuing = gap >= 0 && gap <= maxGap;
   const tracking = continuing && state.phase === 'tracking' ? state : null;
-  let accumX = (tracking?.accumX ?? 0) + dx;
-  let accumY = (tracking?.accumY ?? 0) + dy;
   const absDx = Math.abs(dx);
-  let peakAbsDx = Math.max(tracking?.peakAbsDx ?? 0, absDx);
+  const dt = !continuing || (state.phase === 'locked' && !state.pending && gap >= LIFT_GAP_MS)
+    ? DEFAULT_FRAME_MS : Math.max(gap, 4);
+  const speed = absDx / dt;
+  let motion: SwipeMotion | null = tracking;
   if (continuing && state.phase === 'locked') {
-    if (dx === 0 || absDx < Math.abs(dy)) {
-      const lock = state.reaccelAccumX ? { ...state, ...EMPTY_REACCEL } : state;
-      return { state: lock, direction: 0, consume: false };
+    if (dx === 0 || Math.abs(dy) > absDx * 1.5) {
+      return { state: state.pending ? { ...state, pending: null } : state, direction: 0, consume: false };
     }
-    if (Math.sign(dx) === state.lockedDirection) {
-      const lock = updateMomentumLock(state, dx, dy, lastEventAt);
+    const sameDirection = Math.sign(dx) === state.lockedDirection;
+    if (absDx < Math.abs(dy)) {
+      const bend = { ...state, lastEventAt, pending: null };
+      if (sameDirection) {
+        const distance = Math.hypot(dx, dy);
+        bend.troughSpeed = Math.min(state.troughSpeed, distance / dt);
+        bend.troughAbsDx = Math.min(state.troughAbsDx, distance);
+      }
+      return { state: bend, direction: 0, consume: false };
+    }
+    if (sameDirection) {
+      const lock = updateMomentumLock(state, dx, dy, speed, lastEventAt);
       if (lock) return { state: lock, direction: 0, consume: true };
-      accumX += state.reaccelAccumX;
-      accumY += state.reaccelAccumY;
-      peakAbsDx = Math.max(state.reaccelPeakAbsDx, absDx);
+      motion = state.pending;
     } else if (absDx < FLICK_PX) {
-      return { state: { ...state, lastEventAt, ...EMPTY_REACCEL }, direction: 0, consume: true };
+      return { state: { ...state, lastEventAt, pending: null }, direction: 0, consume: true };
     }
   }
 
+  const accumX = (motion?.accumX ?? 0) + dx;
+  const accumY = (motion?.accumY ?? 0) + dy;
+  const peakSpeed = Math.max(motion?.peakSpeed ?? 0, speed);
+  const peakAbsDx = Math.max(motion?.peakAbsDx ?? 0, absDx);
   const x = Math.abs(accumX);
   const y = Math.abs(accumY);
   if ((!tracking && y > x) || (y >= INTENT_PX && y > x * 0.9)) {
@@ -130,11 +192,12 @@ export function stepDeckSwipe(state: DeckSwipeState, sample: DeckWheelSample): D
     return {
       state: {
         phase: 'locked', lockedDirection: direction, lockedAt: lastEventAt, lastEventAt,
-        peakAbsDx, troughAbsDx: absDx, ...EMPTY_REACCEL,
+        peakSpeed, troughSpeed: absDx > 0 ? speed : peakSpeed,
+        troughAbsDx: absDx > 0 ? absDx : peakAbsDx, pending: null,
       },
       direction, consume: true,
     };
   }
 
-  return { state: { phase: 'tracking', accumX, accumY, peakAbsDx, lastEventAt }, direction: 0, consume };
+  return { state: { phase: 'tracking', accumX, accumY, peakSpeed, peakAbsDx, lastEventAt }, direction: 0, consume };
 }
