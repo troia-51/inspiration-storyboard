@@ -30,7 +30,6 @@ export class StoryboardView extends FileView {
   private initialLoad?: Promise<WorkspaceState>;
   private openingSize?: { width: number; height: number };
   private mountedKey: string | null = null;
-  private markdownActionAdded = false;
   private setStateGen = 0;
   private closed = false;
 
@@ -170,16 +169,6 @@ export class StoryboardView extends FileView {
     this.contentEl.empty();
     this.contentEl.style.padding = '0';
     this.contentEl.style.overflow = 'hidden';
-    if (!this.markdownActionAdded && typeof this.addAction === 'function') {
-      this.markdownActionAdded = true;
-      const btn = this.addAction('file-text', 'Open as Markdown', () => {
-        const targetPath = this.getCurrentFilePath();
-        if (targetPath) {
-          this.openTargetAsMarkdown(targetPath);
-        }
-      });
-      btn?.setAttribute?.('data-sb-open-markdown', 'true');
-    }
   }
 
   async onClose(): Promise<void> {

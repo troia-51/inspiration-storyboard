@@ -622,6 +622,12 @@ async function openView(v: Vault, state: import('../src/obsidian/StoryboardView'
   };
   const leaf = { contentEl: pane, headerEl: header, app: { vault: { getAbstractFileByPath } }, updateHeader: vi.fn() };
   const view = new StoryboardView(leaf as unknown as WorkspaceLeaf, v.host, 'app://local/hose');
+  const addAction = vi.spyOn(view, 'addAction');
+  function expectNoMarkdownHeaderAction() {
+    expect(addAction).not.toHaveBeenCalled();
+    expect(header.querySelector('[data-sb-open-markdown]')).toBeNull();
+    expect(header.querySelector('[aria-label="Open as Markdown"]')).toBeNull();
+  }
   const close = async () => { await view.onClose(); cleanups.delete(close); };
   cleanups.add(close);
   await act(async () => {
@@ -629,7 +635,7 @@ async function openView(v: Vault, state: import('../src/obsidian/StoryboardView'
     if (state) await view.setState(state, {} as ViewStateResult);
   });
   if (state) pane.one('.sb-app-shell');
-  return { pane, header, view, leaf, close: () => act(close) };
+  return { pane, expectNoMarkdownHeaderAction, view, leaf, close: () => act(close) };
 }
 
 describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
@@ -1159,10 +1165,11 @@ describe('Round 25 • StoryboardView FileView lifecycle', () => {
   });
 
   it.each([['invalid JSON', 'Could not parse'], [conflict, 'Sync conflict detected']])(
-    'keeps recovery, title, saved state and both Markdown actions on the renamed file (%s)', async (raw, reason) => {
+    'keeps the in-pane Markdown recovery button on the renamed file without a header action (%s)', async (raw, reason) => {
       const v = vault();
       v.files.set(a, raw);
-      const { view, leaf, pane, header } = await openView(v, { file: a });
+      const { view, leaf, pane, expectNoMarkdownHeaderAction } = await openView(v, { file: a });
+      expectNoMarkdownHeaderAction();
       expect(pane.one('h1').text).toBe('Read-only recovery mode');
       expect(pane.one('[role="alert"]').text).toContain(a);
       const next = 'Marxism/Act 0/重畫 🚒.storyboard.md';
@@ -1178,9 +1185,9 @@ describe('Round 25 • StoryboardView FileView lifecycle', () => {
       expect(pane.one('[role="alert"]').text).toContain(next);
       expect(pane.text).not.toContain(a);
       expect(pane.querySelector('.sb-canvas-stage')).toBeNull();
+      expectNoMarkdownHeaderAction();
       await click(pane.one('[aria-label="Open as Markdown"]'));
-      await click(header.one('[data-sb-open-markdown]'));
-      expect(v.host.onOpenAsMarkdown.mock.calls).toEqual([[next], [next]]);
+      expect(v.host.onOpenAsMarkdown.mock.calls).toEqual([[next]]);
       expect(v.host.processFile).not.toHaveBeenCalled();
       expect(v.read(next)).toBe(raw);
     },
@@ -1189,12 +1196,14 @@ describe('Round 25 • StoryboardView FileView lifecycle', () => {
   it.each(['onLoadFile', 'setState'])('drops the previous board ID and recovery notice via %s', async method => {
     const v = vault();
     v.files.set(b, conflict);
-    const { view, pane, header } = await openView(v, { file: a, boardId: 'id-alpha' });
+    const { view, pane, expectNoMarkdownHeaderAction } = await openView(v, { file: a, boardId: 'id-alpha' });
     const switchTo = (file: string) => act(() => method === 'onLoadFile'
       ? view.onLoadFile(shellFile(file) as TFile)
       : view.setState({ file }, {} as ViewStateResult));
     expect(view.getState().boardId).toBe('id-alpha');
+    expectNoMarkdownHeaderAction();
     await switchTo(b);
+    expectNoMarkdownHeaderAction();
     expect(view.getState()).toEqual({ file: b, filePath: b });
     expect(pane.one('[role="alert"]').text).toContain(b);
     const c = pathFor('charlie');
@@ -1203,8 +1212,8 @@ describe('Round 25 • StoryboardView FileView lifecycle', () => {
     expect(pane.querySelector('[role="alert"]')).toBeNull();
     expect(pane.text).not.toContain('Read-only recovery mode');
     pane.one('.sb-canvas-stage');
-    await click(header.one('[data-sb-open-markdown]'));
-    expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(c);
+    expect(view.getCurrentFilePath()).toBe(c);
+    expectNoMarkdownHeaderAction();
   });
 
   it('discards the previous board ID when native navigation replaces only state.file with a conflicted file', async () => {
@@ -1241,7 +1250,7 @@ describe('Round 25 • StoryboardView FileView lifecycle', () => {
 
   it('keeps the newer file when an older native setState resolves last', async () => {
     const v = vault();
-    const { view, header } = await openView(v, null);
+    const { view, expectNoMarkdownHeaderAction } = await openView(v, null);
     const gate = deferred();
     const load = view.onLoadFile.bind(view);
     vi.spyOn(view, 'onLoadFile').mockImplementationOnce(async file => {
@@ -1257,13 +1266,13 @@ describe('Round 25 • StoryboardView FileView lifecycle', () => {
     expect(view.getCurrentFilePath()).toBe(b);
     await act(async () => { gate.resolve(); await older; });
     expect(view.getState()).toEqual({ file: b, filePath: b, boardId: 'id-beta' });
-    await click(header.one('[data-sb-open-markdown]'));
-    expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(b);
+    expect(view.getCurrentFilePath()).toBe(b);
+    expectNoMarkdownHeaderAction();
   });
 
   it('keeps pending edits and the Markdown target on a live renamed file', async () => {
     const v = vault();
-    const { view, header, pane } = await openView(v, { file: a });
+    const { view, expectNoMarkdownHeaderAction, pane } = await openView(v, { file: a });
     await cuts(pane);
     await input(pane.one('.sb-cutout-input'), 'Rename while typing');
     const next = '分鏡 🎞️/改名.storyboard.md';
@@ -1274,8 +1283,8 @@ describe('Round 25 • StoryboardView FileView lifecycle', () => {
     expect(v.files.has(a)).toBe(false);
     expect(overlay(pane)).toBe('evidence');
     expect(view.getState()).toEqual({ file: next, filePath: next, boardId: 'id-alpha' });
-    await click(header.one('[data-sb-open-markdown]'));
-    expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(next);
+    expect(view.getCurrentFilePath()).toBe(next);
+    expectNoMarkdownHeaderAction();
   });
 
   it('keeps a literal .md at the end of a storyboard title after rename', async () => {
@@ -1319,26 +1328,25 @@ describe('StoryboardView • file identity and concurrent saves', () => {
     'Storyboard/Different Title.storyboard.md',
     'Archive/alpha.storyboard.md',
     'Archive/Plain note.md',
-  ])('opens %s in Excalidraw single-file mode with zero multi-board rail', async dest => {
+  ])('opens %s in single-file mode without a multi-board rail or Markdown header action', async dest => {
     const v = vault();
     v.rename('beta', dest);
-    const { pane, header, view } = await openView(v, { filePath: dest });
+    const { pane, expectNoMarkdownHeaderAction, view } = await openView(v, { filePath: dest });
     // Single-file mode omits the multi-board left rail and binds exclusively to this file
     expect(pane.querySelectorAll('.sb-hose-nav-overlay').length).toBe(0);
     expect(view.getCurrentFilePath()).toBe(dest);
-    await click(header.one('[data-sb-open-markdown]'));
-    expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(dest);
+    expectNoMarkdownHeaderAction();
   });
 
-  it('opens a Unicode title with the parsed ID in single-file mode and preserves Markdown toggle', async () => {
+  it('opens a Unicode title with the parsed ID in single-file mode', async () => {
     const v = vault();
     const dest = 'Storyboard/靈感 收集.storyboard.md';
     v.rename('beta', dest);
-    const { pane, header, view } = await openView(v, { filePath: dest, boardId: 'id-beta' });
+    const { pane, view } = await openView(v, { filePath: dest, boardId: 'id-beta' });
     expect(pane.querySelectorAll('.sb-hose-nav-overlay').length).toBe(0);
     expect(view.getDisplayText()).toBe('靈感 收集');
-    await click(header.one('[data-sb-open-markdown]'));
-    expect(v.host.onOpenAsMarkdown).toHaveBeenCalledWith(dest);
+    expect(view.getCurrentFilePath()).toBe(dest);
+    expect(view.getState().boardId).toBe('id-beta');
   });
 
   it('an exact board ID outranks an earlier board’s matching slug', async () => {
@@ -1347,7 +1355,24 @@ describe('StoryboardView • file identity and concurrent saves', () => {
     expect(active(pane)).toBe('beta');
   });
 
-  it('keeps the plugin toggle command and serialized leaf state on the visible board after switching tabs', async () => {
+  it('opens the visible board in its own split via the toggle command without a Markdown header action', async () => {
+    const f = await pluginFixture();
+    const { pane, view, leaf, expectNoMarkdownHeaderAction } = await openView(f.v, { boardId: 'id-alpha' });
+    const openFile = vi.fn();
+    Object.assign(leaf, { view, openFile, getViewState: () => ({ pinned: false }) });
+    Object.assign(f.workspace, { activeLeaf: leaf });
+    expectNoMarkdownHeaderAction();
+    await click(tab(pane, 'beta'));
+    expect(active(pane)).toBe('beta');
+    expectNoMarkdownHeaderAction();
+    f.command('toggle-storyboard-markdown-view');
+    await settle();
+    expect(openFile.mock.calls).toEqual([[f.file('beta'), { active: true }]]);
+    expect(f.first.openFile).not.toHaveBeenCalled();
+    expect(f.first.setViewState).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Markdown menu action and serialized leaf state on the visible board after switching tabs', async () => {
     const v = vault();
     const { pane, view } = await openView(v, { boardId: 'id-alpha' });
     await click(tab(pane, 'beta'));
