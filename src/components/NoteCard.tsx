@@ -143,6 +143,7 @@ interface JudgmentNoteProps {
   connectingFrom?: boolean;
   onPointerDown?: (e: React.PointerEvent, onTap?: () => void) => void;
   onClick?: (e: React.MouseEvent) => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
   onOpen?: () => void;
   onChangeText?: (text: string) => void;
   onSetVerdict?: (verdict: Verdict) => void;
@@ -156,6 +157,7 @@ export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({
   connectingFrom = false,
   onPointerDown,
   onClick,
+  onContextMenu,
   onOpen,
   onChangeText,
   onSetVerdict,
@@ -180,11 +182,11 @@ export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({
       peelTitle="Drag left to peel away margin note (⌘Z to undo)"
       onPeel={editable ? onDelete : undefined}
       onSetVerdict={editable ? onSetVerdict : undefined}
-      cornerControls={onOpen && <NoteOpenButton id={note.id} onOpen={onOpen} />}
+      onContextMenu={editable ? onContextMenu : undefined}
       onPointerDown={e => onPointerDown?.(e, () =>
         onOpen ? onOpen() : textareaRef.current?.focus({ preventScroll: true }),
       )}
-      onClick={onClick}
+      onClick={onClick ?? onOpen}
     >
       {editable && onChangeText ? (
         <div className="sb-judgment-grow">

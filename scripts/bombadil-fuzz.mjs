@@ -400,7 +400,7 @@ function generate(ui, random) {
       ui.ai && ui.editor && (() => note(pick([save, cancel]))),
       ui.zoomButtons.length && (() => note(zoom('[data-note-inspector]'))),
       ui.linked && (() => note(click('.sb-note-link'))),
-      () => note(click('.sb-note-locate')), () => note(click('[data-note-remove]')),
+      () => note(click('.sb-note-locate')), ui.ai && (() => note(click('[data-note-remove]'))),
       () => note(press('Escape')),
     ]);
   }

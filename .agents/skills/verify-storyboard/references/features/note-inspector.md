@@ -9,7 +9,7 @@ Dedicated reading and editing modal (`[data-note-inspector]`) for pink margin no
 - ai-commentary-edit: in editable desktop mode, `Edit` switches AI commentary to a draft `<textarea>` with explicit `Cancel` and `Save` actions.
 - linked-source-jump: when linked to a source card, `Linked card →` (`aria-label="Open linked card"`) transitions directly into `EvidenceDrawer`.
 - locate-and-zoom: desktop dock provides `Zoom out` / `Reset zoom to 100%` / `Zoom in` (`+`/`-`/`0`) and `Locate on board` to close and center the note.
-- remove-note: `[data-note-remove]` deletes the note, closes the inspector, focuses `.sb-app-shell`, and pushes a `⌘Z` undo snapshot.
+- remove-and-context-menu: right-clicking an editable pink margin note in Select mode opens `[data-note-ctx-menu]` (`Copy`, `Paste`, `Delete`); Copy/Paste preserves `verdict` and `width` via clipboard/fallback buffer, and Delete removes the note with `.sb-app-shell` focus + `⌘Z` undo. Only editable AI inspectors render `[data-note-remove]`; judgment inspectors keep only `esc ×` (`InspectorClose`) and the top `VerdictPlunger`.
 
 ## How to get to it (user POV)
 
@@ -23,7 +23,7 @@ npm run verify   # opens guide-read (AI, 0 textareas, 115% zoom) and pink-poteto
 ```
 
 - AI read: click `[data-node-id="guide-read"] .sb-ai-prose`, await `[data-note-inspector] .sb-note-breakdown`, assert `textarea` count is `0`, click `Zoom in` -> `.sb-zoom-reset` reads `115%`, press `Escape` -> inspector detaches.
-- Pink note: click center of `[data-node-id="pink-poteto"] .sb-judgment-input`, assert `.sb-note-inspector-input` is `document.activeElement`, type text, press `Escape`, verify inspector detaches, canvas note blurs, and typed text persists on reload.
+- Pink note: click the pink note body directly (pink notes have no `[data-note-open]` expand button), assert `.sb-note-inspector-input` is `document.activeElement` and `[data-note-remove]` count is `0`, type text, press `Escape`, verify inspector detaches, focus returns to `[data-node-id="pink-poteto"]`, and typed text persists on reload. Right-click `[data-node-id="pink-poteto"]` to verify `[data-note-ctx-menu]` (`Copy`, `Paste`, `Delete`) and `Esc` dismissal.
 
 ## Gotchas
 

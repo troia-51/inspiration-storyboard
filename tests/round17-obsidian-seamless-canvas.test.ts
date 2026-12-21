@@ -211,7 +211,7 @@ describe('Round 17 · rendered StoryboardCanvas framing', () => {
   it('locates a tall note inside the usable space even when it requires zooming below the manual minimum', async () => {
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);
     await mount(1000, 760, 1800);
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-note-open="note"]')!.click());
+    await act(async () => host.querySelector<HTMLElement>('[data-node-id="note"]')!.click());
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Locate on board"]')!.click());
     const note = screenBounds('note');
     expect(note.top).toBeCloseTo(80);

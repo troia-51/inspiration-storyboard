@@ -22,7 +22,7 @@ interface CardActionShellProps {
   onSetVerdict?: (next: Verdict) => void;
   onPointerDown?: (e: React.PointerEvent) => void;
   onClick?: (e: React.MouseEvent) => void;
-  cornerControls?: React.ReactNode;
+  onContextMenu?: (e: React.MouseEvent) => void;
   afterCard?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -30,7 +30,7 @@ interface CardActionShellProps {
 export function CardActionShell({
   as: Card = 'article', nodeId, cardKind, cardWidth = 340, verdict = 'none', className,
   unitClassName, peelClassName, peelAttr = 'source', plungerScope = 'source', peelAriaLabel, peelTitle,
-  onPeel, onSetVerdict, onPointerDown, onClick, cornerControls, afterCard, children,
+  onPeel, onSetVerdict, onPointerDown, onClick, onContextMenu, afterCard, children,
 }: CardActionShellProps) {
   const cardRef = React.useRef<HTMLElement>(null);
   const [peelState, setPeelState] = React.useState<{ progress: number; arcY: number; releasing?: boolean } | null>(null);
@@ -133,6 +133,8 @@ export function CardActionShell({
         data-node-id={nodeId}
         data-card-kind={cardKind}
         data-verdict={verdict}
+        tabIndex={cardKind === 'judgment-note' ? -1 : undefined}
+        onContextMenu={onContextMenu}
       >
         {isPeeling && (
           <div className={`sb-peel-underlay ${peelReady ? 'is-ready' : ''}`} aria-hidden="true" />
@@ -140,7 +142,6 @@ export function CardActionShell({
         {onSetVerdict && (
           <VerdictPlunger itemId={nodeId} verdict={verdict} onSetVerdict={onSetVerdict} scope={plungerScope} />
         )}
-        {!isPeeling && cornerControls}
         {onPeel && (
           <button
             type="button"

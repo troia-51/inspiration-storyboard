@@ -139,7 +139,17 @@ const inspector = '[data-note-inspector]';
 const drawer = '[data-evidence-drawer]';
 const viewer = '[data-image-lightbox]';
 const click = (scope: ParentNode, selector: string) => act(async () => one(scope, selector).click());
-const openNote = (pane: HTMLElement, id: string) => click(pane, '[data-note-open="' + id + '"]');
+const openNote = (pane: HTMLElement, id: string) =>
+  click(pane, id === 'blue' ? '[data-note-open="blue"]' : `[data-node-id="${id}"]`);
+async function removeNote(pane: HTMLElement, id: string) {
+  if (id === 'blue') {
+    if (!pane.querySelector(inspector)) await openNote(pane, id);
+    await click(pane, '[data-note-remove]');
+  } else {
+    if (pane.querySelector(inspector)) await click(pane, '[aria-label="Close note inspector"]');
+    await click(pane, `[data-note-peel="${id}"]`);
+  }
+}
 const canvasText = (pane: HTMLElement, id: string) =>
   one<HTMLTextAreaElement>(pane, '[data-node-id="' + id + '"] textarea').value;
 const debounce = () => act(async () => { await vi.advanceTimersByTimeAsync(400); });
@@ -155,14 +165,13 @@ const type = (pane: HTMLElement, text: string) => act(async () => {
 });
 
 describe('Two panes saving the same .storyboard.md', () => {
-  it.each(['pink', 'blue'])('deletes the source first, then removes and undoes %s via the inspector', async id => {
+  it.each(['pink', 'blue'])('deletes the source first, then removes and undoes %s in the other pane', async id => {
     const v = vault();
     const a = await v.mount();
     const b = await v.mount();
     await act(async () => { one(a, '[data-source-peel="shot"]').click(); });
     expect(v.saved().items).toEqual([]);
-    await openNote(b, id);
-    await click(b, '[data-note-remove]');
+    await removeNote(b, id);
     expect(b.querySelector('.sb-toast-error')).toBeNull();
     expect([...v.saved().aiNotes, ...v.saved().judgmentNotes].map(n => n.id)).not.toContain(id);
     expect(b.querySelector('[data-node-id="shot"]')).toBeNull();
@@ -193,8 +202,7 @@ describe('Two panes saving the same .storyboard.md', () => {
     const b = await v.mount();
     await act(async () => { one(a, '[data-source-peel="shot"]').click(); });
     const release = v.holdNextWrite();
-    await openNote(b, 'pink');
-    await click(b, '[data-note-remove]');
+    await removeNote(b, 'pink');
     expect(v.texts()).toEqual(['old2']);
     expect(await key('z', { metaKey: true })).toBe(true);
     await release();
@@ -303,8 +311,9 @@ function mountWeb(mode: 'local' | 'public') {
 
 const zoomLabels = ['Zoom out', 'Reset zoom to 100%', 'Zoom in'];
 const noteLabels = [
-  'Open linked card', 'Remove from board (⌘Z to undo)', 'Close note inspector', ...zoomLabels, 'Locate on board',
+  'Open linked card', 'Close note inspector', ...zoomLabels, 'Locate on board',
 ];
+const aiNoteLabels = [...noteLabels, 'Remove from board (⌘Z to undo)'];
 
 function auditButtons(root: HTMLElement, labels: string[]) {
   const buttons = Array.from(root.querySelectorAll('button'));
@@ -329,10 +338,12 @@ describe('Obsidian tooltip ownership', () => {
     const pane = await vault().mount();
     await openNote(pane, id);
     const dialog = one(pane, inspector);
-    auditButtons(dialog, [...noteLabels, id === 'pink' ? 'Tap to highlight, hold to cross out' : 'Edit AI commentary']);
+    auditButtons(dialog, id === 'pink'
+      ? [...noteLabels, 'Tap to highlight, hold to cross out']
+      : [...aiNoteLabels, 'Edit AI commentary']);
     if (id === 'blue') {
       await click(dialog, 'button[aria-label="Edit AI commentary"]');
-      auditButtons(dialog, [...noteLabels, 'Cancel editing', 'Save AI commentary']);
+      auditButtons(dialog, [...aiNoteLabels, 'Cancel editing', 'Save AI commentary']);
     }
   });
 
@@ -527,7 +538,7 @@ describe('NoteInspector edits and board controls', () => {
     const before = v.saved();
     expect(id === 'pink' ? before.judgmentNotes[0].text : before.aiNotes[0].commentary).toBe('Last edit');
     const release = v.holdNextWrite();
-    await click(pane, '[data-note-remove]');
+    await removeNote(pane, id);
     expect(document.activeElement === one(pane, '.sb-app-shell')).toBe(true);
     expect(pane.querySelector(inspector + ', [data-node-id="' + id + '"]')).toBeNull();
     expect(v.saved()).toEqual({ ...deleteNode(before, id), updatedAt: expect.any(String) });
@@ -544,7 +555,8 @@ describe('NoteInspector edits and board controls', () => {
     function expectReadOnly(root: HTMLElement) {
       expect(root.querySelector('textarea, [contenteditable="true"], [data-note-remove], .sb-mini-x')).toBeNull();
       const controls = root.querySelectorAll('button, [role="button"], hose-button');
-      expect(controls.length).toBeGreaterThan(0);
+      if (root.matches('[data-card-kind="judgment-note"]')) expect(controls).toHaveLength(0);
+      else expect(controls.length).toBeGreaterThan(0);
       for (const control of controls) {
         const label = [control.textContent, control.getAttribute('aria-label'), control.getAttribute('title')].join(' ');
         expect(label).not.toMatch(/\b(edit|remove|delete)\b/i);

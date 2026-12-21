@@ -899,8 +899,10 @@ export const App: React.FC<AppProps> = ({
     const previous = previousNote.current;
     previousNote.current = noteTarget;
     if (previous && interaction.overlay.kind === 'none' && previous.boardId === activeBoard?.id) {
-      appShellRef.current?.querySelector<HTMLButtonElement>(`[data-note-open="${previous.noteId}"]`)
-        ?.focus({ preventScroll: true });
+      const shell = appShellRef.current;
+      const target = shell?.querySelector<HTMLElement>(`[data-note-open="${previous.noteId}"]`)
+        ?? shell?.querySelector<HTMLElement>(`[data-node-id="${previous.noteId}"]`);
+      target?.focus({ preventScroll: true });
     }
   }, [noteTarget, interaction.overlay.kind, activeBoard?.id]);
 
@@ -1353,7 +1355,7 @@ export const App: React.FC<AppProps> = ({
   ]);
 
   const addStaggeredPinkNote = useCallback(
-    (baseX?: number, baseY?: number) => {
+    (baseX?: number, baseY?: number, initial?: { text?: string; verdict?: Verdict; width?: number }) => {
       const current = workspaceRef.current;
       if (!current || current.mode !== 'local' || current.boards.length === 0) return;
       const target = current.boards.find(b => b.id === activeBoardId) ?? current.boards[0];
@@ -1370,7 +1372,11 @@ export const App: React.FC<AppProps> = ({
       dispatchInteraction({ type: 'SET_TOOL', tool: 'select', editable });
       mutateBoardById(
         target.id,
-        b => addJudgmentNote(b, { x, y, text: 'Write your take or next experiment...' }),
+        b => addJudgmentNote(b, {
+          x, y, text: initial?.text ?? 'Write your take or next experiment...',
+          width: initial?.width,
+          ...(initial?.verdict && initial.verdict !== 'none' ? { verdict: initial.verdict } : {}),
+        }),
         true,
         'Added margin note',
       );
@@ -2476,7 +2482,7 @@ export const App: React.FC<AppProps> = ({
               { kind: 'connection', id: connId });
             popToast('Deleted connection · ⌘Z to undo');
           }}
-          onAddJudgmentNote={(x, y) => addStaggeredPinkNote(x, y)}
+          onAddJudgmentNote={(x, y, initial) => addStaggeredPinkNote(x, y, initial)}
           onUpdateJudgmentNote={(noteId, text) =>
             mutateActiveBoard(b => updateJudgmentNote(b, noteId, text), false)
           }
