@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_INSPECTOR_ZOOM } from '../core/noteInspector';
 import {
   INITIAL_DECK_ORDER,
@@ -16,7 +16,7 @@ import {
   getChorusCaption,
   seedFromItemId,
 } from '../core/risoPaper';
-import type { HoseRatingElement } from '../core/rubberHoseBridge';
+import { paintPausedRating, pauseRubberHose, type HoseRatingElement } from '../core/rubberHoseBridge';
 import { createInkBurst } from '../core/tactileEngine';
 import { useAssetResolver } from '../api/AssetResolverContext';
 import {
@@ -78,12 +78,13 @@ const StarChorusRating: React.FC<StarChorusRatingProps> = ({
 
   const hoseKey = `${editable ? 'edit' : 'ro'}:${label}`;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const syncValue = () => {
       if (el.ready && el.set) {
         el.set(rating, true);
+        paintPausedRating(el);
       } else {
         // Never assign el.value before customElements.define() upgrades the element,
         // or the own data property would permanently shadow HoseRating.prototype.value.
@@ -190,6 +191,118 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
   );
 }
 
+const SourcePaper = React.memo(function SourcePaper({ tornPath, verdict }: { tornPath: string; verdict: Verdict }) {
+  return (
+    <svg
+      className="sb-riso-paper-svg"
+      viewBox="0 0 780 590"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      data-torn-edge-svg
+    >
+      {verdict === 'keep' && (
+        <path
+          d={tornPath}
+          className="sb-riso-keep-halo"
+        />
+      )}
+      <path
+        d={tornPath}
+        className={`sb-riso-paper-fill ${verdict === 'reject' ? 'is-reject' : ''}`}
+      />
+    </svg>
+  );
+});
+
+const SourceGallery = React.memo(function SourceGallery({ children }: { children: React.ReactElement[] }) {
+  if (!children.length) return null;
+  return <div className={`sb-tear-gallery count-${Math.min(children.length, 2)}`}>{children}</div>;
+});
+
+const SourceProse = React.memo(function SourceProse({ item, rawBody, children }: {
+  item: CanvasItem;
+  rawBody: string;
+  children: React.ReactElement[];
+}) {
+  const screenshotCaption =
+    item.screenshotData?.caption &&
+    item.screenshotData.caption.trim().length > 0 &&
+    item.screenshotData.caption.trim() !== item.title.trim() &&
+    item.screenshotData.caption.trim() !== rawBody.trim()
+      ? item.screenshotData.caption
+      : null;
+
+  return (
+    <>
+      {screenshotCaption && <p className="sb-tear-caption">{screenshotCaption}</p>}
+      {children.length > 0 && <div className="sb-drawer-fulltext sb-tear-prose">{children}</div>}
+    </>
+  );
+});
+
+const CollaboratorRead = React.memo(function CollaboratorRead({ linkedAI, slug }: {
+  linkedAI: BoardDocument['aiNotes'];
+  slug: string;
+}) {
+  return linkedAI.length > 0 ? (
+    <div className="sb-drawer-stack">
+      {linkedAI.map(note => (
+        <AINoteView key={note.id} note={note} />
+      ))}
+    </div>
+  ) : (
+    <div className="sb-fan-empty">
+      No collaborator read attached to this card yet. Ask your local coding agent to annotate this item in{' '}
+      <code>content/boards/{slug}.json</code>.
+    </div>
+  );
+});
+
+const Cutouts = React.memo(function Cutouts({ editable, hasParagraphs, children }: {
+  editable: boolean;
+  hasParagraphs: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="sb-cutouts-stack">
+      {children ?? (
+        <div className="sb-pin-empty">
+          {hasParagraphs ? (
+            <>
+              Click any paragraph or <strong>CLIP ✂</strong> on the source to highlight & save a quote
+              {editable ? ' onto the board' : ' here'}.
+            </>
+          ) : (
+            <>
+              No text paragraphs to clip{editable ? '. Use + Margin Note below to jot your take.' : '.'}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const PaperFiling = React.memo(function PaperFiling({ item, children }: { item: CanvasItem; children: React.ReactNode }) {
+  if (!children && !item.tags.length && !item.notes) return null;
+  return (
+    <div className="sb-paper-filing">
+      {children ?? (
+        <>
+          {item.tags.length > 0 && (
+            <div className="sb-tag-row">
+              {item.tags.map(t => (
+                <span key={t} className="sb-tag-plain">#{t}</span>
+              ))}
+            </div>
+          )}
+          {item.notes && <p className="sb-filing-note">{item.notes}</p>}
+        </>
+      )}
+    </div>
+  );
+});
+
 interface EvidenceDrawerProps {
   item: CanvasItem | null;
   board: BoardDocument | null;
@@ -224,7 +337,9 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   onDeleteNote,
 }) => {
   const [deckOrder, setDeckOrder] = useState<DeckOrder>(INITIAL_DECK_ORDER);
-  const [tagDraft, setTagDraft] = useState(item ? item.tags.join(', ') : '');
+  const orderRef = useRef(deckOrder);
+  const flipPause = useRef<{ timer: number; resume: () => void } | null>(null);
+  const [tagDraft, setTagDraft] = useState(() => item ? item.tags.join(', ') : '');
   const tagDirtyRef = useRef(false);
   const tagComposingRef = useRef(false);
   const drawerRef = useRef<HTMLElement | null>(null);
@@ -256,8 +371,34 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tagsSyncKey]);
 
-  useEffect(() => {
+  const settleFlip = useCallback(() => {
+    const pause = flipPause.current;
+    if (!pause) return;
+    window.clearTimeout(pause.timer);
+    pause.resume();
+    flipPause.current = null;
+  }, []);
+
+  const flipDeck = useCallback((cmd: DeckCardId | 1 | -1) => {
+    const order = orderRef.current;
+    const next = typeof cmd === 'number' ? stepDeckCard(order, cmd) : bringDeckCardToFront(order, cmd);
+    if (next === order) return;
+
+    const pause = flipPause.current;
+    if (pause) window.clearTimeout(pause.timer);
+    const resume = pause?.resume ?? pauseRubberHose();
+    if (resume) flipPause.current = { resume, timer: window.setTimeout(settleFlip, 320) };
+    orderRef.current = next;
+    setDeckOrder(next);
+  }, [settleFlip]);
+
+  useLayoutEffect(() => {
+    orderRef.current = INITIAL_DECK_ORDER;
     setDeckOrder(INITIAL_DECK_ORDER);
+    return settleFlip;
+  }, [board?.id, item?.id, settleFlip]);
+
+  useEffect(() => {
     setZoom(DEFAULT_INSPECTOR_ZOOM);
     setLightbox(null);
     galleryTrigger.current = null;
@@ -290,10 +431,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   // Keyboard riffle shortcuts (1 / 2 / 3 / [ / ]) while the Index Fan deck is open
   const isOpen = Boolean(item && board);
   useInspectorKeys(drawerRef, setZoom, { active: isOpen && !lightbox });
-  useDeckSwipe(deckRef, {
-    active: isOpen && !lightbox,
-    onStep: dir => setDeckOrder(prev => stepDeckCard(prev, dir)),
-  });
+  useDeckSwipe(deckRef, { active: isOpen && !lightbox, onStep: flipDeck });
   useLayoutEffect(() => {
     if (!lightbox && galleryTrigger.current) {
       galleryTrigger.current.focus({ preventScroll: true });
@@ -360,15 +498,11 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       const cmd = resolveDeckShortcut(e, isEditingTarget(e.target));
       if (cmd === null) return;
       e.preventDefault();
-      if (cmd === 1 || cmd === -1) {
-        setDeckOrder(prev => stepDeckCard(prev, cmd));
-      } else {
-        setDeckOrder(prev => bringDeckCardToFront(prev, cmd));
-      }
+      flipDeck(cmd);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, lightbox]);
+  }, [isOpen, lightbox, flipDeck]);
 
   const rawBody = useMemo(() => {
     if (!item) return '';
@@ -407,27 +541,8 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     [inkBurst],
   );
 
-  if (!item || !board || !sourceGeom || !cutsGeom) return null;
-
-  const sourcePos = getDeckPosition(deckOrder, 'source');
-  const aiPos = getDeckPosition(deckOrder, 'ai');
-  const cutsPos = getDeckPosition(deckOrder, 'cuts');
-  const effectiveRating = defaultCardRating(item.verdict, item.rating);
-
-  const bringToFront = (card: DeckCardId) => {
-    setDeckOrder(prev => bringDeckCardToFront(prev, card));
-  };
-
-  const commitTags = (raw: string) => {
-    onUpdateTags?.(
-      raw
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean),
-    );
-  };
-
-  const triggerInkBurst = (clientX?: number, clientY?: number) => {
+  const triggerInkBurst = useCallback((clientX?: number, clientY?: number) => {
+    if (!sourceGeom) return;
     if (burstTimerRef.current !== null) {
       window.clearTimeout(burstTimerRef.current);
       burstTimerRef.current = null;
@@ -451,37 +566,31 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       burstTimerRef.current = null;
       setInkBurst(cur => (cur?.seq === seq ? null : cur));
     }, 620);
-  };
+  }, [sourceGeom]);
 
   const totalClips = linkedJudgments.length + sessionClips.length;
 
-  const images = [
-    ...(item.xData?.article?.coverAsset ? [item.xData.article.coverAsset] : []),
-    ...(item.xData?.mediaAssets ?? []),
-    ...(item.pinterestData?.imageAsset ? [item.pinterestData.imageAsset] : []),
-    ...(item.githubData?.ogAsset ? [item.githubData.ogAsset] : []),
-    ...(item.screenshotData?.imageAsset ? [item.screenshotData.imageAsset] : []),
-    ...(item.thumbnailAsset ? [item.thumbnailAsset] : []),
-  ]
-    .map(src => resolveAsset(src) ?? src)
-    .filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
+  const images = useMemo(() => {
+    if (!item) return [];
+    return [
+      ...(item.xData?.article?.coverAsset ? [item.xData.article.coverAsset] : []),
+      ...(item.xData?.mediaAssets ?? []),
+      ...(item.pinterestData?.imageAsset ? [item.pinterestData.imageAsset] : []),
+      ...(item.githubData?.ogAsset ? [item.githubData.ogAsset] : []),
+      ...(item.screenshotData?.imageAsset ? [item.screenshotData.imageAsset] : []),
+      ...(item.thumbnailAsset ? [item.thumbnailAsset] : []),
+    ]
+      .map(src => resolveAsset(src) ?? src)
+      .filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
+  }, [item, resolveAsset]);
 
-  const whoLabel = item.vaultLink ? 'VAULT NOTE' : item.xData
+  const whoLabel = !item ? '' : item.vaultLink ? 'VAULT NOTE' : item.xData
     ? `@${item.xData.handle}`
     : item.githubData
       ? `${item.githubData.owner}/${item.githubData.repo}`
       : item.sourceKind.toUpperCase();
-  const removeLabel = item.vaultLink ? 'Remove from board (⌘Z to undo)' : 'Return card to Inbox (⌘Z to undo)';
 
-  const screenshotCaption =
-    item.screenshotData?.caption &&
-    item.screenshotData.caption.trim().length > 0 &&
-    item.screenshotData.caption.trim() !== item.title.trim() &&
-    item.screenshotData.caption.trim() !== rawBody.trim()
-      ? item.screenshotData.caption
-      : null;
-
-  const handleClipParagraph = (
+  const handleClipParagraph = useCallback((
     text: string,
     idx: number,
     flipToCuts = false,
@@ -509,8 +618,322 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       ]);
     }
     if (flipToCuts) {
-      bringToFront('cuts');
+      flipDeck('cuts');
     }
+  }, [editable, onClipQuote, whoLabel, triggerInkBurst, flipDeck]);
+
+  const sourceTitle = useMemo(() => item && (
+    <>
+      {item.xData?.avatarAsset && (
+        <img
+          className="sb-fan-avatar"
+          src={resolveAsset(item.xData.avatarAsset) ?? item.xData.avatarAsset}
+          alt={item.xData.authorName}
+        />
+      )}
+      <div className="sb-fan-title-col">
+        <h2 className="sb-tear-title">{item.xData?.article?.title || item.title}</h2>
+        {item.xData && (
+          <div className="sb-fan-metrics">
+            <span>Replies {formatCompactCount(item.xData.metrics.replies)}</span>
+            <span>Reposts {formatCompactCount(item.xData.metrics.reposts)}</span>
+            <span>Likes {formatCompactCount(item.xData.metrics.likes)}</span>
+            <span>Views {formatCompactCount(item.xData.metrics.views)}</span>
+          </div>
+        )}
+        {item.githubData && (
+          <div className="sb-fan-metrics">
+            <span>★ {formatCompactCount(item.githubData.stars)}</span>
+            {item.githubData.language && <span>{item.githubData.language}</span>}
+            {item.githubData.forks !== undefined && <span>Forks {item.githubData.forks}</span>}
+          </div>
+        )}
+      </div>
+    </>
+  ), [item, resolveAsset]);
+
+  const gallery = useMemo(() => {
+    if (!item) return [];
+    return images.map((src, idx) => {
+      const alt = `${item.title} ${idx + 1}`;
+      const label = `Open image ${idx + 1} for ${item.title}`;
+      const trigger = {
+        className: 'sb-tear-plate',
+        'aria-label': label,
+        title: label,
+        onClick: (e: React.MouseEvent<HTMLElement>) => {
+          if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          galleryTrigger.current = e.currentTarget;
+          setLightbox({ src, alt });
+        },
+      };
+      const image = <img src={src} alt={alt} />;
+      // Preserve native link actions for web images. Vault resource
+      // URLs must stay inside the viewer, never become navigation targets.
+      return normalizeAssetPath(src) === src || isHttpUrl(src)
+        ? <a key={src} {...trigger} href={src} target="_blank" rel="noopener noreferrer">{image}</a>
+        : <button key={src} {...trigger} type="button">{image}</button>;
+    });
+  }, [images, item]);
+
+  const paragraphNodes = useMemo(() => paragraphs.map((para, idx) => {
+    const isClipped = clippedTexts.has(para);
+    return (
+      <div
+        key={idx}
+        className="sb-clip-para"
+        data-clipped={isClipped ? 'true' : undefined}
+        onClick={e => {
+          const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+          if (sel && sel.length > 0) return;
+          if ((e?.target as HTMLElement | null)?.closest?.('button, a')) return;
+          handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY });
+        }}
+      >
+        <p className="sb-riso-highlight">{para}</p>
+        <button
+          type="button"
+          className="sb-snip-btn"
+          data-clip-para={idx}
+          aria-label="Clip verbatim quote"
+          title="Clip verbatim quote"
+          onClick={e => handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY })}
+        >
+          CLIP ✂
+        </button>
+        {snipFlash && !snipFlash.dock && snipFlash.idx === idx && (
+          <span key={`snip-${snipFlash.seq}`} className="sb-sfx-pop" aria-hidden="true">SNIP!</span>
+        )}
+      </div>
+    );
+  }), [paragraphs, clippedTexts, snipFlash, handleClipParagraph]);
+
+  const cutouts = useMemo(() => {
+    if (!cutsGeom || !totalClips) return null;
+    return (
+      <>
+        {sessionClips.map(clip => (
+          <article key={clip.id} className="sb-cutout" data-cutout-card>
+            <div className="sb-cutout-top">
+              <span
+                className={`sb-cutout-stamp st-${clip.cat}`}
+                style={{ ['--st-rot' as string]: `${cutsGeom.stickerTiltDeg}deg` }}
+              >
+                {clip.cat}
+              </span>
+              <span>
+                {clip.who}
+                <button
+                  type="button"
+                  className="sb-cutout-rm"
+                  aria-label="Remove clipped note"
+                  title="Remove clipped note"
+                  onClick={() => setSessionClips(prev => prev.filter(c => c.id !== clip.id))}
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+            <p className="sb-cutout-text">“{clip.text}”</p>
+          </article>
+        ))}
+
+        {linkedJudgments.map(note => {
+          const { cat, body } = note;
+          const isVerbatimClip = note.quote !== null;
+          const isEditableTake =
+            editable && Boolean(onUpdateNote) && (!isVerbatimClip || activeEditNoteId === note.id);
+          const noteRows = Math.max(
+            2,
+            Math.min(8, Math.ceil(Math.max(body.length, 1) / 46) + (body.match(/\n/g)?.length ?? 0)),
+          );
+          return (
+            <article key={note.id} className="sb-cutout" data-cutout-card>
+              <div className="sb-cutout-top">
+                <span
+                  className={`sb-cutout-stamp st-${cat.replace(/\s+/g, '-')}`}
+                  style={{ ['--st-rot' as string]: `${cutsGeom.tabTiltDeg}deg` }}
+                >
+                  {cat}
+                </span>
+                <span>
+                  On canvas
+                  {editable && onDeleteNote && (
+                    <button
+                      type="button"
+                      className="sb-cutout-rm"
+                      aria-label="Remove clipped note from board"
+                      title="Remove clipped note from board"
+                      onClick={() => onDeleteNote(note.id)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              </div>
+              {isEditableTake ? (
+                <textarea
+                  ref={el => {
+                    if (el) noteInputRefs.current.set(note.id, el);
+                    else noteInputRefs.current.delete(note.id);
+                  }}
+                  className="sb-cutout-input"
+                  data-cutout-note-input={note.id}
+                  aria-label="Edit margin note"
+                  rows={noteRows}
+                  value={note.text}
+                  placeholder="Write your take or next experiment..."
+                  onFocus={() => setActiveEditNoteId(note.id)}
+                  onBlur={() => setActiveEditNoteId(cur => (cur === note.id ? null : cur))}
+                  onChange={e => onUpdateNote?.(note.id, e.target.value)}
+                />
+              ) : (
+                <p className="sb-cutout-text">{body}</p>
+              )}
+            </article>
+          );
+        })}
+      </>
+    );
+  }, [cutsGeom, totalClips, sessionClips, linkedJudgments, editable, activeEditNoteId, onUpdateNote, onDeleteNote]);
+
+  const filingFields = useMemo(() => {
+    if (!editable || !item) return null;
+    const removeLabel = item.vaultLink ? 'Remove from board (⌘Z to undo)' : 'Return card to Inbox (⌘Z to undo)';
+    const commitTags = (raw: string) => {
+      onUpdateTags?.(
+        raw
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean),
+      );
+    };
+
+    return (
+      <>
+        <input
+          type="text"
+          className="sb-field-input sb-paper-line-input"
+          aria-label="Tags"
+          value={tagDraft}
+          placeholder="#tags, comma-separated"
+          onCompositionStart={() => {
+            tagComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            tagComposingRef.current = false;
+          }}
+          onChange={e => {
+            tagDirtyRef.current = true;
+            setTagDraft(e.target.value);
+          }}
+          onBlur={e => {
+            tagComposingRef.current = false;
+            if (!tagDirtyRef.current) return;
+            tagDirtyRef.current = false;
+            commitTags(e.target.value);
+          }}
+          onKeyDown={e => {
+            if (e.key === 'Enter') {
+              const isComposing =
+                tagComposingRef.current ||
+                Boolean(e.nativeEvent?.isComposing) ||
+                e.keyCode === 229 ||
+                (e.nativeEvent as KeyboardEvent | undefined)?.keyCode === 229;
+              if (isComposing) return;
+              e.preventDefault();
+              if (!tagDirtyRef.current) return;
+              tagDirtyRef.current = false;
+              commitTags(tagDraft);
+            }
+          }}
+        />
+        <textarea
+          className="sb-field-textarea sb-paper-note-input"
+          aria-label="Margin thoughts"
+          rows={3}
+          value={item.notes ?? ''}
+          placeholder="Write a margin thought directly on the pad..."
+          onChange={e => onUpdateNotes?.(e.target.value)}
+        />
+        <div className="sb-drawer-actions">
+          {onAddLinkedJudgment && (
+            <button
+              type="button"
+              className="sb-paper-action"
+              aria-label="+ Margin Note"
+              title="Add margin note on canvas (⌘N)"
+              onClick={() => {
+                focusNewestNoteRef.current = true;
+                flipDeck('cuts');
+                onAddLinkedJudgment();
+              }}
+            >
+              + Margin Note
+            </button>
+          )}
+          {onDeleteItem && (
+            <button
+              type="button"
+              className="sb-paper-action is-danger"
+              data-source-remove
+              aria-label={removeLabel}
+              title={removeLabel}
+              onClick={onDeleteItem}
+            >
+              {item.vaultLink ? 'Remove from board' : 'Return to Inbox'}
+            </button>
+          )}
+        </div>
+      </>
+    );
+  }, [editable, item, tagDraft, onUpdateTags, onUpdateNotes, onAddLinkedJudgment, flipDeck, onDeleteItem]);
+
+  const deckControls = useMemo(() => item && (
+    <>
+      {editable && onSetVerdict && (
+        <VerdictPlunger
+          itemId={item.id}
+          verdict={item.verdict}
+          onSetVerdict={onSetVerdict}
+          alwaysVisible
+          className="sb-modal-plunger"
+        />
+      )}
+      <button
+        type="button"
+        className="sb-icon-close sb-fan-close-pin"
+        onClick={onClose}
+        aria-label="Close detail deck"
+        title="Close (Esc)"
+      >
+        <span className="sb-close-esc" aria-hidden="true">esc</span>
+        <svg
+          className="sb-close-glyph"
+          viewBox="0 0 14 14"
+          width="13"
+          height="13"
+          aria-hidden="true"
+        >
+          <path d="M3 3l8 8M11 3l-8 8" />
+        </svg>
+      </button>
+    </>
+  ), [item, editable, onSetVerdict, onClose]);
+
+  const zoomControls = useMemo(() => <ZoomControls zoom={zoom} setZoom={setZoom} />, [zoom]);
+
+  if (!item || !board || !sourceGeom || !cutsGeom) return null;
+
+  const sourcePos = getDeckPosition(deckOrder, 'source');
+  const aiPos = getDeckPosition(deckOrder, 'ai');
+  const cutsPos = getDeckPosition(deckOrder, 'cuts');
+  const effectiveRating = defaultCardRating(item.verdict, item.rating);
+
+  const changeRating = (next: StarRating) => {
+    settleFlip();
+    onSetRating?.(next);
   };
 
   const backCardCapture = (card: DeckCardId, pos: 0 | 1 | 2) =>
@@ -518,7 +941,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       ? (e: React.MouseEvent<HTMLElement>) => {
           e.preventDefault();
           e.stopPropagation();
-          bringToFront(card);
+          flipDeck(card);
         }
       : undefined;
 
@@ -537,33 +960,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       <span id={dockLabelId} className="sb-sr-only">Index deck controls</span>
       {/* Physical 3-Card Excalidraw Riso Zine Index Deck */}
       <div ref={deckRef} className="sb-fan-deck" inert={Boolean(lightbox) || undefined}>
-        {editable && onSetVerdict && (
-          <VerdictPlunger
-            itemId={item.id}
-            verdict={item.verdict}
-            onSetVerdict={onSetVerdict}
-            alwaysVisible
-            className="sb-modal-plunger"
-          />
-        )}
-        <button
-          type="button"
-          className="sb-icon-close sb-fan-close-pin"
-          onClick={onClose}
-          aria-label="Close detail deck"
-          title="Close (Esc)"
-        >
-          <span className="sb-close-esc" aria-hidden="true">esc</span>
-          <svg
-            className="sb-close-glyph"
-            viewBox="0 0 14 14"
-            width="13"
-            height="13"
-            aria-hidden="true"
-          >
-            <path d="M3 3l8 8M11 3l-8 8" />
-          </svg>
-        </button>
+        {deckControls}
 
         {/* CARD 01 / 03 · RISO TORN-EDGE PRIMARY SOURCE */}
         <section
@@ -571,27 +968,9 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
           data-deck-card="source"
           data-pos={sourcePos}
           onClickCapture={backCardCapture('source', sourcePos)}
-          onClick={sourcePos !== 0 ? () => bringToFront('source') : undefined}
+          onClick={sourcePos !== 0 ? () => flipDeck('source') : undefined}
         >
-          {/* Deterministic hand-torn paper silhouette casting Direction 04 stepped + warm ambient shadow */}
-          <svg
-            className="sb-riso-paper-svg"
-            viewBox="0 0 780 590"
-            preserveAspectRatio="none"
-            aria-hidden="true"
-            data-torn-edge-svg
-          >
-            {item.verdict === 'keep' && (
-              <path
-                d={sourceGeom.tornPath}
-                className="sb-riso-keep-halo"
-              />
-            )}
-            <path
-              d={sourceGeom.tornPath}
-              className={`sb-riso-paper-fill ${item.verdict === 'reject' ? 'is-reject' : ''}`}
-            />
-          </svg>
+          <SourcePaper tornPath={sourceGeom.tornPath} verdict={item.verdict} />
 
           <header
             className="sb-fan-tabbar"
@@ -653,106 +1032,20 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
             aria-hidden={sourcePos !== 0 || undefined}
           >
             <div className="sb-fan-source-head">
-              {item.xData?.avatarAsset && (
-                <img
-                  className="sb-fan-avatar"
-                  src={resolveAsset(item.xData.avatarAsset) ?? item.xData.avatarAsset}
-                  alt={item.xData.authorName}
-                />
-              )}
-              <div className="sb-fan-title-col">
-                <h2 className="sb-tear-title">{item.xData?.article?.title || item.title}</h2>
-                {item.xData && (
-                  <div className="sb-fan-metrics">
-                    <span>Replies {formatCompactCount(item.xData.metrics.replies)}</span>
-                    <span>Reposts {formatCompactCount(item.xData.metrics.reposts)}</span>
-                    <span>Likes {formatCompactCount(item.xData.metrics.likes)}</span>
-                    <span>Views {formatCompactCount(item.xData.metrics.views)}</span>
-                  </div>
-                )}
-                {item.githubData && (
-                  <div className="sb-fan-metrics">
-                    <span>★ {formatCompactCount(item.githubData.stars)}</span>
-                    {item.githubData.language && <span>{item.githubData.language}</span>}
-                    {item.githubData.forks !== undefined && <span>Forks {item.githubData.forks}</span>}
-                  </div>
-                )}
-              </div>
-
+              {sourceTitle}
               {sourcePos === 0 && (
                 <StarChorusRating
                   rating={effectiveRating}
                   editable={editable && Boolean(onSetRating)}
                   compact
                   label={`Star rating for ${item.title}`}
-                  onChange={next => onSetRating?.(next)}
+                  onChange={changeRating}
                 />
               )}
             </div>
 
-            {images.length > 0 && (
-              <div className={`sb-tear-gallery count-${Math.min(images.length, 2)}`}>
-                {images.map((src, idx) => {
-                  const alt = `${item.title} ${idx + 1}`;
-                  const label = `Open image ${idx + 1} for ${item.title}`;
-                  const trigger = {
-                    className: 'sb-tear-plate',
-                    'aria-label': label,
-                    title: label,
-                    onClick: (e: React.MouseEvent<HTMLElement>) => {
-                      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                      e.preventDefault();
-                      galleryTrigger.current = e.currentTarget;
-                      setLightbox({ src, alt });
-                    },
-                  };
-                  const image = <img src={src} alt={alt} />;
-                  // Preserve native link actions for web images. Vault resource
-                  // URLs must stay inside the viewer, never become navigation targets.
-                  return normalizeAssetPath(src) === src || isHttpUrl(src)
-                    ? <a key={src} {...trigger} href={src} target="_blank" rel="noopener noreferrer">{image}</a>
-                    : <button key={src} {...trigger} type="button">{image}</button>;
-                })}
-              </div>
-            )}
-
-            {screenshotCaption && <p className="sb-tear-caption">{screenshotCaption}</p>}
-
-            {paragraphs.length > 0 && (
-              <div className="sb-drawer-fulltext sb-tear-prose">
-                {paragraphs.map((para, idx) => {
-                  const isClipped = clippedTexts.has(para);
-                  return (
-                    <div
-                      key={idx}
-                      className="sb-clip-para"
-                      data-clipped={isClipped ? 'true' : undefined}
-                      onClick={e => {
-                        const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
-                        if (sel && sel.length > 0) return;
-                        if ((e?.target as HTMLElement | null)?.closest?.('button, a')) return;
-                        handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY });
-                      }}
-                    >
-                      <p className="sb-riso-highlight">{para}</p>
-                      <button
-                        type="button"
-                        className="sb-snip-btn"
-                        data-clip-para={idx}
-                        aria-label="Clip verbatim quote"
-                        title="Clip verbatim quote"
-                        onClick={e => handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY })}
-                      >
-                        CLIP ✂
-                      </button>
-                      {snipFlash && !snipFlash.dock && snipFlash.idx === idx && (
-                        <span key={`snip-${snipFlash.seq}`} className="sb-sfx-pop" aria-hidden="true">SNIP!</span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <SourceGallery>{gallery}</SourceGallery>
+            <SourceProse item={item} rawBody={rawBody}>{paragraphNodes}</SourceProse>
           </div>
         </section>
 
@@ -762,7 +1055,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
           data-deck-card="ai"
           data-pos={aiPos}
           onClickCapture={backCardCapture('ai', aiPos)}
-          onClick={aiPos !== 0 ? () => bringToFront('ai') : undefined}
+          onClick={aiPos !== 0 ? () => flipDeck('ai') : undefined}
         >
           <header
             className="sb-fan-tabbar"
@@ -782,18 +1075,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
             inert={aiPos !== 0 || undefined}
             aria-hidden={aiPos !== 0 || undefined}
           >
-            {linkedAI.length > 0 ? (
-              <div className="sb-drawer-stack">
-                {linkedAI.map(note => (
-                  <AINoteView key={note.id} note={note} />
-                ))}
-              </div>
-            ) : (
-              <div className="sb-fan-empty">
-                No collaborator read attached to this card yet. Ask your local coding agent to annotate this item in{' '}
-                <code>content/boards/{board.slug}.json</code>.
-              </div>
-            )}
+            <CollaboratorRead linkedAI={linkedAI} slug={board.slug} />
           </div>
         </section>
 
@@ -803,7 +1085,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
           data-deck-card="cuts"
           data-pos={cutsPos}
           onClickCapture={backCardCapture('cuts', cutsPos)}
-          onClick={cutsPos !== 0 ? () => bringToFront('cuts') : undefined}
+          onClick={cutsPos !== 0 ? () => flipDeck('cuts') : undefined}
         >
           <header
             className="sb-fan-tabbar"
@@ -821,104 +1103,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
             inert={cutsPos !== 0 || undefined}
             aria-hidden={cutsPos !== 0 || undefined}
           >
-            <div className="sb-cutouts-stack">
-              {sessionClips.map(clip => (
-                <article key={clip.id} className="sb-cutout" data-cutout-card>
-                  <div className="sb-cutout-top">
-                    <span
-                      className={`sb-cutout-stamp st-${clip.cat}`}
-                      style={{ ['--st-rot' as string]: `${cutsGeom.stickerTiltDeg}deg` }}
-                    >
-                      {clip.cat}
-                    </span>
-                    <span>
-                      {clip.who}
-                      <button
-                        type="button"
-                        className="sb-cutout-rm"
-                        aria-label="Remove clipped note"
-                        title="Remove clipped note"
-                        onClick={() => setSessionClips(prev => prev.filter(c => c.id !== clip.id))}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  </div>
-                  <p className="sb-cutout-text">“{clip.text}”</p>
-                </article>
-              ))}
-
-              {linkedJudgments.map(note => {
-                const { cat, body } = note;
-                const isVerbatimClip = note.quote !== null;
-                const isEditableTake =
-                  editable && Boolean(onUpdateNote) && (!isVerbatimClip || activeEditNoteId === note.id);
-                const noteRows = Math.max(
-                  2,
-                  Math.min(8, Math.ceil(Math.max(body.length, 1) / 46) + (body.match(/\n/g)?.length ?? 0)),
-                );
-                return (
-                  <article key={note.id} className="sb-cutout" data-cutout-card>
-                    <div className="sb-cutout-top">
-                      <span
-                        className={`sb-cutout-stamp st-${cat.replace(/\s+/g, '-')}`}
-                        style={{ ['--st-rot' as string]: `${cutsGeom.tabTiltDeg}deg` }}
-                      >
-                        {cat}
-                      </span>
-                      <span>
-                        On canvas
-                        {editable && onDeleteNote && (
-                          <button
-                            type="button"
-                            className="sb-cutout-rm"
-                            aria-label="Remove clipped note from board"
-                            title="Remove clipped note from board"
-                            onClick={() => onDeleteNote(note.id)}
-                          >
-                            ×
-                          </button>
-                        )}
-                      </span>
-                    </div>
-                    {isEditableTake ? (
-                      <textarea
-                        ref={el => {
-                          if (el) noteInputRefs.current.set(note.id, el);
-                          else noteInputRefs.current.delete(note.id);
-                        }}
-                        className="sb-cutout-input"
-                        data-cutout-note-input={note.id}
-                        aria-label="Edit margin note"
-                        rows={noteRows}
-                        value={note.text}
-                        placeholder="Write your take or next experiment..."
-                        onFocus={() => setActiveEditNoteId(note.id)}
-                        onBlur={() => setActiveEditNoteId(cur => (cur === note.id ? null : cur))}
-                        onChange={e => onUpdateNote?.(note.id, e.target.value)}
-                      />
-                    ) : (
-                      <p className="sb-cutout-text">{body}</p>
-                    )}
-                  </article>
-                );
-              })}
-
-              {totalClips === 0 && (
-                <div className="sb-pin-empty">
-                  {paragraphs.length > 0 ? (
-                    <>
-                      Click any paragraph or <strong>CLIP ✂</strong> on the source to highlight & save a quote
-                      {editable ? ' onto the board' : ' here'}.
-                    </>
-                  ) : (
-                    <>
-                      No text paragraphs to clip{editable ? '. Use + Margin Note below to jot your take.' : '.'}
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
+            <Cutouts editable={editable} hasParagraphs={paragraphs.length > 0}>{cutouts}</Cutouts>
 
             {/* Live Animated Rubber Hose Star Chorus dancing directly on the ruled butter-yellow pad */}
             {cutsPos === 0 && (
@@ -927,114 +1112,19 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                   rating={effectiveRating}
                   editable={editable && Boolean(onSetRating)}
                   label={`Conviction rating for ${item.title}`}
-                  onChange={next => onSetRating?.(next)}
+                  onChange={changeRating}
                 />
               </div>
             )}
 
-            {(editable || item.tags.length > 0 || Boolean(item.notes)) && (
-              <div className="sb-paper-filing">
-                {editable ? (
-                  <>
-                    <input
-                      type="text"
-                      className="sb-field-input sb-paper-line-input"
-                      aria-label="Tags"
-                      value={tagDraft}
-                      placeholder="#tags, comma-separated"
-                      onCompositionStart={() => {
-                        tagComposingRef.current = true;
-                      }}
-                      onCompositionEnd={() => {
-                        tagComposingRef.current = false;
-                      }}
-                      onChange={e => {
-                        tagDirtyRef.current = true;
-                        setTagDraft(e.target.value);
-                      }}
-                      onBlur={e => {
-                        tagComposingRef.current = false;
-                        if (!tagDirtyRef.current) return;
-                        tagDirtyRef.current = false;
-                        commitTags(e.target.value);
-                      }}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') {
-                          const isComposing =
-                            tagComposingRef.current ||
-                            Boolean(e.nativeEvent?.isComposing) ||
-                            e.keyCode === 229 ||
-                            (e.nativeEvent as KeyboardEvent | undefined)?.keyCode === 229;
-                          if (isComposing) return;
-                          e.preventDefault();
-                          if (!tagDirtyRef.current) return;
-                          tagDirtyRef.current = false;
-                          commitTags(tagDraft);
-                        }
-                      }}
-                    />
-                    <textarea
-                      className="sb-field-textarea sb-paper-note-input"
-                      aria-label="Margin thoughts"
-                      rows={3}
-                      value={item.notes ?? ''}
-                      placeholder="Write a margin thought directly on the pad..."
-                      onChange={e => onUpdateNotes?.(e.target.value)}
-                    />
-                  </>
-                ) : (
-                  <>
-                    {item.tags.length > 0 && (
-                      <div className="sb-tag-row">
-                        {item.tags.map(t => (
-                          <span key={t} className="sb-tag-plain">#{t}</span>
-                        ))}
-                      </div>
-                    )}
-                    {item.notes && <p className="sb-filing-note">{item.notes}</p>}
-                  </>
-                )}
-
-                {editable && (
-                  <div className="sb-drawer-actions">
-                    {onAddLinkedJudgment && (
-                      <button
-                        type="button"
-                        className="sb-paper-action"
-                        aria-label="+ Margin Note"
-                        title="Add margin note on canvas (⌘N)"
-                        onClick={() => {
-                          focusNewestNoteRef.current = true;
-                          bringToFront('cuts');
-                          onAddLinkedJudgment();
-                        }}
-                      >
-                        + Margin Note
-                      </button>
-                    )}
-                    {onDeleteItem && (
-                      <button
-                        type="button"
-                        className="sb-paper-action is-danger"
-                        data-source-remove
-                        aria-label={removeLabel}
-                        title={removeLabel}
-                        onClick={onDeleteItem}
-                      >
-                        {item.vaultLink ? 'Remove from board' : 'Return to Inbox'}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
+            <PaperFiling item={item}>{filingFields}</PaperFiling>
           </div>
         </section>
       </div>
 
       {/* Minimal floating zoom pill — cards flip directly by clicking their fanned edges (or 1/2/3) */}
       <div className="sb-fan-dock is-minimal" role="toolbar" aria-labelledby={dockLabelId} inert={Boolean(lightbox) || undefined}>
-        <ZoomControls zoom={zoom} setZoom={setZoom} />
+        {zoomControls}
       </div>
 
       {lightbox && <ImageLightbox {...lightbox} onClose={() => setLightbox(null)} />}

@@ -56,6 +56,8 @@ export type HoseRatingElement = HTMLElement & {
   value?: number;
   ready?: boolean;
   set?: (val: number, quiet?: boolean) => void;
+  g?: CanvasRenderingContext2D;
+  frame?: (time: number, dt: number) => void;
 };
 export type HoseProgressElement = HTMLElement & {
   value?: number;
@@ -63,6 +65,42 @@ export type HoseProgressElement = HTMLElement & {
   reset?: () => void;
   set?: (val: number, jump?: boolean) => void;
 };
+
+function rubberHose() {
+  return (globalThis.window as Window & { RubberHose?: { paused?: boolean; now?: number } })?.RubberHose;
+}
+
+// Split panes share a clock. Only the last drawer can release a pause we started.
+const pauseLeases = new WeakMap<object, number>();
+
+export function pauseRubberHose() {
+  const hose = rubberHose();
+  if (!hose) return;
+  const activeLeases = pauseLeases.get(hose) ?? 0;
+  if (activeLeases === 0 && hose.paused) return;
+
+  pauseLeases.set(hose, activeLeases + 1);
+  if (activeLeases === 0) hose.paused = true;
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = pauseLeases.get(hose)! - 1;
+    if (remaining === 0) {
+      pauseLeases.delete(hose);
+      hose.paused = false;
+    } else {
+      pauseLeases.set(hose, remaining);
+    }
+  };
+}
+
+export function paintPausedRating(el: HoseRatingElement) {
+  // The initial fit() runs before rating.js installs its frame renderer in setup().
+  const hose = rubberHose();
+  if (hose?.paused && el.g?.setTransform) el.frame?.(hose.now ?? 0, 0);
+}
 
 type LoaderOptions = {
   doc?: Document;

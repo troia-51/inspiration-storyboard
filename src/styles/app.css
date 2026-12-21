@@ -322,6 +322,8 @@ html, body, #root {
   background: rgba(237, 234, 231, 0.72);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+  contain: strict;
+  transform: translateZ(0);
 }
 
 .sb-overlay-backdrop.is-soft-scrim {
@@ -2020,6 +2022,8 @@ html, body, #root {
   inset: 0;
   padding: 52px 16px 14px;
   container-type: inline-size;
+  contain: layout style;
+  isolation: isolate;
   z-index: 50;
   display: flex;
   flex-direction: column;
@@ -2040,6 +2044,8 @@ html, body, #root {
   height: auto;
   pointer-events: none;
   overscroll-behavior-x: contain;
+  contain: layout style;
+  isolation: isolate;
 }
 
 /* Borderless Editorial Close Affordance (Cosmos / Are.na / Read.cv Whisper Pill) */
@@ -2111,12 +2117,11 @@ html, body, #root {
   flex-direction: column;
   overflow: hidden;
   overscroll-behavior-x: contain;
+  contain: layout style;
   transition:
     transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.24s ease,
-    filter 0.24s ease,
     opacity 0.22s ease;
-  will-change: transform;
+  will-change: transform, opacity;
 }
 
 /* Card 01: Excalidraw Riso Torn-Edge Tear-Sheet with real SVG tooth shadow (filter scoped to SVG only) */
@@ -2139,14 +2144,6 @@ html, body, #root {
   filter:
     drop-shadow(5px 6px 0 rgba(37, 29, 22, 0.15))
     drop-shadow(0 16px 26px rgba(37, 29, 22, 0.13));
-  transition: filter 0.22s ease;
-}
-
-.sb-fan-card.card-source.is-torn-sheet[data-pos='1'] .sb-riso-paper-svg,
-.sb-fan-card.card-source.is-torn-sheet[data-pos='2'] .sb-riso-paper-svg {
-  filter:
-    drop-shadow(4px 5px 0 rgba(37, 29, 22, 0.12))
-    drop-shadow(0 12px 20px rgba(37, 29, 22, 0.11));
 }
 
 .sb-fan-card.card-source.is-torn-sheet.is-keep .sb-riso-paper-svg {
@@ -2243,28 +2240,10 @@ html, body, #root {
 
 .sb-fan-card[data-pos='1']:hover {
   transform: translate3d(86px, 5px, 0) rotate(3.3deg) scale(0.975);
-  box-shadow:
-    6px 7px 0 rgba(37, 29, 22, 0.18),
-    0 24px 44px -10px rgba(37, 29, 22, 0.18);
 }
 
 .sb-fan-card[data-pos='2']:hover {
   transform: translate3d(-84px, 11px, 0) rotate(-3.6deg) scale(0.955);
-  box-shadow:
-    6px 7px 0 rgba(37, 29, 22, 0.18),
-    0 24px 44px -10px rgba(37, 29, 22, 0.18);
-}
-
-.sb-fan-card.card-source.is-torn-sheet[data-pos='1']:hover,
-.sb-fan-card.card-source.is-torn-sheet[data-pos='2']:hover {
-  box-shadow: none;
-}
-
-.sb-fan-card.card-source.is-torn-sheet[data-pos='1']:hover .sb-riso-paper-svg,
-.sb-fan-card.card-source.is-torn-sheet[data-pos='2']:hover .sb-riso-paper-svg {
-  filter:
-    drop-shadow(6px 7px 0 rgba(37, 29, 22, 0.18))
-    drop-shadow(0 20px 30px rgba(37, 29, 22, 0.15));
 }
 
 .sb-fan-card[data-pos='1'] .sb-fan-tabbar,
@@ -2274,6 +2253,11 @@ html, body, #root {
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.sb-fan-card[data-pos='1'] .sb-tear-gallery .sb-tear-plate,
+.sb-fan-card[data-pos='2'] .sb-tear-gallery .sb-tear-plate {
+  transition: none;
 }
 
 .sb-fan-tabbar {
