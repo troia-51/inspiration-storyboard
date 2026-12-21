@@ -184,7 +184,8 @@ describe('Round 15 · removal and undo', () => {
   ])('keeps %s independent of card deletion and restores its own edges in place', async (selector, kind) => {
     const { saved } = web();
     await render(createElement(App));
-    await click(one(selector));
+    if (selector === '.sb-judgment-del') await triggerPeelKey(one(selector));
+    else await click(one(selector));
     expect(saved().items).toEqual(board().items);
     expect(saved().connections).toHaveLength(3);
     expect(all('[data-evidence-drawer]')).toHaveLength(0);

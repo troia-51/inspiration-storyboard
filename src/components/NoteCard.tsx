@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
-import type { AIBreakdown, AINoteCard, JudgmentNoteCard } from '../core/types';
+import React, { useRef } from 'react';
+import type { AIBreakdown, AINoteCard, JudgmentNoteCard, Verdict } from '../core/types';
+import { CardActionShell } from './CardActionShell';
 
 export function breakdownRows(breakdown: AIBreakdown): Array<{ label: string; value: string }> {
   switch (breakdown.sourceKind) {
@@ -145,6 +146,7 @@ interface JudgmentNoteProps {
   onClick?: (e: React.MouseEvent) => void;
   onOpen?: () => void;
   onChangeText?: (text: string) => void;
+  onSetVerdict?: (verdict: Verdict) => void;
   onDelete?: () => void;
 }
 
@@ -158,111 +160,75 @@ export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({
   onClick,
   onOpen,
   onChangeText,
+  onSetVerdict,
   onDelete,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
 
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    let cancelled = false;
-    let frame: number | undefined;
-    const syncHeight = () => {
-      el.style.height = `${Math.max(48, el.scrollHeight + 4)}px`;
-    };
-    const schedule = () => {
-      if (cancelled) return;
-      frame = requestAnimationFrame(() => {
-        if (!el.style.height) return syncHeight();
-        // Let layout shrink the textarea before reading its natural content height.
-        el.style.height = '';
-        frame = requestAnimationFrame(syncHeight);
-      });
-    };
-    const whenReady = () => {
-      const fonts = el.ownerDocument?.fonts;
-      if (fonts?.status === 'loading') void fonts.ready.then(schedule);
-      else schedule();
-    };
-    const observer = measureOnLayout && !el.style.height && typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver((_, obs) => {
-          obs.disconnect();
-          whenReady();
-        })
-      : null;
-    if (observer) observer.observe(el);
-    else whenReady();
-    return () => {
-      cancelled = true;
-      observer?.disconnect();
-      if (frame !== undefined) cancelAnimationFrame(frame);
-    };
-  }, [note.text, note.width, editable, measureOnLayout]);
-
   return (
-    <aside
+    <CardActionShell
+      as="aside"
+      nodeId={note.id}
+      cardKind="judgment-note"
+      cardWidth={note.width}
+      verdict={note.verdict ?? 'none'}
       className={`sb-judgment-note ${selected ? 'is-selected' : ''} ${connectingFrom ? 'is-connect-source' : ''}`}
-      data-node-id={note.id}
-      data-card-kind="judgment-note"
+      unitClassName="sb-note-unit"
+      peelAttr="note"
+      plungerScope="note"
+      peelClassName="sb-judgment-del"
+      peelAriaLabel="Delete margin note"
+      peelTitle="Drag left to peel away margin note (⌘Z to undo)"
+      onPeel={editable ? onDelete : undefined}
+      onSetVerdict={editable ? onSetVerdict : undefined}
+      cornerControls={onOpen && <NoteOpenButton id={note.id} onOpen={onOpen} />}
       onPointerDown={e => onPointerDown?.(e, () =>
         onOpen ? onOpen() : textareaRef.current?.focus({ preventScroll: true }),
       )}
       onClick={onClick}
     >
-      {onOpen && <NoteOpenButton id={note.id} onOpen={onOpen} />}
-      {editable && onDelete && (
-        <button
-          type="button"
-          className="sb-mini-x sb-judgment-del"
-          aria-label="Delete margin note"
-          title="Delete margin note"
-          onPointerDown={e => e.stopPropagation()}
-          onClick={e => {
-            e.stopPropagation();
-            onDelete();
-          }}
-        >
-          ×
-        </button>
-      )}
       {editable && onChangeText ? (
-        <textarea
-          ref={textareaRef}
-          className="sb-judgment-input"
-          aria-label="Edit margin note"
-          readOnly={Boolean(onOpen)}
-          tabIndex={onOpen ? -1 : undefined}
-          value={note.text}
-          rows={2}
-          placeholder="Write your take, trade-off, or next test..."
-          onPointerDown={onOpen ? undefined : e => e.stopPropagation()}
-          onClick={onOpen ? undefined : e => e.stopPropagation()}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-          onBlur={() => {
-            composingRef.current = false;
-          }}
-          onKeyDown={e => {
-            if (e.key === 'Escape') {
-              const isComposing =
-                composingRef.current || Boolean(e.nativeEvent?.isComposing) || e.keyCode === 229;
-              e.stopPropagation();
-              e.nativeEvent?.stopPropagation?.();
-              if (isComposing) return;
-              e.preventDefault?.();
-              e.currentTarget.blur();
-            }
-          }}
-          onChange={e => onChangeText(e.target.value)}
-        />
+        <div className="sb-judgment-grow">
+          {/* Give a trailing newline its own line without adding characters to the mirror. */}
+          <div className="sb-judgment-mirror" aria-hidden="true">{note.text}<br /></div>
+          <textarea
+            ref={textareaRef}
+            className="sb-judgment-input"
+            aria-label="Edit margin note"
+            readOnly={Boolean(onOpen)}
+            tabIndex={onOpen ? -1 : undefined}
+            value={note.text}
+            rows={2}
+            placeholder="Write your take, trade-off, or next test..."
+            onPointerDown={onOpen ? undefined : e => e.stopPropagation()}
+            onClick={onOpen ? undefined : e => e.stopPropagation()}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            onBlur={() => {
+              composingRef.current = false;
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Escape') {
+                const isComposing =
+                  composingRef.current || Boolean(e.nativeEvent?.isComposing) || e.keyCode === 229;
+                e.stopPropagation();
+                e.nativeEvent?.stopPropagation?.();
+                if (isComposing) return;
+                e.preventDefault?.();
+                e.currentTarget.blur();
+              }
+            }}
+            onChange={e => onChangeText(e.target.value)}
+          />
+        </div>
       ) : (
         <p className="sb-judgment-text">{note.text}</p>
       )}
-    </aside>
+    </CardActionShell>
   );
 };

@@ -503,7 +503,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       );
     }
     for (const note of board.judgmentNotes) {
-      map.set(note.id, `j:${note.width}\0${note.text}`);
+      map.set(note.id, `j:${note.width}\0${note.text}\0${note.verdict ?? ''}`);
     }
     return map;
   }, [board.items, board.aiNotes, board.judgmentNotes]);
@@ -575,7 +575,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     }
     for (const node of allNodes) {
       const prevSig = sigMap.get(node.id);
-      // Retain the anchor during modal edits only while the note width is unchanged.
       if (overlayOpen && prevSig?.startsWith(`j:${node.width}\0`)) continue;
       if (Object.hasOwn(measuredState.heights, node.id) && prevSig !== nodeSignatures.get(node.id)) {
         pruned ??= Object.assign(Object.create(null), measuredState.heights);
@@ -1800,6 +1799,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   };
 
   const startNodeDrag = (node: CanvasNode, e: React.PointerEvent, onTap?: () => void) => {
+    suppressClickRef.current = false;
     if (e.button !== 0 || e.isPrimary === false || overlayOpen) return;
     if (effectiveTool === 'pan' || isCanvasSketchTool(effectiveTool)) return;
     if (effectiveTool === 'stamp' && editable) {
@@ -1869,7 +1869,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     target.setPointerCapture?.(e.pointerId);
     const activePointerId = e.pointerId;
     const [downWorldX, downWorldY] = clientToWorldExact(e.clientX, e.clientY);
-    suppressClickRef.current = false;
     dragNodeRef.current = {
       id: node.id,
       boardId: activeBoardIdRef.current,
@@ -2387,6 +2386,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               connectingFrom={connectFrom === note.id}
               onPointerDown={(e, onTap) => startNodeDrag(note, e, onTap)}
               onChangeText={text => onUpdateJudgmentNote(note.id, text)}
+              onSetVerdict={canQuickEdit && onCycleVerdict ? next => onCycleVerdict(note.id, next) : undefined}
               onDelete={canQuickEdit ? () => onDeleteNode(note.id) : undefined}
             />
           </div>

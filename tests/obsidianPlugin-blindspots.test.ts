@@ -181,11 +181,11 @@ async function fire(target: ElementHost | Window, type: string, init = {}) {
   await act(async () => { event = dispatch(target, type, init); });
   return event;
 }
-async function click(el: ElementHost) {
+async function click(el: ElementHost, detail = 1) {
   expect(el.hasAttribute('disabled') || !!el.closest('[inert]'), 'clickable ' + el.text).toBe(false);
   await act(async () => {
     if (el.tag === 'button') el.focus();
-    dispatch(el, 'click', { button: 0, detail: 1 });
+    dispatch(el, 'click', { button: 0, detail });
   });
 }
 async function input(el: ElementHost, text: string) {
@@ -636,7 +636,7 @@ describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
   ] as const)('leaves %s in a focused external Markdown reading pane', async (_, k, metaKey) => {
     const v = vault();
     const { pane } = await openView(v);
-    if (k === 'z') await click(pane.one('.sb-judgment-del'));
+    if (k === 'z') await click(pane.one('.sb-judgment-del'), 0);
     if (k === 'Escape') await drawer(pane);
     const state = () => ({
       overlay: overlay(pane), tool: tool(pane), notes: v.saved('alpha').judgmentNotes.map(n => n.text),
@@ -755,8 +755,8 @@ describe('Obsidian • same-window keyboard and clipboard boundaries', () => {
     const v = vault();
     const a = await openView(v, { boardId: 'id-alpha' });
     const b = await openView(v, { boardId: 'id-beta' });
-    await click(a.pane.one('.sb-judgment-del'));
-    await click(b.pane.one('.sb-judgment-del'));
+    await click(a.pane.one('.sb-judgment-del'), 0);
+    await click(b.pane.one('.sb-judgment-del'), 0);
     expect(order.map(s => v.saved(s).judgmentNotes.length)).toEqual([0, 0, 1]);
     await undo(a.pane);
     expect(order.map(s => v.saved(s).judgmentNotes.length)).toEqual([1, 0, 1]);

@@ -19,7 +19,7 @@ Boards live as `<Title>.storyboard.md` inside the configured `Storyboards folder
 ## Driving it with Playwright & Vitest
 
 ```bash
-npm test -- tests/storyboardMarkdown.test.ts tests/vaultAdapter.test.ts tests/obsidianFetchers.test.ts tests/obsidianPlugin-blindspots.test.ts tests/obsidianHotCache.test.ts
+npm test -- tests/marginNoteParity.test.ts tests/storyboardMarkdown.test.ts tests/vaultAdapter.test.ts tests/obsidianFetchers.test.ts tests/obsidianPlugin-blindspots.test.ts tests/obsidianHotCache.test.ts
 npm run build:obsidian
 ```
 
@@ -28,6 +28,7 @@ npm run build:obsidian
 
 ## Gotchas
 
+- Margin note verdicts (`keep` / `reject`) serialize in both `## Margin Notes` bullets and `## Board Data` JSON, and clearing to `none` omits the `verdict` key; concurrent text + verdict edits merge cleanly across panes via `mergeBoard`.
 - Passing `--force-boards` to `install-obsidian-vault.mjs` overwrites existing `.storyboard.md` files in the target vault; omit it for normal upgrades or use a disposable test vault.
 - Duplicate `storyboard-id` across two `.storyboard.md` files in `boardsFolder` flags the duplicate as a corrupt notice rather than silently merging boards.
 - Pasted post text containing `%%`, Markdown headings, fences, or conflict markers is sanitized in the readable bullet section so it cannot corrupt parser boundaries.

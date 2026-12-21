@@ -19,6 +19,7 @@ import { InboxPanel } from '../src/components/InboxPanel';
 import { MobileStream } from '../src/components/MobileStream';
 import { AINoteView, JudgmentNoteView } from '../src/components/NoteCard';
 import { SourceCard } from '../src/components/SourceCard';
+import { CardActionShell } from '../src/components/CardActionShell';
 import { RubberHoseStage } from '../src/components/RubberHoseStage';
 import { MARGIN_NOTE_CAST, type MarginCharacterKind } from '../src/core/characterCast';
 import type { DeckCardId } from '../src/core/indexDeck';
@@ -100,7 +101,11 @@ async function mount<P extends object>(
       }
     });
     elements = [];
-    collectInto(elements, Component(props()) as ReactNode);
+    const rendered = Component(props()) as ReactNode;
+    if (isValidElement(rendered) && rendered.type === CardActionShell) {
+      return createElement(SubProbe, { el: rendered });
+    }
+    collectInto(elements, rendered);
     const navEl = elements.find(el => el.type === WavyHoseNav);
     if (!navEl) navElements = [];
     return navEl ? createElement(SubProbe, { el: navEl }) : null;
@@ -309,7 +314,7 @@ describe('canvas pointers', () => {
     const { app, canvas, down, pointer } = await startDrag();
     const note = await mount(JudgmentNoteView, () => canvas.one(JudgmentNoteView));
     const originalX = app.canvas().board.judgmentNotes[0].x;
-    await act(async () => note.one('aside').onPointerDown!(down as React.PointerEvent<HTMLElement>));
+    await act(async () => note.one('div', d => d.className === 'sb-note-unit').onPointerDown!(down as React.PointerEvent<HTMLDivElement>));
     await pointer('pointercancel', 1);
     await pointer('pointermove', 2);
     await pointer('pointerup', 2);
@@ -958,7 +963,8 @@ describe('canvas controls and node events', () => {
     const note = kind === 'ai'
       ? await mount(AINoteView, () => canvas.one(AINoteView))
       : await mount(JudgmentNoteView, () => canvas.one(JudgmentNoteView));
-    const capture = await pressNestedButton(note.one('button'), note.one('aside'));
+    const parent = kind === 'ai' ? note.one('aside') : note.one('div', d => d.className === 'sb-note-unit');
+    const capture = await pressNestedButton(note.one('button'), parent);
     expect(capture).not.toHaveBeenCalled();
   });
 
@@ -2499,18 +2505,19 @@ async function pinkCanvas(local = board('alpha')) {
     };
   }, false, { 'sb-judgment-input': area });
   const field = () => note.one('textarea');
+  const unit = () => note.one('div', d => d.className === 'sb-note-unit');
   const pointer = cardPointer(c, c.one(JudgmentNoteView).note);
   const start = async () => {
     await note.refresh();
-    await pointer.start(note.one('aside').onPointerDown!);
+    await pointer.start(unit().onPointerDown!);
   };
-  // A captured release can be followed by a click on the capturing aside.
+  // A captured release can be followed by a click on the capturing unit.
   // Count focus calls across the whole gesture, including that click.
   const release = async (dx = 0, dy = 0) => {
     await pointer.send('pointerup', dx, dy);
     await pointer.send('lostpointercapture', dx, dy);
     await note.refresh();
-    await pointer.click(note.one('aside').onClick);
+    await pointer.click(unit().onClick);
   };
   const expectNoTap = () => {
     expect(tap).not.toHaveBeenCalled();

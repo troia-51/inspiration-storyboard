@@ -102,6 +102,7 @@ export interface AINoteCard extends CanvasNode {
 export interface JudgmentNoteCard extends CanvasNode {
   sourceItemId?: string;
   text: string;
+  verdict?: Verdict;
 }
 
 export interface Connection {
@@ -308,6 +309,10 @@ export function isStarRating(value: unknown): value is StarRating {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 5;
 }
 
+export function isVerdict(value: unknown): value is Verdict {
+  return value === 'none' || value === 'keep' || value === 'reject';
+}
+
 export function isVaultLink(value: unknown): value is VaultLink {
   return isRecord(value) && typeof value.path === 'string' && normalizeVaultLinkPath(value.path) === value.path;
 }
@@ -315,7 +320,7 @@ export function isVaultLink(value: unknown): value is VaultLink {
 function validCanvasItem(value: unknown, asset: typeof optionalAsset): value is CanvasItem {
   if (!isRecord(value) || !isNode(value) || !validInboxItem(value, asset) ||
     (value.rating !== undefined && !isStarRating(value.rating)) ||
-    (value.verdict !== 'none' && value.verdict !== 'keep' && value.verdict !== 'reject')) {
+    !isVerdict(value.verdict)) {
     return false;
   }
   if (value.vaultLink !== undefined) {
@@ -417,7 +422,7 @@ export function validateBoardDocument(value: unknown): value is BoardDocument {
         (typeof note.sourceItemId !== 'string' || !sources.has(note.sourceItemId))) return false;
       if (kind === 'ai') {
         if (!isBreakdown(note.breakdown) || !optionalString(note.title) || !optionalString(note.commentary)) return false;
-      } else if (typeof note.text !== 'string') return false;
+      } else if (typeof note.text !== 'string' || (note.verdict !== undefined && !isVerdict(note.verdict))) return false;
       nodes.add(note.id);
     }
   }

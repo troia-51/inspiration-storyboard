@@ -9,17 +9,18 @@ Infinite dot-grid storyboard canvas: camera pan/zoom/focus, full-card dragging, 
 - full-card-drag: in Select (`V`), drag any source, AI, or unfocused pink card from its text center without selecting text or opening overlays.
 - drag-onto-parent: drop any node onto another node to auto-link parent->child with cycle check, `84px` child placement, and shared-trunk fan-out.
 - manual-connections: Connect tool (`A`) clicks two nodes to draw a curved edge with deterministic hand-drawn open-wing chevron arrowhead; labels edit inline and delete with `⌘Z` undo.
-- verdict-stamp: Stamp tool (`K`) cycles a source card's `data-verdict` (`none` -> `keep` -> `reject` -> `none`).
+- verdict-plunger: Shared `CardActionShell` + `VerdictPlunger` on editable source cards and pink margin notes (`[data-verdict-plunger]`, `[data-source-plunger]`, `[data-note-plunger]`) tap to highlight/clear and hold 440ms to reject, keeping `data-verdict` (`none` / `keep` / `reject`) synced across canvas, `EvidenceDrawer`, and `NoteInspector`.
+- top-right-peel-delete: Dragging the top-right folded corner (`[data-source-peel]` / `[data-note-peel]`) leftward past the peel threshold (`0.52`) peels the card away with curved paper underside; single pointer click never deletes, keyboard Enter/Space activates removal, and `⌘Z` restores the node with verdict and edges.
 - margin-note-and-cast: `⌘N` / `Ctrl+N` (or toolbar button) spawns a staggered pink note and rotates 8 non-repeating Rubber Hose reactions at bottom-left.
 
 ## How to get to it (user POV)
 
-Bottom centered `.sb-toolbar` exposes Select (`V`), Pan (`H`/hold `Space`), Stamp (`K`), Focus (`F`), Add margin note (`⌘N`), Connect (`A`), and Inbox (`I`). Bottom-right `.sb-zoom-pill` zooms and resets fit (`⌘0`). Hover a card/note for its delete button or click to open its reader/inspector.
+Bottom centered `.sb-toolbar` exposes Select (`V`), Pan (`H`/hold `Space`), Stamp (`K`), Focus (`F`), Add margin note (`⌘N`), Connect (`A`), and Inbox (`I`). Bottom-right `.sb-zoom-pill` zooms and resets fit (`⌘0`). Hover any source card or pink margin note to tap/hold its top brass plunger or drag its top-right corner left to peel it away; click its body to open its reader or inspector.
 
 ## Driving it with Playwright & Vitest
 
 ```bash
-npm test -- tests/reparenting.test.ts tests/edgeRouting.test.ts tests/characterCast.test.ts tests/round15-ux-polish.test.ts
+npm test -- tests/marginNoteParity.test.ts tests/reparenting.test.ts tests/edgeRouting.test.ts tests/characterCast.test.ts tests/round15-ux-polish.test.ts
 npm run verify   # drives full-card drag, drag-onto-parent, hand-drawn arrowheads, Rubber Hose cast, text overflow
 ```
 
@@ -29,6 +30,7 @@ npm run verify   # drives full-card drag, drag-onto-parent, hand-drawn arrowhead
 
 ## Gotchas
 
+- A single pointer click on `[data-source-peel]` or `[data-note-peel]` must leave the node in place; test peel removal via leftward drag past `0.52` or keyboard activation (`detail === 0`), then verify `⌘Z` restores the note's verdict and connections.
 - Bare `N` is intentionally disabled to prevent accidental note creation; always test `Meta+n` / `Control+n`.
 - Unfocused pink note `<textarea>` passes pointer events through so dragging works; use a real mouse click at center rather than `.focus()` to open `NoteInspector`.
 - `Space`-hold pan is ignored when an overlay is open or an interactive control/input has focus.

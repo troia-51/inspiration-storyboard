@@ -329,7 +329,7 @@ describe('Obsidian tooltip ownership', () => {
     const pane = await vault().mount();
     await openNote(pane, id);
     const dialog = one(pane, inspector);
-    auditButtons(dialog, id === 'pink' ? noteLabels : [...noteLabels, 'Edit AI commentary']);
+    auditButtons(dialog, [...noteLabels, id === 'pink' ? 'Tap to highlight, hold to cross out' : 'Edit AI commentary']);
     if (id === 'blue') {
       await click(dialog, 'button[aria-label="Edit AI commentary"]');
       auditButtons(dialog, [...noteLabels, 'Cancel editing', 'Save AI commentary']);

@@ -59,7 +59,7 @@ import {
   rewriteVaultLinkPath,
   setBoardPublished,
   setItemRating,
-  setItemVerdict,
+  setNodeVerdict,
   undoLastStroke,
   updateAINote,
   updateConnectionBend,
@@ -2255,6 +2255,10 @@ export const App: React.FC<AppProps> = ({
     boardIntentSeqRef.current += 1;
     dispatchInteraction({ type: 'OPEN_NOTE', boardId, noteKind, noteId });
   };
+  const changeStamp = (boardId: string, nodeId: string, verdict: Verdict) => {
+    mutateBoardById(boardId, b => setNodeVerdict(b, nodeId, verdict), true, 'Changed stamp');
+    popToast(verdict === 'keep' ? 'Marked KEEP!' : verdict === 'reject' ? 'Crossed out!' : 'Cleared mark');
+  };
   const noteBoard = noteTarget && workspace.boards.find(b => b.id === noteTarget.boardId);
   const note = noteBoard && noteTarget && (noteTarget.noteKind === 'ai' ? noteBoard.aiNotes : noteBoard.judgmentNotes)
     .find(n => n.id === noteTarget.noteId);
@@ -2267,6 +2271,8 @@ export const App: React.FC<AppProps> = ({
       onClose={() => dispatchInteraction({ type: 'CLOSE_OVERLAY' })}
       onJumpToSource={item => dispatchInteraction({ type: 'OPEN_EVIDENCE', boardId: noteBoard.id, itemId: item.id })}
       onChangeText={text => mutateBoardById(noteBoard.id, b => updateJudgmentNote(b, note.id, text), false)}
+      onSetVerdict={noteTarget.noteKind === 'judgment' && editable && !isMobile
+        ? verdict => changeStamp(noteBoard.id, note.id, verdict) : undefined}
       onUpdateAINoteCommentary={commentary =>
         mutateBoardById(noteBoard.id, b => updateAINote(b, note.id, { commentary }), true, 'Edited AI commentary')
       }
@@ -2577,10 +2583,7 @@ export const App: React.FC<AppProps> = ({
             (strokeHistoryCounts[displayedActiveBoard.id] ?? 0) > 0 ||
             nextUndo !== null
           }
-          onCycleVerdict={(itemId, next) => {
-            mutateActiveBoard(b => setItemVerdict(b, itemId, next), true, 'Changed stamp');
-            popToast(next === 'keep' ? 'Marked KEEP!' : next === 'reject' ? 'Crossed out!' : 'Cleared mark');
-          }}
+          onCycleVerdict={(nodeId, next) => changeStamp(displayedActiveBoard.id, nodeId, next)}
           onToggleInbox={() => dispatchInteraction({ type: 'TOGGLE_INBOX', editable })}
           onPickVaultFile={adapter?.pickVaultFile ? () => void handlePickVaultFile() : undefined}
           onDropVaultFiles={adapter?.resolveDroppedVaultFiles ? handleDropVaultFiles : undefined}
@@ -2642,7 +2645,7 @@ export const App: React.FC<AppProps> = ({
           if (!selectedContext.item || !selectedContext.board) return;
           const boardId = selectedContext.board.id;
           const itemId = selectedContext.item.id;
-          mutateBoardById(boardId, b => setItemVerdict(b, itemId, verdict), true, 'Changed stamp');
+          mutateBoardById(boardId, b => setNodeVerdict(b, itemId, verdict), true, 'Changed stamp');
           popToast(verdict === 'keep' ? 'Highlighted!' : verdict === 'reject' ? 'Crossed out!' : 'Back to board');
         }}
         onSetRating={(rating: StarRating) => {
