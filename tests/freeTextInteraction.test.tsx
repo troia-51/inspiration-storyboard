@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
+import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { defaultWebAdapter, type WorkspaceAdapter } from '../src/api/storageAdapter';
+import { CanvasTextLayer } from '../src/components/CanvasTextLayer';
+import type { FreeTextControllerHandle } from '../src/components/useFreeTextController';
 import * as rubberHose from '../src/core/rubberHoseBridge';
 import { createBoard, promoteInboxItemToBoard } from '../src/core/store';
 import { validateBoardDocument, type BoardDocument, type CanvasItem, type InboxItem, type WorkspaceState } from '../src/core/types';
@@ -74,6 +76,8 @@ function one<T extends HTMLElement = HTMLElement>(selector: string) {
   return el;
 }
 const stage = () => one('.sb-canvas-stage');
+const shell = () => one('.sb-app-shell');
+const gestureCursor = () => shell().getAttribute('data-free-text-gesture-cursor');
 const item = () => one(itemSelector);
 const editor = () => one<HTMLTextAreaElement>(editorSelector);
 const click = (selector: string) => act(async () => one(selector).click());
@@ -89,10 +93,28 @@ async function pointer(target: EventTarget, type: string, x: number, y: number, 
   return event;
 }
 
+async function finishStageDrag(x: number, y: number) {
+  await pointer(stage(), 'pointermove', x, y);
+  await pointer(stage(), 'pointerup', x, y);
+  // Pan transforms reach the DOM on the next animation frame.
+  await act(async () => { await vi.advanceTimersByTimeAsync(16); });
+}
+
 async function key(key: string, init: KeyboardEventInit = {}, target = document.activeElement ?? document.body) {
   const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
   await act(async () => { target.dispatchEvent(event); });
   return event;
+}
+async function editorKey(name: string, init: KeyboardEventInit = {}) {
+  const outside = vi.fn();
+  window.addEventListener('keydown', outside);
+  try {
+    const event = await key(name, init);
+    expect(outside).not.toHaveBeenCalled();
+    return event;
+  } finally {
+    window.removeEventListener('keydown', outside);
+  }
 }
 const undo = () => key('z', { metaKey: true });
 const redo = () => key('Z', { metaKey: true, shiftKey: true });
@@ -128,6 +150,13 @@ function readText() {
     fontSize: Number(el.dataset.fontSize), text: one('.sb-free-text-content').textContent,
   };
 }
+function expectSelectedText() {
+  expect(host.querySelector(editorSelector)).toBeNull();
+  const selected = one('[data-free-text-id][data-selected="true"]');
+  const handles = selected.querySelectorAll<HTMLElement>('[data-resize-corner]');
+  expect(Array.from(handles, handle => handle.dataset.resizeCorner).sort()).toEqual(['ne', 'nw', 'se', 'sw']);
+  return selected;
+}
 async function openDraft() {
   await key('t');
   await pointer(stage(), 'pointerdown', ...client(300, 200));
@@ -135,7 +164,7 @@ async function openDraft() {
 async function create(text = '分鏡 Frame') {
   await openDraft();
   await type(text);
-  await key('Enter');
+  await key('Enter', { metaKey: true });
   return readText();
 }
 async function select() {
@@ -163,28 +192,54 @@ async function resize(corner: 'nw' | 'ne' | 'sw' | 'se') {
 }
 
 describe('free text on the canvas', () => {
-  it.each(['T', 'toolbar'])('creates and selects multilingual text via %s, without a Margin Note', async via => {
+  it.each(['T', 'toolbar A'])('centers the first line and switches to Select on placement via %s', async via => {
     await mount();
     if (via === 'T') await key('t');
     else await click(toolSelector);
     expect(one(toolSelector).getAttribute('aria-pressed')).toBe('true');
+    expect(stage().classList.contains('tool-text')).toBe(true);
+    expect(host.querySelector('.sb-connect-banner')).toBeNull();
     expect(one('.sb-ink-group').classList.contains('is-dimmed')).toBe(true);
-    await pointer(one('.sb-dot-grid'), 'pointerdown', ...client(300.24, 199.98));
+    const down = await pointer(one('.sb-dot-grid'), 'pointerdown', ...client(300.24, 199.98));
+    expect(down.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(editor());
+    expect(stage().classList.contains('tool-select')).toBe(true);
+    expect(one('[aria-label="Select and drag"]').getAttribute('aria-pressed')).toBe('true');
+    expect(one(toolSelector).getAttribute('aria-pressed')).toBe('false');
+    expect(one('.sb-ink-group').classList.contains('is-dimmed')).toBe(false);
+    const wrap = one('.sb-free-text-editor-wrap');
+    expect(parseFloat(wrap.style.left)).toBe(300.2);
+    expect(parseFloat(wrap.style.top)).toBe(184.1); // Round after subtracting half of the 24 × 1.32 line.
     await type('香港 Hong Kong');
     await pointer(editor(), 'pointerdown', 123, 123);
     expect(editor().value).toBe('香港 Hong Kong');
-    expect((await key('Enter')).defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(one('.sb-app-shell'));
-    expect(host.querySelector(editorSelector + ', .sb-judgment-note')).toBeNull();
+    expect((await editorKey('Escape')).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(shell());
+    expect(host.querySelector('.sb-judgment-note')).toBeNull();
     expect(host.querySelectorAll(itemSelector)).toHaveLength(1);
-    expect(item().dataset.selected).toBe('true');
-    expect(readText()).toMatchObject({ text: '香港 Hong Kong', x: 300.2, y: 200, fontSize: 24 });
-    expect(one('[aria-label="Select and drag"]').getAttribute('aria-pressed')).toBe('true');
-    expect(one('.sb-ink-group').classList.contains('is-dimmed')).toBe(false);
-    expect(host.querySelectorAll('[data-resize-corner]')).toHaveLength(4);
+    expectSelectedText();
+    expect(readText()).toMatchObject({ text: '香港 Hong Kong', x: 300.2, y: 184.1, fontSize: 24 });
     expect(writes).toHaveLength(1);
     expect(writes[0].texts).toEqual([{ ...readText(), color: '#252323' }]);
+  });
+
+  it('names the textbox without triggering Obsidian tooltips on it or any resize handle', async () => {
+    await mount();
+    await openDraft();
+    const tooltip = '[aria-label], [title], [data-tip]';
+    expect(editor().matches(tooltip)).toBe(false);
+    const label = document.getElementById(editor().getAttribute('aria-labelledby')!);
+    expect(label?.matches('.sb-free-text-layer .sb-sr-only')).toBe(true);
+    expect(label?.textContent).toBe('Canvas free text');
+    await type('標題');
+    await key('Escape');
+    const selected = expectSelectedText();
+    for (const handle of selected.querySelectorAll<HTMLElement>('[data-resize-corner]')) {
+      expect(handle.tagName).toBe('DIV');
+      expect(handle.matches(tooltip)).toBe(false);
+      await doubleClick(handle);
+      expectSelectedText();
+    }
   });
 
   it('lets the IME own Enter, Escape and tool keys, including WebKit’s trailing Enter', async () => {
@@ -193,22 +248,25 @@ describe('free text on the canvas', () => {
     await compose('compositionstart');
     await type('廣東');
     for (const name of ['Enter', 'Escape', 'v', 'p', 'e', 't']) {
-      expect((await key(name, { isComposing: true })).defaultPrevented).toBe(false);
-      expect(one(toolSelector).getAttribute('aria-pressed')).toBe('true');
+      expect((await editorKey(name, { isComposing: true })).defaultPrevented).toBe(false);
+      expect(stage().classList.contains('tool-select')).toBe(true);
       expect(editor().value).toBe('廣東');
     }
-    expect((await key('Enter')).defaultPrevented).toBe(false);
+    expect((await editorKey('Enter', { metaKey: true })).defaultPrevented).toBe(false);
     setValue('廣東話');
     await compose('compositionend');
-    await key('Enter');
+    await act(async () => { await vi.advanceTimersByTimeAsync(39); });
+    expect((await editorKey('Enter')).defaultPrevented).toBe(false);
+    expect((await editorKey('Enter', { ctrlKey: true })).defaultPrevented).toBe(false);
     expect(editor().value).toBe('廣東話');
     expect(one('.sb-free-text-sizer').textContent).toBe('廣東話\n');
-    await act(async () => { await vi.advanceTimersByTimeAsync(51); });
-    expect((await key('Enter', { keyCode: 229 })).defaultPrevented).toBe(false);
-    expect((await key('Enter', { isComposing: true })).defaultPrevented).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect((await editorKey('Enter', { metaKey: true, keyCode: 229 })).defaultPrevented).toBe(false);
+    expect((await editorKey('Enter', { ctrlKey: true, isComposing: true })).defaultPrevented).toBe(false);
     expect(writes).toHaveLength(0);
     setValue('廣東話。');
-    await key('Enter');
+    await editorKey('Enter', { ctrlKey: true });
+    expectSelectedText();
     expect(readText().text).toBe('廣東話。');
     expect(writes).toHaveLength(1);
   });
@@ -223,7 +281,7 @@ describe('free text on the canvas', () => {
       await compose('compositionend');
       await act(async () => { await vi.advanceTimersByTimeAsync(39); });
     }
-    const escape = await key('Escape', { isComposing: false, keyCode: 27 });
+    const escape = await editorKey('Escape', { isComposing: false, keyCode: 27 });
     expect(escape.defaultPrevented).toBe(false);
     expect(editor()).toBe(original);
     expect(document.activeElement).toBe(original);
@@ -231,6 +289,7 @@ describe('free text on the canvas', () => {
     if (when === 'during composition') await compose('compositionend');
     await act(async () => { await vi.advanceTimersByTimeAsync(40); });
     await key('Escape');
+    expectSelectedText();
     expect(readText().text).toBe('廣東話');
     expect(writes).toHaveLength(1);
   });
@@ -244,81 +303,172 @@ describe('free text on the canvas', () => {
     expect(writes).toHaveLength(0);
     setValue('香港');
     await compose('compositionend');
+    expectSelectedText();
     expect(readText().text).toBe('香港');
     expect(writes).toHaveLength(1);
   });
 
-  it.each([{ metaKey: true }, { ctrlKey: true }])('leaves Shift+Enter native and commits multiline text with %o + Enter', async modifier => {
+  it('does not grab another text or save a partial IME candidate after switching back to Select', async () => {
+    await mount([{ ...board(), texts: [caption] }]);
+    await key('t');
+    await pointer(stage(), 'pointerdown', ...client(100, 100));
+    await compose('compositionstart');
+    await type('香');
+    const down = await pointer(item(), 'pointerdown', ...client(caption.x, caption.y));
+    expect(down.defaultPrevented).toBe(false);
+    await act(async () => editor().blur());
+    expect(writes).toHaveLength(0);
+    setValue('香港');
+    await compose('compositionend');
+    const selected = expectSelectedText();
+    expect(selected.querySelector('.sb-free-text-content')?.textContent).toBe('香港');
+    expect(writes).toHaveLength(1);
+    expect(writes[0].texts?.map(text => text.text)).toEqual([caption.text, '香港']);
+  });
+
+  it.each([{ metaKey: true }, { ctrlKey: true }])('leaves newlines native and commits multiline text with %o + Enter', async modifier => {
     await mount();
     await openDraft();
+    const original = editor();
     await type('第一行');
-    const event = await key('Enter', { shiftKey: true });
-    expect(event.defaultPrevented).toBe(false);
-    expect(document.activeElement).toBe(editor());
+    for (const init of [{}, { shiftKey: true }]) {
+      expect((await key('Enter', init)).defaultPrevented).toBe(false);
+      expect(editor()).toBe(original);
+      expect(document.activeElement).toBe(original);
+      expect(writes).toHaveLength(0);
+    }
     // happy-dom does not perform the browser's default textarea insertion.
     await type('第一行\nSecond line');
     expect(one('.sb-free-text-sizer').textContent).toBe('第一行\nSecond line\n');
-    await key('Enter', modifier);
+    expect((await editorKey('Enter', modifier)).defaultPrevented).toBe(true);
+    expectSelectedText();
+    expect(document.activeElement).toBe(shell());
     expect(readText().text).toBe('第一行\nSecond line');
     expect(writes).toHaveLength(1);
   });
 
-  it('commits once on a second creation, discards a blank draft and commits the latest DOM value on blur', async () => {
+  it('discards a blank draft and commits the latest DOM value on blur without stealing focus', async () => {
     await mount();
     await openDraft();
-    await type('first');
-    await pointer(stage(), 'pointerdown', ...client(400, 210));
-    expect(readText().text).toBe('first');
-    expect(editor().value).toBe('');
     await type('  \n');
     await key('Escape');
-    expect(host.querySelector(editorSelector)).toBeNull();
-    expect(writes).toHaveLength(1);
+    expect(host.querySelector(editorSelector + ', ' + itemSelector)).toBeNull();
+    expect(writes).toHaveLength(0);
     await openDraft();
     setValue('second');
-    await act(async () => editor().blur());
-    expect(writes.at(-1)?.texts?.map(t => t.text)).toEqual(['first', 'second']);
-    expect(writes).toHaveLength(2);
+    const sibling = host.appendChild(document.createElement('button'));
+    await act(async () => sibling.focus());
+    expect(document.activeElement).toBe(sibling);
+    expectSelectedText();
+    expect(writes[0].texts?.map(t => t.text)).toEqual(['second']);
+    expect(writes).toHaveLength(1);
   });
 
-  it('starts a fresh focused draft on blank canvas and keeps Text active until the second commit', async () => {
-    await mount();
-    await openDraft();
-    const first = editor();
+  it.each(['new', 'existing'])('finishes %s text on the first blank click without panning and deselects on the second', async source => {
+    await mount([{ ...board(), texts: source === 'new' ? [] : [caption] }]);
+    if (source === 'new') await openDraft();
+    else await doubleClick(item());
+    const before = camera();
     await type('第一段');
-    await pointer(stage(), 'pointerdown', ...client(400, 210));
+    const down = await pointer(one('.sb-world'), 'pointerdown', 500, 400);
+    expect(down.defaultPrevented).toBe(true);
+    expectSelectedText();
+    expect(document.activeElement).toBe(shell());
+    await finishStageDrag(580, 450);
+    expect(camera()).toEqual(before);
     expect(writes).toHaveLength(1);
     expect(readText().text).toBe('第一段');
-    expect(stage().classList.contains('tool-text')).toBe(true);
-    expect(editor()).not.toBe(first);
-    expect(document.activeElement).toBe(editor());
-    expect(editor().value).toBe('');
-    await type('第二段');
-    await key('Enter');
-    expect(host.querySelector(editorSelector)).toBeNull();
-    expect(stage().classList.contains('tool-select')).toBe(true);
-    expect(writes).toHaveLength(2);
-    expect(writes[1].texts).toMatchObject([
-      { text: '第一段', x: 300, y: 200 }, { text: '第二段', x: 400, y: 210 },
-    ]);
+    expectSelectedText();
+    await pointer(stage(), 'pointerdown', 500, 400);
+    expect(item().dataset.selected).toBeUndefined();
+    expect(host.querySelector('[data-resize-corner]')).toBeNull();
+    await finishStageDrag(580, 450);
+    expect(camera()).toEqual({ ...before, x: before.x + 80, y: before.y + 50 });
+    expect(writes).toHaveLength(1);
   });
 
-  it('allows native blur on blank canvas during composition and saves only the final IME value', async () => {
+  it('can resize immediately after a blank click without clicking the new text again', async () => {
+    await mount();
+    await openDraft();
+    await type('第一段');
+    await pointer(stage(), 'pointerdown', ...client(400, 210));
+    await pointer(stage(), 'pointerup', ...client(400, 210));
+    await resize('nw');
+    expect(readText()).toMatchObject({ text: '第一段', x: 240, y: 164.2, fontSize: 36 });
+    expectSelectedText();
+    expect(writes).toHaveLength(2);
+  });
+
+  it.each(['select', 'text'])('allows IME blur without panning or starting a draft in %s mode', async tool => {
     await mount();
     await openDraft();
     const first = editor();
+    if (tool === 'text') await click(toolSelector);
+    expect(stage().classList.contains('tool-' + tool)).toBe(true);
     await compose('compositionstart');
     await type('香');
+    const before = camera();
     const down = await pointer(stage(), 'pointerdown', ...client(400, 210));
     expect(down.defaultPrevented).toBe(false);
+    await finishStageDrag(...client(500, 300));
+    expect(camera()).toEqual(before);
     expect(editor()).toBe(first);
     expect(writes).toHaveLength(0);
     await act(async () => first.blur());
     setValue('香港');
     await compose('compositionend');
+    if (tool === 'select') expectSelectedText();
+    else expect(item().dataset.selected).toBeUndefined();
     expect(host.querySelector(editorSelector)).toBeNull();
     expect(writes).toHaveLength(1);
-    expect(writes[0].texts).toMatchObject([{ text: '香港', x: 300, y: 200 }]);
+    expect(writes[0].texts).toMatchObject([{ text: '香港', x: 300, y: 184.2 }]);
+  });
+
+  it('saves an IME edit without selecting the text after switching to Pen', async () => {
+    await mount([{ ...board(), texts: [caption] }]);
+    await doubleClick(item());
+    await compose('compositionstart');
+    await type('香');
+    await click('[aria-label="Redline pen"]');
+    expect(stage().classList.contains('tool-pen')).toBe(true);
+    await act(async () => editor().blur());
+    expect(writes).toHaveLength(0);
+    setValue('香港');
+    await compose('compositionend');
+    expect(host.querySelector(editorSelector)).toBeNull();
+    expect(writes).toHaveLength(1);
+    expect(writes[0].texts).toEqual([{ ...caption, text: '香港' }]);
+    expect(item().dataset.selected).toBeUndefined();
+    expect((await key('Backspace')).defaultPrevented).toBe(false);
+    expect(readText().text).toBe('香港');
+    expect(stage().classList.contains('tool-pen')).toBe(true);
+    await key('Escape');
+    expect(stage().classList.contains('tool-select')).toBe(true);
+    expect(writes).toHaveLength(1);
+  });
+
+  it('defers a requested finish until compositionend and ignores it outside the editor', async () => {
+    const ref = createRef<FreeTextControllerHandle>();
+    const update = vi.fn();
+    await act(async () => root.render(
+      <CanvasTextLayer
+        ref={ref} boardId="alpha" texts={[caption]} editable effectiveTool="select" overlayOpen={false}
+        getShellElement={() => host} clientToWorldExact={(x, y) => [x, y]}
+        onAddText={() => null} onUpdateText={update} onDeleteText={vi.fn()} onMoveText={vi.fn()} onResizeText={vi.fn()}
+      />,
+    ));
+    expect(ref.current!.finishEditing()).toBe(false);
+    await doubleClick(item());
+    await compose('compositionstart');
+    await type('香');
+    expect(ref.current!.finishEditing()).toBe(true);
+    expect(update).not.toHaveBeenCalled();
+    setValue('香港');
+    await compose('compositionend');
+    expectSelectedText();
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith(caption.id, { text: '香港' }, expect.any(String));
+    expect(ref.current!.finishEditing()).toBe(false);
   });
 
   it('re-edits on double-click or Enter, skips unchanged drafts and deletes cleared text', async () => {
@@ -327,15 +477,17 @@ describe('free text on the canvas', () => {
     expect(host.querySelector(itemSelector)).toBeNull();
     expect(editor().selectionStart).toBe(caption.text.length);
     expect(editor().value).toBe(caption.text);
-    await key('Enter');
+    await key('Enter', { ctrlKey: true });
+    expectSelectedText();
     expect(writes).toHaveLength(0);
     await key('Enter');
     await type('重寫');
     expect((await key('Escape')).defaultPrevented).toBe(true);
+    expectSelectedText();
     expect(readText()).toEqual({ ...caption, text: '重寫' });
     await doubleClick(item());
     await type('  ');
-    await key('Enter');
+    await key('Enter', { metaKey: true });
     expect(host.querySelector(itemSelector)).toBeNull();
     expect(writes.at(-1)?.texts).toEqual([]);
     await undo();
@@ -347,14 +499,14 @@ describe('free text on the canvas', () => {
     await key('t');
     const before = camera();
     await pointer(item(), 'pointerdown', 440, 310);
-    await pointer(stage(), 'pointermove', 520, 400);
-    await pointer(stage(), 'pointerup', 520, 400);
+    await finishStageDrag(520, 400);
     expect(camera()).toEqual(before);
     expect(host.querySelector(editorSelector)).toBeNull();
     await doubleClick(item());
     expect(editor().value).toBe(caption.text);
     await type('Take 2');
-    await key('Enter');
+    await key('Enter', { metaKey: true });
+    expectSelectedText();
     expect(writes[0].texts).toEqual([{ ...caption, text: 'Take 2' }]);
   });
 });
@@ -370,17 +522,21 @@ describe('world coordinates, pointer ownership and history', () => {
     expect(item().dataset.selected).toBeUndefined();
     await pointer(item(), 'pointerdown', 50, 50);
     await pointer(window, 'pointermove', 54, 50);
+    expect(gestureCursor()).toBeNull();
     await pointer(window, 'pointerup', 54, 50);
     expect(readText()).toEqual(caption);
     await pointer(item(), 'pointerdown', 50, 50);
     await pointer(window, 'pointermove', 116, 116);
     await pointer(window, 'pointerup', 116, 116, { pointerId: 17 });
+    expect(gestureCursor()).toBe('grabbing');
     expect(readText()).toEqual({ ...caption, x: 400, y: 300 });
     expect(writes).toHaveLength(0);
     await pointer(window, 'pointercancel', 116, 116);
+    expect(gestureCursor()).toBeNull();
     await pointer(window, 'pointerup', 116, 116);
     expect(readText()).toEqual(caption);
     await move();
+    expect(gestureCursor()).toBeNull();
     expect(readText()).toEqual({ ...caption, x: 400, y: 150 });
     expect(writes).toHaveLength(1);
     expect(writes[0].texts).toEqual([readText()]);
@@ -399,6 +555,32 @@ describe('world coordinates, pointer ownership and history', () => {
     await resize(corner);
     expect(readText()).toEqual({ ...caption, x, y, fontSize: 36 });
     expect(item().dataset.selected).toBe('true');
+    expect(writes).toHaveLength(1);
+    expect(writes[0].texts).toEqual([readText()]);
+  });
+
+  it.each([
+    ['nw', -1, -1, 'nwse-resize'], ['ne', 1, -1, 'nesw-resize'],
+    ['sw', -1, 1, 'nesw-resize'], ['se', 1, 1, 'nwse-resize'],
+  ] as const)('locks the %s cursor and responds to Alt changes during a corner resize', async (corner, dx, dy, cursor) => {
+    await mount([{ ...board(), texts: [caption] }]);
+    await select();
+    Object.defineProperties(item(), { offsetWidth: { value: 120 }, offsetHeight: { value: 40 } });
+    const handle = one('[data-resize-corner="' + corner + '"]');
+    const start = client(360 + dx * 60, 220 + dy * 20);
+    const end = client(360 + dx * 120, 220 + dy * 40);
+    await pointer(handle, 'pointerdown', ...start);
+    expect(gestureCursor()).toBe(cursor);
+    await pointer(window, 'pointermove', ...end, { altKey: true });
+    expect(readText()).toEqual({ ...caption, x: 240, y: 180, fontSize: 48 });
+    await pointer(window, 'pointermove', ...end);
+    expect(readText().fontSize).toBe(36);
+    await pointer(window, 'pointermove', ...end, { altKey: true });
+    expect(gestureCursor()).toBe(cursor);
+    expect(writes).toHaveLength(0);
+    await pointer(window, 'pointerup', ...end, { altKey: true });
+    expect(gestureCursor()).toBeNull();
+    expect(readText()).toEqual({ ...caption, x: 240, y: 180, fontSize: 48 });
     expect(writes).toHaveLength(1);
     expect(writes[0].texts).toEqual([readText()]);
   });
@@ -477,6 +659,7 @@ describe('world coordinates, pointer ownership and history', () => {
     expect(readText()).not.toEqual(caption);
     if (reason === 'blur') await act(async () => { window.dispatchEvent(new Event('blur')); });
     else await pointer(target, 'lostpointercapture', 400, 150);
+    expect(gestureCursor()).toBeNull();
     expect(readText()).toEqual(caption);
     await pointer(window, 'pointermove', 500, 200);
     await pointer(window, 'pointerup', 500, 200);
@@ -499,6 +682,7 @@ describe('world coordinates, pointer ownership and history', () => {
     expect(readText()).toEqual(caption);
     await preview();
     await key('h');
+    expect(gestureCursor()).toBeNull();
     await pointer(window, 'pointerup', 600, 300);
     expect(readText()).toEqual(caption);
     expect(item().dataset.selected).toBeUndefined();
@@ -506,6 +690,7 @@ describe('world coordinates, pointer ownership and history', () => {
     await pointer(item(), 'pointerdown', 300, 100);
     await pointer(window, 'pointermove', 444, 220);
     await click('[data-board-tab-slug="beta"]');
+    expect(gestureCursor()).toBeNull();
     await pointer(window, 'pointerup', 444, 220);
     expect(readText()).toEqual(caption);
     expect(item().dataset.selected).toBeUndefined();
@@ -559,7 +744,10 @@ describe('world coordinates, pointer ownership and history', () => {
     await pointer(item(), 'pointerdown', 50, 50);
     await pointer(window, 'pointermove', 140, 100);
     expect(readText().x).not.toBe(caption.x);
+    const owner = shell();
+    expect(gestureCursor()).toBe('grabbing');
     await act(async () => root.render(null));
+    expect(owner.hasAttribute('data-free-text-gesture-cursor')).toBe(false);
     await pointer(window, 'pointerup', 140, 100);
     expect(writes).toHaveLength(0);
   });
@@ -582,14 +770,14 @@ describe('world coordinates, pointer ownership and history', () => {
     const created = await create();
     await click('[aria-label="Zoom out"]');
     await move();
-    const moved = { ...created, x: 400, y: 150 };
+    const moved = { ...created, x: 400, y: 134.2 };
     expect(readText()).toEqual(moved);
     await resize('nw');
-    const resized = { ...moved, x: 340, y: 130, fontSize: 36 };
+    const resized = { ...moved, x: 340, y: 114.2, fontSize: 36 };
     expect(readText()).toEqual(resized);
     await doubleClick(item());
     await type('改好 Edited');
-    await key('Enter');
+    await key('Enter', { metaKey: true });
     const edited = { ...resized, text: '改好 Edited' };
     expect(readText()).toEqual(edited);
     await key('Delete');
@@ -718,6 +906,8 @@ describe('other canvas tools and read-only mode', () => {
     };
     await tap();
     expect(readText().text).toBe('Caption');
+    expect(item().dataset.selected).toBeUndefined();
+    expect(host.querySelector('[data-resize-corner]')).toBeNull();
     expect(writes).toHaveLength(1);
     expect(stage().classList.contains('tool-select')).toBe(true);
     expect(host.querySelector(editorSelector + ', [data-evidence-drawer], [data-note-inspector]')).toBeNull();
@@ -732,15 +922,14 @@ describe('other canvas tools and read-only mode', () => {
     await key('t');
     const originalCamera = camera();
     await pointer(source, 'pointerdown', 150, 130);
-    await pointer(stage(), 'pointermove', 360, 400);
-    await pointer(stage(), 'pointerup', 360, 400);
+    await finishStageDrag(360, 400);
     await click('[data-node-id="card"]');
     expect(camera()).toEqual(originalCamera);
     expect(host.querySelector(editorSelector + ', [data-evidence-drawer]')).toBeNull();
     expect(writes).toHaveLength(0);
     await pointer(stage(), 'pointerdown', 540, 220);
     await type('Overlay');
-    await key('Enter');
+    await key('Enter', { ctrlKey: true });
     const original = readText();
     await draw('p');
     expect(one('[data-stroke-kind="freehand"]')).toBeTruthy();

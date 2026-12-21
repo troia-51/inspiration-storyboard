@@ -454,8 +454,23 @@ html, body, #root {
 }
 
 .sb-canvas-stage.tool-text {
-  cursor: text;
+  cursor: crosshair;
   touch-action: none;
+}
+
+.sb-app-shell[data-free-text-gesture-cursor='grabbing'],
+.sb-app-shell[data-free-text-gesture-cursor='grabbing'] * {
+  cursor: grabbing !important;
+}
+
+.sb-app-shell[data-free-text-gesture-cursor='nwse-resize'],
+.sb-app-shell[data-free-text-gesture-cursor='nwse-resize'] * {
+  cursor: nwse-resize !important;
+}
+
+.sb-app-shell[data-free-text-gesture-cursor='nesw-resize'],
+.sb-app-shell[data-free-text-gesture-cursor='nesw-resize'] * {
+  cursor: nesw-resize !important;
 }
 
 .sb-canvas-stage.tool-pen,
@@ -613,13 +628,7 @@ html, body, #root {
   user-select: none;
   -webkit-user-select: none;
   touch-action: none;
-  cursor: grab;
-}
-
-.sb-canvas-stage.tool-select[data-editable='true'] .sb-free-text-item:hover:not(.is-selected) {
-  outline: calc(1px / var(--canvas-scale, 1)) dashed rgba(38, 36, 110, 0.28);
-  outline-offset: calc(4px / var(--canvas-scale, 1));
-  border-radius: calc(2px / var(--canvas-scale, 1));
+  cursor: move;
 }
 
 .sb-canvas-stage.tool-select[data-editable='true'] .sb-free-text-item.is-dragging {
@@ -627,8 +636,8 @@ html, body, #root {
 }
 
 .sb-free-text-item.is-selected {
-  outline: calc(1.25px / var(--canvas-scale, 1)) solid rgba(38, 36, 110, 0.56);
-  outline-offset: calc(5px / var(--canvas-scale, 1));
+  outline: calc(1px / var(--canvas-scale, 1)) solid rgba(38, 36, 110, 0.56);
+  outline-offset: calc(4px / var(--canvas-scale, 1));
   border-radius: calc(2px / var(--canvas-scale, 1));
 }
 
@@ -640,17 +649,17 @@ html, body, #root {
 
 .sb-free-text-handle {
   position: absolute;
-  width: calc(9px / var(--canvas-scale, 1));
-  height: calc(9px / var(--canvas-scale, 1));
+  width: calc(8px / var(--canvas-scale, 1));
+  height: calc(8px / var(--canvas-scale, 1));
   min-width: 0;
   min-height: 0;
   padding: 0;
   margin: 0;
   appearance: none;
   background: #fcfbf8;
-  border: calc(1.5px / var(--canvas-scale, 1)) solid var(--navy);
+  border: calc(1.25px / var(--canvas-scale, 1)) solid var(--navy);
   border-radius: calc(2px / var(--canvas-scale, 1));
-  box-shadow: 0 calc(1px / var(--canvas-scale, 1)) calc(3px / var(--canvas-scale, 1)) rgba(37, 29, 22, 0.16);
+  box-shadow: 0 calc(1px / var(--canvas-scale, 1)) calc(2px / var(--canvas-scale, 1)) rgba(37, 29, 22, 0.14);
   transform: translate(-50%, -50%);
   touch-action: none;
   z-index: 2;
@@ -659,36 +668,38 @@ html, body, #root {
 .sb-free-text-handle::after {
   content: '';
   position: absolute;
-  inset: calc(-6px / var(--canvas-scale, 1));
+  inset: calc(-7px / var(--canvas-scale, 1));
 }
 
 .sb-free-text-handle:hover,
 .sb-free-text-handle:focus-visible {
-  background: var(--navy);
+  background: #ffffff;
+  border-color: var(--navy);
+  box-shadow: 0 0 0 calc(1.5px / var(--canvas-scale, 1)) rgba(38, 36, 110, 0.24);
   outline: none;
 }
 
 .sb-free-text-handle.corner-nw {
-  top: calc(-5px / var(--canvas-scale, 1));
-  left: calc(-5px / var(--canvas-scale, 1));
+  top: calc(-4px / var(--canvas-scale, 1));
+  left: calc(-4px / var(--canvas-scale, 1));
   cursor: nwse-resize;
 }
 
 .sb-free-text-handle.corner-ne {
-  top: calc(-5px / var(--canvas-scale, 1));
-  left: calc(100% + 5px / var(--canvas-scale, 1));
+  top: calc(-4px / var(--canvas-scale, 1));
+  left: calc(100% + 4px / var(--canvas-scale, 1));
   cursor: nesw-resize;
 }
 
 .sb-free-text-handle.corner-sw {
-  top: calc(100% + 5px / var(--canvas-scale, 1));
-  left: calc(-5px / var(--canvas-scale, 1));
+  top: calc(100% + 4px / var(--canvas-scale, 1));
+  left: calc(-4px / var(--canvas-scale, 1));
   cursor: nesw-resize;
 }
 
 .sb-free-text-handle.corner-se {
-  top: calc(100% + 5px / var(--canvas-scale, 1));
-  left: calc(100% + 5px / var(--canvas-scale, 1));
+  top: calc(100% + 4px / var(--canvas-scale, 1));
+  left: calc(100% + 4px / var(--canvas-scale, 1));
   cursor: nwse-resize;
 }
 
@@ -696,7 +707,7 @@ html, body, #root {
   position: absolute;
   display: inline-block;
   width: max-content;
-  min-width: 1ch;
+  min-width: 2ch;
   min-height: 1.32em;
   margin: 0;
   padding: 0;
@@ -714,9 +725,9 @@ html, body, #root {
   display: block;
   visibility: hidden;
   white-space: pre;
-  min-width: 1ch;
+  min-width: 2ch;
   min-height: 1.32em;
-  padding-right: 0.25em;
+  padding-right: 1.5ch;
   pointer-events: none;
 }
 
@@ -725,7 +736,7 @@ html, body, #root {
   inset: 0;
   width: 100%;
   height: 100%;
-  min-width: 1ch;
+  min-width: 2ch;
   min-height: 1.32em;
   margin: 0;
   padding: 0;
@@ -737,7 +748,7 @@ html, body, #root {
   color: inherit;
   line-height: inherit;
   letter-spacing: inherit;
-  caret-color: var(--navy);
+  caret-color: var(--ink, #252323);
   overflow: hidden;
   resize: none;
   appearance: none;

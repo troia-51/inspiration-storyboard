@@ -397,7 +397,7 @@ describe('Margin and collaborator note actions', () => {
     expect(document.activeElement === editor).toBe(true);
     await act(async () => { editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })); });
     await advance(50);
-    await key('Enter');
+    await key('Escape');
     one(label + '[data-selected]');
     expect(await rightClick(card)).toBe(true);
     expect(host.querySelector(label + '[data-selected]')).toBeNull();

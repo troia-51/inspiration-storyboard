@@ -1378,16 +1378,27 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     if (e.button !== 0 || e.isPrimary === false) return;
 
     const isCanvasBg = e.target === e.currentTarget || (e.target as HTMLElement).dataset?.canvasBg === 'true';
+    const freeText = freeTextRef.current;
     if (effectiveTool === 'text') {
       if (isCanvasBg && editable && !overlayOpen) {
+        if (freeText?.isComposing?.()) return;
         e.stopPropagation();
-        if (!freeTextRef.current?.isComposing?.()) e.preventDefault();
+        e.preventDefault();
         const pt = clientToWorldExact(e.clientX, e.clientY);
-        freeTextRef.current?.beginCreateAt(pt, DEFAULT_FREE_TEXT_COLOR);
+        freeText?.beginCreateAt(pt, DEFAULT_FREE_TEXT_COLOR);
       }
       return;
     }
-    if (isCanvasBg) freeTextRef.current?.clearSelection();
+    if (isCanvasBg) {
+      if (freeText?.isEditing()) {
+        if (freeText.isComposing?.()) return;
+        e.stopPropagation();
+        e.preventDefault();
+        freeText.finishEditing();
+        return;
+      }
+      freeText?.clearSelection();
+    }
 
     if (effectiveTool === 'erase' && editable) {
       if (eraserState.current) return;
@@ -2325,11 +2336,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           Sketch arrow: drag a hand-drawn arrow (hold Shift to snap 15°, Esc exit)
         </div>
       )}
-      {effectiveTool === 'text' && editable && (
-        <div className="sb-connect-banner" onPointerDown={e => e.stopPropagation()}>
-          Click blank canvas to type · Shift+Enter for a new line · Enter to finish · Esc to exit
-        </div>
-      )}
       {effectiveTool === 'erase' && (
         <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
           Stroke eraser: drag across sketches to erase (hold Alt to restore, Esc cancel)
@@ -2609,7 +2615,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           onMoveText={onMoveFreeText}
           onResizeText={onResizeFreeText}
           onDeleteText={onDeleteFreeText}
-          onFinishCreate={() => setTool('select')}
+          onStartCreate={() => setTool('select')}
           onSelectFreeText={() => {
             userTouchedCameraRef.current = true;
             cancelFocus();

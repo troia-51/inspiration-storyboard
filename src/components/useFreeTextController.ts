@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react';
 import { roundCoordinate } from '../core/canvasCoordinates';
 import {
-  computeCornerResize, estimateFreeTextBounds, normalizeFreeTextContent,
+  computeCornerResize, estimateFreeTextBounds, FREE_TEXT_LINE_HEIGHT, normalizeFreeTextContent,
   type FreeTextInteraction, type ResizeCorner,
 } from '../core/freeText';
 import { DEFAULT_FREE_TEXT_COLOR, DEFAULT_FREE_TEXT_FONT_SIZE, type CanvasTextItem } from '../core/types';
@@ -10,6 +10,7 @@ import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
 
 export interface FreeTextControllerHandle {
   beginCreateAt: (worldPt: readonly [number, number], color?: string) => void;
+  finishEditing: () => boolean;
   clearSelection: () => void;
   abortGesture: () => void;
   isEditing: () => boolean;
@@ -29,7 +30,7 @@ export interface FreeTextControllerOptions {
   onMoveText: (id: string, x: number, y: number) => void;
   onResizeText: (id: string, next: Pick<CanvasTextItem, 'x' | 'y' | 'fontSize'>) => void;
   onDeleteText: (id: string) => void;
-  onFinishCreate?: () => void;
+  onStartCreate?: () => void;
   onSelectFreeText?: () => void;
 }
 
@@ -38,10 +39,12 @@ const idle: FreeTextInteraction = { mode: 'idle' };
 
 export function useFreeTextController({
   boardId, texts, editable, effectiveTool, overlayOpen, getShellElement, clientToWorldExact,
-  onAddText, onUpdateText, onMoveText, onResizeText, onDeleteText, onFinishCreate, onSelectFreeText,
+  onAddText, onUpdateText, onMoveText, onResizeText, onDeleteText, onStartCreate, onSelectFreeText,
 }: FreeTextControllerOptions) {
   const [interaction, renderInteraction] = useState<FreeTextInteraction>(idle);
   const interactionRef = useRef<FreeTextInteraction>(idle);
+  const effectiveToolRef = useRef(effectiveTool);
+  effectiveToolRef.current = effectiveTool;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const draftSeqRef = useRef(0);
   const cleanupGestureRef = useRef<(() => void) | null>(null);
@@ -74,7 +77,7 @@ export function useFreeTextController({
     }
   }
 
-  function commitEdit(latestRawValue?: string, { keepTool = false } = {}) {
+  function commitEdit(latestRawValue?: string) {
     const current = interactionRef.current;
     if (current.mode !== 'editing') return;
     const { id, x, y, fontSize, color, initialText, draft, isNew } = current;
@@ -82,14 +85,25 @@ export function useFreeTextController({
     setInteraction(idle);
     if (isNew) {
       const created = text ? onAddText({ x, y, fontSize, color, text }) : null;
-      if (created) setInteraction({ mode: 'selected', id: created.id });
-      if (!keepTool) onFinishCreate?.();
+      if (created && effectiveToolRef.current === 'select') setInteraction({ mode: 'selected', id: created.id });
     } else if (!text) {
       onDeleteText(id);
     } else {
       if (text !== initialText) onUpdateText(id, { text }, 'Edited canvas text');
-      setInteraction({ mode: 'selected', id });
+      if (effectiveToolRef.current === 'select') setInteraction({ mode: 'selected', id });
     }
+  }
+
+  function finishEditing(latestRawValue?: string): boolean {
+    if (interactionRef.current.mode !== 'editing') return false;
+    if (isComposingRef.current) {
+      pendingBlurRef.current = true;
+      return true;
+    }
+    commitEdit(latestRawValue);
+    // Keep the next shortcut in this pane after the editor disappears.
+    getShellElement()?.focus({ preventScroll: true });
+    return true;
   }
 
   function clearSelection() {
@@ -105,10 +119,12 @@ export function useFreeTextController({
   function beginCreateAt([x, y]: readonly [number, number], color = DEFAULT_FREE_TEXT_COLOR) {
     if (!enabled || isComposingRef.current) return;
     abortGesture();
-    commitEdit(undefined, { keepTool: true });
+    commitEdit();
     onSelectFreeText?.();
+    onStartCreate?.();
     setInteraction({
-      mode: 'editing', id: `__draft__-${++draftSeqRef.current}`, isNew: true, x: roundCoordinate(x), y: roundCoordinate(y),
+      mode: 'editing', id: `__draft__-${++draftSeqRef.current}`, isNew: true,
+      x: roundCoordinate(x), y: roundCoordinate(y - (DEFAULT_FREE_TEXT_FONT_SIZE * FREE_TEXT_LINE_HEIGHT) / 2),
       fontSize: DEFAULT_FREE_TEXT_FONT_SIZE, color, initialText: '', draft: '',
     });
   }
@@ -152,13 +168,11 @@ export function useFreeTextController({
       e.nativeEvent.stopPropagation?.();
       return;
     }
-    if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Escape') {
+    if ((e.key === 'Enter' && (e.metaKey || e.ctrlKey)) || e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
       e.nativeEvent.stopPropagation?.();
-      commitEdit(e.currentTarget.value);
-      // The editor disappears. Keep the next shortcut in this pane, even with multiple canvases open.
-      getShellElement()?.focus({ preventScroll: true });
+      finishEditing(e.currentTarget.value);
     }
   }
 
@@ -170,6 +184,7 @@ export function useFreeTextController({
   function startGesture(initial: Gesture, e: PointerEvent) {
     const { pointerId, id } = initial;
     const { currentTarget, clientX, clientY } = e;
+    const shell = getShellElement();
     const onMove = (event: globalThis.PointerEvent) => {
       if (event.pointerId !== pointerId) return;
       const current = interactionRef.current;
@@ -177,6 +192,7 @@ export function useFreeTextController({
       const dy = event.clientY - clientY;
       if (current.mode === 'dragging') {
         if (!current.moved && Math.hypot(dx, dy) <= 4) return;
+        if (!current.moved) shell?.setAttribute('data-free-text-gesture-cursor', 'grabbing');
         const world = clientToWorldExact(event.clientX, event.clientY);
         setInteraction({ ...current, moved: true, previewPos: [
           roundCoordinate(world[0] - current.grabOffset[0]), roundCoordinate(world[1] - current.grabOffset[1]),
@@ -186,7 +202,7 @@ export function useFreeTextController({
         const world = clientToWorldExact(event.clientX, event.clientY);
         const preview = computeCornerResize(current.startBox, current.corner, [
           world[0] + current.grabOffset[0], world[1] + current.grabOffset[1],
-        ], current.startFontSize);
+        ], current.startFontSize, { fromCenter: event.altKey });
         setInteraction({ ...current, moved: true, preview });
       }
     };
@@ -210,6 +226,10 @@ export function useFreeTextController({
     };
     cleanupGestureRef.current?.();
     setInteraction(initial);
+    if (initial.mode === 'resizing') {
+      const cursor = initial.corner === 'nw' || initial.corner === 'se' ? 'nwse-resize' : 'nesw-resize';
+      shell?.setAttribute('data-free-text-gesture-cursor', cursor);
+    }
     try {
       currentTarget.setPointerCapture?.(pointerId);
     } catch {
@@ -222,6 +242,7 @@ export function useFreeTextController({
     currentTarget.addEventListener?.('lostpointercapture', onCancel);
     cleanupGestureRef.current = () => {
       cleanupGestureRef.current = null;
+      shell?.removeAttribute('data-free-text-gesture-cursor');
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onEnd);
       window.removeEventListener('pointercancel', onCancel);
@@ -236,7 +257,7 @@ export function useFreeTextController({
   }
 
   function canGrab(e: PointerEvent) {
-    return enabled && effectiveTool === 'select' && e.button === 0 && e.isPrimary !== false;
+    return enabled && !isComposingRef.current && effectiveTool === 'select' && e.button === 0 && e.isPrimary !== false;
   }
 
   function handleItemPointerDown(item: CanvasTextItem, e: PointerEvent) {
@@ -254,8 +275,9 @@ export function useFreeTextController({
   }
 
   function handleItemDoubleClick(item: CanvasTextItem, e: React.MouseEvent) {
-    if (!enabled || (effectiveTool !== 'select' && effectiveTool !== 'text')) return;
+    if (!enabled || isComposingRef.current || (effectiveTool !== 'select' && effectiveTool !== 'text')) return;
     e.stopPropagation();
+    if (effectiveTool === 'text') onStartCreate?.();
     editItem(item);
   }
 
@@ -283,14 +305,14 @@ export function useFreeTextController({
   }, [boardId, enabled]);
 
   useLayoutEffect(() => {
-    if (effectiveTool !== 'select' && interactionRef.current.mode !== 'editing') {
+    if (effectiveTool !== 'select' && interaction.mode !== 'editing' && interaction.mode !== 'idle') {
       cleanupGestureRef.current?.();
       setInteraction(idle);
     }
-  }, [effectiveTool]);
+  }, [effectiveTool, interaction.mode]);
 
   useLayoutEffect(() => {
-    if (!enabled || interaction.mode !== 'selected') return;
+    if (!enabled || effectiveTool !== 'select' || interaction.mode !== 'selected') return;
     const item = texts.find(text => text.id === interaction.id);
     if (!item) {
       setInteraction(idle);
@@ -314,11 +336,11 @@ export function useFreeTextController({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [interaction, texts, enabled]);
+  }, [interaction, texts, enabled, effectiveTool]);
 
   return {
     handle: {
-      beginCreateAt, clearSelection, abortGesture,
+      beginCreateAt, finishEditing, clearSelection, abortGesture,
       isEditing: () => interactionRef.current.mode === 'editing',
       isComposing: () => isComposingRef.current,
     },
