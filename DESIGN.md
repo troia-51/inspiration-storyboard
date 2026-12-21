@@ -10,7 +10,15 @@ This file records every explicit aesthetic rule and user correction so future ch
 - **No boxed `×` close buttons**: Use a borderless hairline SVG cross (with optional quiet `esc` label on desktop) aligned to the header baseline, revealing a subtle warm paper wash only on hover.
 
 ## 2. Surfaces, Typography & Color
-- **100% English UI & Typography**: Zero CJK fonts or UI copy in the website. Hand-annotated canvas notes, titles, and captions use `Shantell Sans`; primary source prose uses `Inter`; minimal metadata/shortcuts use `IBM Plex Mono`.
+- **100% English UI & Typography**: Zero CJK fonts or UI copy in the website. Hand-annotated canvas notes, titles, and captions use `Shantell Sans` (weights `400`, `500`, `600`, `700` plus italic); primary source prose uses `Inter`; minimal metadata/shortcuts and `✦ KEY` stickers use `IBM Plex Mono` (`400`–`700`).
+- **Canvas Typography Hierarchy (14-inch 65%–75% Overview Scale)**:
+  - Horizontal arrow section headers (`.sb-stroke-label-pill`): `28.5px`, weight `700`, line-height `1.22`, tracking `-0.015em`, padding `5px 18px` over `--canvas-bg` (`#edeae7`) mask; inline editor `.sb-stroke-label-input` (`26px`, weight `700`, `420px` width); bend handle offset `-32px` above stroke midpoint so the handle clears the banner cleanly.
+  - Card-to-card connection labels (`.sb-edge-pill`): `14.5px`, weight `500`, line-height `1.25`, padding `2px 9px` — intentionally subordinate to section headers.
+  - Lavender AI read cards (`.sb-ai-prose p`): `20px`, weight `500`, line-height `1.46` (breakdown title `21px`, breakdown values `18.5px / 1.44`, uppercase mono keys `11.5px`); body padding `15px 30px 16px 18px`.
+  - Rose-pink personal margin notes (`.sb-judgment-text` / `.sb-judgment-input` / `.sb-judgment-mirror`): `24px`, italic weight `600`, line-height `1.29`, body padding `16px 20px`.
+  - Outer card captions (`.sb-outer-caption`): `20px`, weight `400`, line-height `1.38`, star `16px`, `.sb-source-unit` gap `8px` (plus `2px` top breathing room below `.is-keep` golden wax loop).
+  - Highlight badge (`.sb-highlight-sticker`, `✦ KEY`): `IBM Plex Mono`, `15.5px`, weight `700`, line-height `1.15`, padding `3.5px 14px`, `top: -19px` (`.sb-pinned-hint` lifted to `calc(100% + 28px)`).
+  - Opened reader sheets (`.sb-fan-body`, `.sb-note-inspector`) and 100%-scale phone streams (`.sb-mobile-entry`) keep independent compact scales so desktop canvas magnification never overflows modals or mobile cards.
 - **Warm Paper Palette**:
   - Infinite dot-grid canvas: `#EDEAE7`
   - Primary card stock: `#FCFBF8` (warm cotton paper, never stark `#FFFFFF` with harsh dark shadows)

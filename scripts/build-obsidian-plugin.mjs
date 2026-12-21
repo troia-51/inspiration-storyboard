@@ -59,6 +59,12 @@ function buildOfflineFontFaces() {
     },
     {
       family: 'Shantell Sans',
+      weight: 700,
+      style: 'normal',
+      file: 'node_modules/@fontsource/shantell-sans/files/shantell-sans-latin-700-normal.woff2',
+    },
+    {
+      family: 'Shantell Sans',
       weight: 500,
       style: 'italic',
       file: 'node_modules/@fontsource/shantell-sans/files/shantell-sans-latin-500-italic.woff2',
@@ -68,6 +74,12 @@ function buildOfflineFontFaces() {
       weight: 600,
       style: 'italic',
       file: 'node_modules/@fontsource/shantell-sans/files/shantell-sans-latin-600-italic.woff2',
+    },
+    {
+      family: 'Shantell Sans',
+      weight: 700,
+      style: 'italic',
+      file: 'node_modules/@fontsource/shantell-sans/files/shantell-sans-latin-700-italic.woff2',
     },
     {
       family: 'IBM Plex Mono',
@@ -86,6 +98,12 @@ function buildOfflineFontFaces() {
       weight: 600,
       style: 'normal',
       file: 'node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2',
+    },
+    {
+      family: 'IBM Plex Mono',
+      weight: 700,
+      style: 'normal',
+      file: 'node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-700-normal.woff2',
     },
   ];
 

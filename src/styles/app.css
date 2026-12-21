@@ -596,7 +596,7 @@ html, body, #root {
 .sb-pinned-hint {
   position: absolute;
   left: 50%;
-  bottom: calc(100% + 22px);
+  bottom: calc(100% + 28px);
   transform: translateX(-50%);
   z-index: 26;
   pointer-events: none;
@@ -958,16 +958,25 @@ html, body, #root {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 6px;
-  background: var(--bg-canvas, #efece6);
+  background: var(--canvas-bg, #edeae7);
   color: #312f6e;
   font-family: var(--font-note);
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 500;
   line-height: 1.25;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.sb-stroke-label-pill {
+  padding: 5px 18px;
+  border-radius: 8px;
+  font-size: 28.5px;
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: -0.015em;
 }
 
 .sb-edge-pill:hover {
@@ -1003,18 +1012,31 @@ html, body, #root {
 }
 
 .sb-edge-input {
-  width: 150px;
+  width: 168px;
+  height: auto;
   padding: 3px 9px;
   border-radius: 6px;
   border: 1.5px dashed rgba(38, 36, 110, 0.55);
-  background: var(--bg-canvas, #efece6);
+  background: var(--canvas-bg, #edeae7);
   color: var(--navy);
   font-family: var(--font-note);
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 500;
+  line-height: 1.25;
   text-align: center;
   outline: none;
   box-shadow: 0 2px 8px rgba(37, 29, 22, 0.08);
+}
+
+.sb-stroke-label-input {
+  width: 420px;
+  height: auto;
+  padding: 5px 16px;
+  border-radius: 8px;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: -0.015em;
 }
 
 .sb-node-pos {
@@ -1038,14 +1060,18 @@ html, body, #root {
 .sb-source-unit {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
+}
+
+.sb-source-card.is-keep + .sb-outer-caption {
+  padding-top: 2px;
 }
 
 .sb-outer-caption {
   display: block;
   padding: 0 2px;
   font-family: var(--font-note);
-  font-size: 12px;
+  font-size: 20px;
   font-weight: 400;
   line-height: 1.38;
   color: #35332f;
@@ -1053,8 +1079,8 @@ html, body, #root {
 
 .sb-caption-star {
   color: var(--navy);
-  font-size: 10px;
-  margin-right: 3px;
+  font-size: 16px;
+  margin-right: 4px;
 }
 
 /* Source Cards: Tactile paper stock with subtle Direction 04 stepped contact + warm ambient shadow */
@@ -1361,20 +1387,21 @@ html, body, #root {
 
 .sb-highlight-sticker {
   position: absolute;
-  top: -14px;
+  top: -19px;
   left: 16px;
   right: auto;
   z-index: 8;
   pointer-events: none;
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 800;
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.15;
   letter-spacing: 0.08em;
   color: #251d16;
   background: linear-gradient(180deg, #ffdf85 0%, #f0b02c 100%);
   border: 2px solid #251d16;
   border-radius: 999px;
-  padding: 2px 10px;
+  padding: 3.5px 14px;
   transform: rotate(-2.4deg);
   box-shadow: 2.5px 2.5px 0 #251d16;
 }
@@ -1694,7 +1721,7 @@ html, body, #root {
 }
 
 .sb-ai-note > .sb-source-peel-body {
-  padding: 13px 26px 14px 15px;
+  padding: 15px 30px 16px 18px;
   background: var(--lavender-bg);
 }
 
@@ -1732,11 +1759,11 @@ html, body, #root {
 
 .sb-ai-star {
   position: absolute;
-  top: 8px;
-  right: 9px;
+  top: 10px;
+  right: 11px;
   pointer-events: none;
   color: var(--navy);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1;
   transition: opacity 120ms ease;
 }
@@ -1757,8 +1784,8 @@ html, body, #root {
   font-family: var(--font-note);
   font-style: normal;
   font-weight: 500;
-  font-size: 13.5px;
-  line-height: 1.56;
+  font-size: 20px;
+  line-height: 1.46;
   letter-spacing: -0.005em;
   white-space: pre-wrap;
   color: var(--lavender-ink);
@@ -1767,23 +1794,23 @@ html, body, #root {
 .sb-ai-note-title {
   font-family: var(--font-note);
   font-style: normal;
-  font-size: 14px;
+  font-size: 21px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.32;
   color: var(--navy);
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 
 .sb-ai-list {
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 
 .sb-ai-row dt {
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 11.5px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -1795,8 +1822,8 @@ html, body, #root {
   font-family: var(--font-note);
   font-style: normal;
   font-weight: 500;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 18.5px;
+  line-height: 1.44;
   color: var(--lavender-ink);
 }
 
@@ -1815,7 +1842,7 @@ html, body, #root {
 }
 
 .sb-judgment-note > .sb-source-peel-body {
-  padding: 15px 18px;
+  padding: 16px 20px;
   background: var(--pink-bg);
 }
 
@@ -1858,14 +1885,14 @@ html, body, #root {
 .sb-judgment-mirror,
 .sb-judgment-grow > .sb-judgment-input {
   grid-area: 1 / 1;
-  min-height: 48px;
+  min-height: 56px;
   margin: 0;
   padding: 0;
   font-family: var(--hand);
   font-style: italic;
   font-weight: 600;
-  font-size: 17.5px;
-  line-height: 1.34;
+  font-size: 24px;
+  line-height: 1.29;
   letter-spacing: -0.005em;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1892,8 +1919,8 @@ html, body, #root {
   font-family: var(--hand);
   font-style: italic;
   font-weight: 600;
-  font-size: 17.5px;
-  line-height: 1.34;
+  font-size: 24px;
+  line-height: 1.29;
   letter-spacing: -0.005em;
   color: var(--pink-ink);
   outline: none;
@@ -1904,8 +1931,8 @@ html, body, #root {
   font-family: var(--hand);
   font-style: italic;
   font-weight: 600;
-  font-size: 17.5px;
-  line-height: 1.34;
+  font-size: 24px;
+  line-height: 1.29;
   letter-spacing: -0.005em;
   white-space: pre-wrap;
 }
@@ -2665,6 +2692,11 @@ html, body, #root {
 .sb-fan-card.card-cuts .sb-cutout-input { font-size: 1em; }
 .sb-fan-body .sb-ai-note-title { font-size: 1.15em; }
 .sb-fan-body .sb-ai-row dt { font-size: 0.7em; }
+.sb-fan-body .sb-highlight-sticker {
+  top: -14px;
+  font-size: 11px;
+  padding: 2px 10px;
+}
 .sb-fan-body .sb-tear-caption,
 .sb-fan-body .sb-paper-note-input,
 .sb-fan-body .sb-filing-note,
@@ -4494,6 +4526,42 @@ html, body, #root {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* Mobile stream renders at 100% scale; keep phone cards compact and legible. */
+.sb-mobile-entry .sb-ai-prose p {
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.sb-mobile-entry .sb-ai-note-title {
+  font-size: 16px;
+}
+
+.sb-mobile-entry .sb-ai-row dd {
+  font-size: 14.5px;
+}
+
+.sb-mobile-entry .sb-judgment-text,
+.sb-mobile-entry .sb-judgment-input,
+.sb-mobile-entry .sb-judgment-mirror {
+  font-size: 18px;
+  line-height: 1.34;
+}
+
+.sb-mobile-entry .sb-outer-caption {
+  font-size: 14.5px;
+  line-height: 1.4;
+}
+
+.sb-mobile-entry .sb-caption-star {
+  font-size: 12px;
+}
+
+.sb-mobile-entry .sb-highlight-sticker {
+  top: -14px;
+  font-size: 11.5px;
+  padding: 2px 10px;
 }
 
 .sb-mobile-entry-board {
