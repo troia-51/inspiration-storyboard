@@ -155,6 +155,7 @@ describe('drawing canvas strokes', () => {
   it.each(shapeTools)('selects a new %s on release and saves an immediate drag to .storyboard.md', async (kind, shortcut) => {
     await mount([board([])]);
     await key(shortcut);
+    expect(host.querySelector('.sb-connect-banner')).toBeNull();
     await draw([100, 120], [300, 240]);
     expect(one('.sb-canvas-stage').classList.contains('tool-select')).toBe(true);
     const [drawn] = writes[0].strokes!;
@@ -293,6 +294,7 @@ describe('drawing canvas strokes', () => {
   it('keeps the pen active for two consecutive freehand strokes without selecting either', async () => {
     await mount([board([])]);
     await key('p');
+    expect(host.querySelector('.sb-connect-banner')).not.toBeNull();
     for (const y of [120, 180]) {
       await draw([100, y], [300, y]);
       expect(one('.sb-canvas-stage').classList.contains('tool-pen')).toBe(true);

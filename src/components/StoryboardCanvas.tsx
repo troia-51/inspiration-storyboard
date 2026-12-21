@@ -2405,21 +2405,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           Freehand sketch: draw anywhere on canvas (⌘Z undo, E erase, Esc exit)
         </div>
       )}
-      {effectiveTool === 'ellipse' && (
-        <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
-          Sketch circle: drag to circle posts (hold Shift for round circle, Esc exit)
-        </div>
-      )}
-      {effectiveTool === 'rect' && (
-        <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
-          Sketch frame: drag a hand-drawn box (hold Shift for square, Esc exit)
-        </div>
-      )}
-      {effectiveTool === 'arrow' && (
-        <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
-          Sketch arrow: drag a hand-drawn arrow (hold Shift to snap 15°, Esc exit)
-        </div>
-      )}
       {effectiveTool === 'erase' && (
         <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
           Stroke eraser: drag across sketches to erase (hold Alt to restore, Esc cancel)
