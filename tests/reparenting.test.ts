@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { computeRoutedEdges, type EdgeNodeBox } from '../src/core/edgeRouting';
-import { attachChildToParent, findDropParentTarget } from '../src/core/reparenting';
-import { createBoard } from '../src/core/store';
+import { attachChildToParent, findDropParentTarget, isNodePinned, resolveNodeDragPolicy } from '../src/core/reparenting';
+import { createBoard, setNodeVerdict } from '../src/core/store';
 import { validateBoardDocument, type BoardDocument } from '../src/core/types';
 
 function box(id: string, x: number, y: number, kind: EdgeNodeBox['kind'] = 'item',
@@ -37,6 +37,22 @@ function measured(board: BoardDocument, original: Record<string, EdgeNodeBox>) {
 function edge(fromId: string, toId: string) {
   return { id: fromId + '-' + toId, fromId, toId };
 }
+
+describe('highlight pinning', () => {
+  it.each([undefined, 'none', 'reject', 'keep'] as const)('resolves all drag modes for verdict %s', verdict => {
+    const node = { verdict };
+    expect(isNodePinned(node)).toBe(verdict === 'keep');
+    for (const altKey of [false, true]) {
+      expect(resolveNodeDragPolicy(node, { editable: false, altKey })).toEqual({ mode: 'locked', reason: 'readonly' });
+    }
+    expect(resolveNodeDragPolicy(node, { editable: true, altKey: false })).toEqual(
+      verdict === 'keep' ? { mode: 'locked', reason: 'pinned' } : { mode: 'drag', allowReparent: true },
+    );
+    expect(resolveNodeDragPolicy(node, { editable: true, altKey: true })).toEqual({
+      mode: 'drag', allowReparent: verdict !== 'keep',
+    });
+  });
+});
 
 describe('findDropParentTarget', () => {
   const drag = box('drag', 0, 0, 'judgment', 100, 100);
@@ -112,6 +128,94 @@ describe('attachChildToParent', () => {
   const parent = box('parent', 100, 20, 'item', 200, 100);
   const ai = box('ai', -200, 0, 'ai', 120, 70);
   const note = box('note', -400, 0, 'judgment', 80, 100);
+
+  it.each(['item', 'ai', 'judgment'] as const)('places a new child clear of a pinned %s sibling', kind => {
+    const sibling = box('fixed', 127.5, 195.25, kind);
+    const child = box('new', 450, 0);
+    const bounds = boxes(parent, sibling, child);
+    const board = setNodeVerdict(boardWith(parent, sibling, child), sibling.id, 'keep');
+    board.connections = [edge(parent.id, sibling.id)];
+
+    const result = attachChildToParent(board, parent.id, child.id, bounds);
+    const placed = measured(result, bounds);
+    expect(placed.fixed).toEqual(sibling);
+    expect(placed.new.y).toBe(204);
+    expect(placed.new.x - (sibling.x + sibling.width)).toBeGreaterThanOrEqual(28);
+  });
+
+  it('lays out only movable children past a pinned child, a peer of the parent and an unrelated pin', () => {
+    const fixed = box('fixed', 120, 204, 'item', 80);
+    const peer = box('peer', 340, 200, 'judgment', 70);
+    const other = box('other', 610, 290, 'ai', 90);
+    const root = box('root', 0, -300);
+    const nodes = [root, parent, fixed, ai, note, peer, other];
+    const bounds = boxes(...nodes);
+    let board = boardWith(...nodes);
+    for (const node of [parent, fixed, peer, other]) board = setNodeVerdict(board, node.id, 'keep');
+    board.connections = [edge('root', 'parent'), edge('root', 'peer'), edge('parent', 'fixed'), edge('parent', 'ai')];
+
+    const placed = measured(attachChildToParent(board, 'parent', 'note', bounds), bounds);
+    for (const node of [parent, fixed, peer, other]) expect(placed[node.id]).toEqual(node);
+    expect(placed.ai).toMatchObject({ x: 728, y: 204 });
+    expect(placed.note).toMatchObject({ x: 892, y: 204 });
+    expect(placed.note.x).toBeGreaterThanOrEqual(placed.ai.x + placed.ai.width);
+  });
+
+  it.each([13, 14, 250, 277, 278])('respects the 28px buffer even near a pinned obstacle at x=%i', x => {
+    // The centered child spans [150, 250]. Touching and near misses still need clearance.
+    const obstacle = box('fixed', x, 204, 'item', 109);
+    const child = box('new', 800, 0);
+    const bounds = boxes(parent, obstacle, child);
+    const board = setNodeVerdict(boardWith(parent, obstacle, child), obstacle.id, 'keep');
+    const placed = measured(attachChildToParent(board, parent.id, child.id, bounds), bounds);
+    expect(placed.fixed).toEqual(obstacle);
+    expect(placed.new.x).toBe(x === 13 || x === 278 ? 150 : x + obstacle.width + 28);
+  });
+
+  it('clears nested ordinary and pinned obstacles whichever one is wider', () => {
+    const wide = box('wide', 100, 204, 'item', 300);
+    const narrow = box('narrow', 170, 204, 'item', 70);
+    const child = box('new', 800, 0);
+    const bounds = boxes(parent, wide, narrow, child);
+    for (const [ordinary, pinned] of [[wide, narrow], [narrow, wide]]) {
+      const board = setNodeVerdict(boardWith(parent, wide, narrow, child), pinned.id, 'keep');
+      const placed = measured(attachChildToParent(board, parent.id, child.id, bounds), bounds);
+      expect(placed.wide).toEqual(wide);
+      expect(placed.narrow).toEqual(narrow);
+      expect(placed.new.y).toBe(204);
+      expect(placed.new.x).toBeGreaterThanOrEqual(ordinary.x + ordinary.width);
+      expect(placed.new.x - (pinned.x + pinned.width)).toBeGreaterThanOrEqual(28);
+    }
+  });
+
+  it.each(['item', 'ai', 'judgment'] as const)('connects a pinned %s child without moving any pin', kind => {
+    const child = box('new', -123.75, 37.5, kind);
+    const bounds = boxes(parent, ai, child);
+    let board = boardWith(parent, ai, child);
+    for (const id of [parent.id, ai.id, child.id]) board = setNodeVerdict(board, id, 'keep');
+    board.connections = [edge(parent.id, ai.id)];
+
+    const result = attachChildToParent(board, parent.id, child.id, bounds);
+    expect(result.connections).toEqual([
+      edge(parent.id, ai.id), { id: 'edge-1', fromId: parent.id, toId: child.id, style: 'curved' },
+    ]);
+    expect(measured(result, bounds)).toEqual(bounds);
+    if (kind !== 'item') {
+      expect([...result.aiNotes, ...result.judgmentNotes].find(n => n.id === child.id))
+        .toMatchObject({ verdict: 'keep', sourceItemId: parent.id });
+    }
+    expect(attachChildToParent(result, parent.id, child.id, bounds)).toBe(result);
+    expect(attachChildToParent(result, child.id, parent.id, bounds)).toBe(result);
+  });
+
+  it('keeps a newly linked pin in place while arranging the other children around it', () => {
+    const fixed = { ...note, x: 150, y: 204 };
+    const board = setNodeVerdict(boardWith(parent, ai, fixed), fixed.id, 'keep');
+    board.connections = [edge(parent.id, ai.id)];
+    const result = attachChildToParent(board, parent.id, fixed.id, boxes(parent, ai, fixed));
+    expect(result.judgmentNotes[0]).toEqual({ ...board.judgmentNotes[0], sourceItemId: parent.id });
+    expect(result.aiNotes[0]).toMatchObject({ x: 258, y: 204 });
+  });
 
   it('requires distinct nodes on the board and valid own boxes at both ends', () => {
     const board = boardWith(parent, ai);

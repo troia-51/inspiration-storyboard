@@ -26,7 +26,7 @@ import {
   type EdgeNodeBox,
   type RoutedEdge,
 } from '../core/edgeRouting';
-import { findDropParentTarget } from '../core/reparenting';
+import { findDropParentTarget, isNodePinned, resolveNodeDragPolicy, type NodeDragPolicy } from '../core/reparenting';
 import {
   CURATED_SKETCH_INKS,
   buildEraserTrailPath,
@@ -136,6 +136,7 @@ function boardContentHeight(height: number) {
 }
 
 type ShapeTool = Exclude<SketchKind, 'freehand'>;
+type CardNode = CanvasNode & { verdict?: Verdict };
 
 function isShapeTool(tool: ToolMode): tool is ShapeTool {
   return tool === 'ellipse' || tool === 'rect' || tool === 'arrow';
@@ -314,6 +315,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const eraserRafRef = useRef<number | null>(null);
   const sketchSeedSeqRef = useRef(0);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [pinnedHintNodeId, setPinnedHintNodeId] = useState<string | null>(null);
+  const pinnedHintTimerRef = useRef<number | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const dropTargetIdRef = useRef<string | null>(null);
   const focusIndexRef = useRef(-1);
@@ -506,12 +509,32 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     };
   }, [overlayOpen]);
 
-  const allNodes: CanvasNode[] = useMemo(
+  const allNodes: CardNode[] = useMemo(
     () => [...board.items, ...board.aiNotes, ...board.judgmentNotes],
     [board.items, board.aiNotes, board.judgmentNotes],
   );
   const allNodesRef = useRef(allNodes);
   allNodesRef.current = allNodes;
+
+  const clearPinnedHint = useCallback(() => {
+    if (pinnedHintTimerRef.current !== null) window.clearTimeout(pinnedHintTimerRef.current);
+    pinnedHintTimerRef.current = null;
+    setPinnedHintNodeId(null);
+  }, []);
+
+  const showPinnedHint = (id: string) => {
+    clearPinnedHint();
+    setPinnedHintNodeId(id);
+    pinnedHintTimerRef.current = window.setTimeout(clearPinnedHint, 1800);
+  };
+
+  useLayoutEffect(() => clearPinnedHint, [board.id, clearPinnedHint]);
+  useLayoutEffect(() => {
+    if (pinnedHintNodeId === null) return;
+    if (!canQuickEdit || overlayOpen || !allNodes.some(node => node.id === pinnedHintNodeId && isNodePinned(node))) {
+      clearPinnedHint();
+    }
+  }, [allNodes, pinnedHintNodeId, canQuickEdit, overlayOpen, clearPinnedHint]);
 
   const nodeSignatures = useMemo(() => {
     const map = new Map<string, string>();
@@ -1241,7 +1264,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   }, [stopEraserTrailLoop]);
 
   // Drag individual node in local edit mode
-  const dragNodeRef = useRef<{
+  const dragNodeRef = useRef<NodeDragPolicy & {
     id: string;
     boardId: string;
     pointerId: number;
@@ -1268,7 +1291,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       clearDropFeedback();
       return;
     }
-    const didMove = d.moved;
+    const didMove = d.mode === 'drag' && d.moved;
     suppressClickRef.current = true;
     activeDragCleanupRef.current?.();
     if (didMove) {
@@ -1941,7 +1964,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     return boxes;
   };
 
-  const startNodeDrag = (node: CanvasNode, e: React.PointerEvent, onTap?: () => void) => {
+  const startNodeDrag = (node: CardNode, e: React.PointerEvent, onTap?: () => void) => {
     suppressClickRef.current = false;
     if (e.button !== 0 || e.ctrlKey || e.isPrimary === false || overlayOpen) return;
     if (effectiveTool === 'pan' || effectiveTool === 'text' || isCanvasSketchTool(effectiveTool)) return;
@@ -1962,8 +1985,11 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       }
       return;
     }
-    // In read-only mode notes still need the same tap threshold, without any move commits.
-    if (!editable && (!onOpenNote || 'sourceKind' in node)) return;
+    const dragPolicy = resolveNodeDragPolicy(node, { editable, altKey: e.altKey });
+    // Read-only notes still need the same tap threshold, without any move commits.
+    if (dragPolicy.mode === 'locked' && dragPolicy.reason === 'readonly') {
+      if (!onOpenNote || 'sourceKind' in node) return;
+    }
     const rawTarget = e.target as HTMLElement | null;
     if (rawTarget?.closest?.('a, button, input, textarea, select, [contenteditable="true"]') &&
         !rawTarget.classList?.contains('sb-judgment-input')) {
@@ -1987,6 +2013,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     }
     // Ignore secondary pointer grabs while a drag is already active
     if (dragNodeRef.current) return;
+    if (dragPolicy.mode === 'drag') clearPinnedHint();
 
     userTouchedCameraRef.current = true;
     cancelFocus();
@@ -1998,6 +2025,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     const activePointerId = e.pointerId;
     const [downWorldX, downWorldY] = clientToWorldExact(e.clientX, e.clientY);
     dragNodeRef.current = {
+      ...dragPolicy,
       id: node.id,
       boardId: activeBoardIdRef.current,
       pointerId: activePointerId,
@@ -2016,7 +2044,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       window.removeEventListener('pointercancel', onCancel);
       target.removeEventListener?.('lostpointercapture', onCancel);
       dragNodeRef.current = null;
-      clearDropFeedback();
+      if (dragPolicy.mode === 'drag') clearDropFeedback();
       if (activeDragCleanupRef.current === cleanup) {
         activeDragCleanupRef.current = null;
       }
@@ -2046,21 +2074,23 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         return;
       }
       if (!d.moved && Math.hypot(ev.clientX - d.sx, ev.clientY - d.sy) > 4) {
-        if (!editable) {
-          cancelActiveNodeDrag();
+        d.moved = true;
+        if (d.mode === 'locked') {
+          if (d.reason === 'pinned') showPinnedHint(d.id);
+          else cancelActiveNodeDrag();
           return;
         }
-        d.moved = true;
         setDraggingNodeId(d.id);
         if (typeof window !== 'undefined') {
           window.getSelection?.()?.removeAllRanges?.();
         }
       }
-      if (d.moved) {
+      if (d.moved && d.mode === 'drag') {
         const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
         const nextX = Math.round(wx - d.grabOffsetX);
         const nextY = Math.round(wy - d.grabOffsetY);
         onMoveNodeRef.current(d.id, nextX, nextY, false, d.boardId);
+        if (!d.allowReparent) return;
         const hoveredParent = resolveDropTarget(d.id, nextX, nextY, ev.clientX, ev.clientY, nodeBoxesRef.current);
         if (hoveredParent !== dropTargetIdRef.current) {
           dropTargetIdRef.current = hoveredParent;
@@ -2077,30 +2107,35 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         return;
       }
       const didMove = d.moved || Math.hypot(ev.clientX - d.sx, ev.clientY - d.sy) > 4;
-      if (didMove && !editable) {
-        cancelActiveNodeDrag();
+      cleanup();
+      if (!didMove) {
+        if (onTap) suppressClickRef.current = true;
+        onTap?.();
         return;
       }
-      // A captured release can also dispatch a click on the same node.
-      if (didMove || onTap) suppressClickRef.current = true;
-      cleanup();
-      if (didMove) {
-        const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
-        const nextX = Math.round(wx - d.grabOffsetX);
-        const nextY = Math.round(wy - d.grabOffsetY);
+      if (d.mode === 'locked') {
+        if (d.reason === 'pinned' && !d.moved) showPinnedHint(d.id);
+        // An uncaptured release outside the card won't send it a trailing click.
+        suppressClickRef.current = d.reason === 'readonly' || ev.composedPath().includes(target);
+        return;
+      }
+
+      suppressClickRef.current = true;
+      const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
+      const nextX = Math.round(wx - d.grabOffsetX);
+      const nextY = Math.round(wy - d.grabOffsetY);
+      if (d.allowReparent && onReparentNode) {
         const liveBoxes = buildLiveNodeBoxes({ id: d.id, x: nextX, y: nextY });
         const targetParentId = resolveDropTarget(d.id, nextX, nextY, ev.clientX, ev.clientY, liveBoxes);
-        if (targetParentId && onReparentNode) {
+        if (targetParentId) {
           const accepted = onReparentNode(targetParentId, d.id, liveBoxes, d.boardId);
           if (accepted === false) {
             onMoveNodeRef.current(d.id, d.ox, d.oy, true, d.boardId);
           }
-        } else {
-          onMoveNodeRef.current(d.id, nextX, nextY, true, d.boardId);
+          return;
         }
-      } else {
-        onTap?.();
       }
+      onMoveNodeRef.current(d.id, nextX, nextY, true, d.boardId);
     };
 
     const onCancel = (ev: Event) => {
@@ -2118,7 +2153,13 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     target.addEventListener?.('lostpointercapture', onCancel);
   };
 
-  const noteInteractions = (noteKind: NoteTarget['noteKind'], note: CanvasNode) => {
+  const renderPinnedHint = (node: CardNode) => pinnedHintNodeId === node.id && isNodePinned(node) && (
+    <span className="sb-pinned-hint" role="status" aria-live="polite" data-pinned-hint={node.id}>
+      Pinned — hold Option/Alt to move
+    </span>
+  );
+
+  const noteInteractions = (noteKind: NoteTarget['noteKind'], note: CardNode) => {
     const onOpen = onOpenNote && effectiveTool === 'select' && !draggingNodeId && !overlayOpen
       ? () => { if (!dragNodeRef.current) onOpenNote(noteKind, note.id); }
       : undefined;
@@ -2441,6 +2482,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             key={`${board.id}:${item.id}`}
             className={`sb-node-pos layer-source ${draggingNodeId === item.id ? 'is-dragging' : ''} ${dropTargetId === item.id ? 'is-drop-target' : ''}`}
             data-node-wrapper={item.id}
+            data-pinned={isNodePinned(item) ? 'true' : undefined}
             style={{ left: item.x, top: item.y, width: item.width }}
           >
             {dropTargetId === item.id && (
@@ -2479,6 +2521,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 onSelectItem(item);
               }}
             />
+            {renderPinnedHint(item)}
           </div>
         ))}
 
@@ -2487,12 +2530,14 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             key={`${board.id}:${note.id}`}
             className={`sb-node-pos layer-ai ${draggingNodeId === note.id ? 'is-dragging' : ''} ${dropTargetId === note.id ? 'is-drop-target' : ''}`}
             data-node-wrapper={note.id}
+            data-pinned={isNodePinned(note) ? 'true' : undefined}
             style={{ left: note.x, top: note.y, width: note.width }}
           >
             {dropTargetId === note.id && (
               <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
             )}
             <AINoteView note={note} {...noteInteractions('ai', note)} />
+            {renderPinnedHint(note)}
           </div>
         ))}
 
@@ -2501,6 +2546,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             key={`${board.id}:${note.id}`}
             className={`sb-node-pos layer-pink ${draggingNodeId === note.id ? 'is-dragging' : ''} ${dropTargetId === note.id ? 'is-drop-target' : ''}`}
             data-node-wrapper={note.id}
+            data-pinned={isNodePinned(note) ? 'true' : undefined}
             style={{ left: note.x, top: note.y, width: note.width }}
           >
             {dropTargetId === note.id && (
@@ -2511,6 +2557,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               {...noteInteractions('judgment', note)}
               onChangeText={text => onUpdateJudgmentNote(note.id, text)}
             />
+            {renderPinnedHint(note)}
           </div>
         ))}
 

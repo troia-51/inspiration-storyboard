@@ -133,6 +133,7 @@ export function CardActionShell({
         data-node-id={nodeId}
         data-card-kind={cardKind}
         data-verdict={verdict}
+        data-pinned={verdict === 'keep' ? 'true' : undefined}
         tabIndex={cardKind !== 'source' ? -1 : undefined}
         onContextMenu={onContextMenu}
       >
