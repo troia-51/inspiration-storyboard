@@ -2198,8 +2198,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     const isBending = draggingEdgeBend?.id === edge.id;
     // Keep all curves (including bends that cross the screen) in the first
     // frame, but avoid laying out offscreen HTML labels inside SVG.
-    const showControls = routed.labelY - 16 <= openingBottom && (Boolean(edge.label) || isEditing || canQuickEdit);
-    const bendHandleY = edge.label || isEditing ? routed.labelY - 22 : routed.labelY;
+    const showControls = routed.labelY - 18 <= openingBottom && (Boolean(edge.label) || isEditing || canQuickEdit);
+    const bendHandleY = edge.label || isEditing ? routed.labelY - 24 : routed.labelY;
 
     return (
       <g
@@ -2263,7 +2263,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           </circle>
         )}
         {showControls && (
-          <foreignObject x={routed.labelX - 92} y={routed.labelY - 16} width={184} height={32} className="sb-edge-fo">
+          <foreignObject x={routed.labelX - 96} y={routed.labelY - 18} width={192} height={36} className="sb-edge-fo">
             <div className="sb-edge-label-wrap">
               {isEditing && editable ? (
                 <input
@@ -2569,7 +2569,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             const isEditing = editingStrokeId === st.id;
             const isBending = draggingStrokeBend?.id === st.id;
             const isMoving = draggingStrokeMove?.id === st.id;
-            const bendY = isArrow && (st.label || isEditing) ? mid[1] - 22 : (mid?.[1] ?? 0);
+            const bendY = isArrow && (st.label || isEditing) ? mid[1] - 32 : (mid?.[1] ?? 0);
             return (
               <g
                 key={st.id}
@@ -2634,13 +2634,13 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   </>
                 )}
                 {isArrow && (st.label || isEditing) && (
-                  <foreignObject x={mid[0] - 92} y={mid[1] - 16} width={184} height={32} className="sb-edge-fo">
+                  <foreignObject x={mid[0] - 220} y={mid[1] - 28} width={440} height={56} className="sb-edge-fo">
                     <div className="sb-edge-label-wrap">
                       {isEditing && editable ? (
                         <input
                           type="text"
                           aria-label="Edit arrow label"
-                          className="sb-edge-input"
+                          className="sb-edge-input sb-stroke-label-input"
                           value={strokeLabelDraft}
                           placeholder="Type label..."
                           autoFocus
