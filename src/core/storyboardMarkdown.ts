@@ -275,6 +275,7 @@ function writeMarkdown(board: BoardDocument, options: SerializeOptions, validate
       note.title, note.commentary, ...breakdownText(note.breakdown),
     ))),
     section('## Margin Notes', board.judgmentNotes.map(note => bullet(note.text))),
+    board.texts?.length ? section('## Canvas Text', board.texts.map(item => bullet(item.text))) : '',
     linkedFileLines.length > 0 ? section(linkedHeading, linkedFileLines) : '',
     section(filesHeading, links),
   ].filter(Boolean).join('\n\n');

@@ -9,7 +9,7 @@ Excalidraw-style deterministic hand-drawn annotations (pen, circle, box, arrow),
 - curated-inks: 4 paper-friendly swatches (`crimson` `#b8255f`, `navy` `#26246e`, `charcoal` `#252323`, `terracotta` `#c85a32`) via `[data-ink="<id>"]`.
 - segment-eraser: `E` sweeps a tapered trail, fades hit strokes to `22%` ghost preview, `Alt` restores hovered strokes mid-drag, release batch-deletes.
 - two-stage-escape: while dragging with Eraser, first `Esc` cancels the active sweep without leaving Eraser; second `Esc` returns to Select.
-- atomic-sketch-undo: `⌘Z` or toolbar Undo button restores erased batches at their original layer indices or removes the latest stroke.
+- atomic-sketch-undo: `⌘Z` or toolbar Undo button restores erased batches at their original layer indices or removes the latest stroke; `⌘⇧Z` (`Ctrl+Shift+Z` / `Ctrl+Y`) redoes reverted board snapshots.
 
 ## How to get to it (user POV)
 

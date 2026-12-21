@@ -266,13 +266,13 @@ describe('canvas shortcuts', () => {
     }
   });
 
-  it.each(['metaKey', 'ctrlKey'] as const)('resolves fit and undo commands with %s', modifier => {
+  it.each(['metaKey', 'ctrlKey'] as const)('resolves fit, undo and redo commands with %s', modifier => {
     const chord = { [modifier]: true };
     expect(shortcut({ ...chord, key: '0' }, { ...reading, overlayKind: 'evidence' })).toEqual({ kind: 'fit-board' });
     for (const key of ['z', 'Z']) {
       const undo = { ...chord, key };
       expect(shortcut(undo, canvas)).toEqual({ kind: 'undo-stroke' });
-      expect(shortcut({ ...undo, shiftKey: true }, canvas)).toBeNull();
+      expect(shortcut({ ...undo, shiftKey: true }, canvas)).toEqual({ kind: 'redo-board' });
       expect(shortcut(undo, reading)).toBeNull();
       for (const { kind } of panels) expect(shortcut(undo, { ...canvas, overlayKind: kind })).toBeNull();
     }

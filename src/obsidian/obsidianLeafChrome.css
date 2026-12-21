@@ -139,7 +139,7 @@
 
 /* A split leaf can be much narrower than the desktop window. Keep the zoom
    controls above the toolbar when the two no longer fit side by side. */
-@container (max-width: 920px) {
+@container (max-width: 960px) {
   .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-hud-right {
     bottom: 74px;
     padding-bottom: 0;
