@@ -1,20 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import {
-  captureUrlRemote,
-  createBoardRemote,
-  deleteBoardRemote,
-  deleteInboxItemRemote,
-  demoteToInboxRemote,
-  loadWorkspace,
-  pasteImageRemote,
-  promoteInboxRemote,
-  restoreBoardRemote,
-  saveBoardRemote,
-  saveSiteRemote,
-} from './api/client';
 import { AssetResolverProvider } from './api/AssetResolverContext';
 import { TooltipHostProvider } from './api/TooltipHostContext';
-import type { WorkspaceAdapter } from './api/storageAdapter';
+import { defaultWebAdapter, type WorkspaceAdapter } from './api/storageAdapter';
 import { orderBoards, reorderBoards } from './core/boardOrder';
 import { afterPaint } from './core/boardSwitchCache';
 import {
@@ -219,7 +206,7 @@ function openingBoard(boards: BoardDocument[], hint: string | undefined, disable
 }
 
 export const App: React.FC<AppProps> = ({
-  adapter,
+  adapter: providedAdapter,
   initialLoad,
   openingSize,
   initialBoardId,
@@ -231,9 +218,10 @@ export const App: React.FC<AppProps> = ({
   externalNotice = null,
   singleFileMode = false,
 }) => {
-  const adapterRef = useRef<WorkspaceAdapter | undefined>(adapter);
+  const adapter = providedAdapter ?? defaultWebAdapter;
+  const adapterRef = useRef(adapter);
   adapterRef.current = adapter;
-  const showPublishState = adapter?.supportsPublishToggle !== false;
+  const showPublishState = adapter.supportsPublishToggle !== false;
   // Opening hints can arrive after the file. They select a board on load,
   // but changing a hint must never reload a pane with unsaved edits.
   const resolveOpeningId = () => resolveInitialBoardId?.() ?? initialBoardId;
@@ -243,8 +231,8 @@ export const App: React.FC<AppProps> = ({
   onActiveBoardChangeRef.current = onActiveBoardChange;
   const tabsLabelId = useId();
   const appShellRef = useRef<HTMLDivElement | null>(null);
-  const [workspace, setWorkspace] = useState<WorkspaceState | null>(() => adapter?.peekCachedWorkspace?.() ?? null);
-  const initialRef = useRef<{ adapter?: WorkspaceAdapter; workspace: WorkspaceState | null; initialLoad?: Promise<WorkspaceState> } | null>(
+  const [workspace, setWorkspace] = useState<WorkspaceState | null>(() => adapter.peekCachedWorkspace?.() ?? null);
+  const initialRef = useRef<{ adapter: WorkspaceAdapter; workspace: WorkspaceState | null; initialLoad?: Promise<WorkspaceState> } | null>(
     { adapter, workspace, initialLoad },
   );
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -446,7 +434,7 @@ export const App: React.FC<AppProps> = ({
     let alive = true;
     const initial = initialRef.current?.adapter === adapter ? initialRef.current : null;
     initialRef.current = null;
-    const cached = initial ? initial.workspace : adapter?.peekCachedWorkspace?.();
+    const cached = initial ? initial.workspace : adapter.peekCachedWorkspace?.();
     let cancel: (() => void) | undefined;
     setLoadError(null);
     const applyWorkspace = (data: WorkspaceState) => {
@@ -471,7 +459,7 @@ export const App: React.FC<AppProps> = ({
       const boardId = activeBoardIdRef.current;
       // If the native preload finished before React ran, the cache already
       // contains a fresh vault.read from this very open.
-      if (!initial?.initialLoad && adapter?.revalidateWorkspace && boardId) {
+      if (!initial?.initialLoad && adapter.revalidateWorkspace && boardId) {
         const clean = () => alive && adapterRef.current === adapter && (boardRevisionRef.current.get(boardId) ?? 0) === 0 &&
           !saveTimersRef.current.has(boardId);
         cancel = afterPaint(() => {
@@ -487,7 +475,7 @@ export const App: React.FC<AppProps> = ({
     } else {
       activeBoardIdRef.current = null;
       setWorkspace(null);
-      const loader = initial?.initialLoad ?? (adapter ? adapter.loadWorkspace() : loadWorkspace());
+      const loader = initial?.initialLoad ?? adapter.loadWorkspace();
       void loader.then(applyWorkspace).catch(err => {
         if (!alive) return;
         setLoadError(err instanceof Error ? err.message : 'Failed to load workspace');
@@ -581,9 +569,7 @@ export const App: React.FC<AppProps> = ({
 
       const op = async () => {
         try {
-          const saved = adapterRef.current
-            ? await adapterRef.current.saveSite({ title: nextTitle })
-            : await saveSiteRemote({ title: nextTitle });
+          const saved = await adapterRef.current.saveSite({ title: nextTitle });
           confirmedTitleRef.current = saved.title;
           if (titleRevisionRef.current === rev) {
             if (workspaceRef.current) {
@@ -668,9 +654,7 @@ export const App: React.FC<AppProps> = ({
 
       const op = async () => {
         try {
-          const saved = adapterRef.current
-            ? await adapterRef.current.saveSite({ boardOrder: payloadOrder })
-            : await saveSiteRemote({ boardOrder: payloadOrder });
+          const saved = await adapterRef.current.saveSite({ boardOrder: payloadOrder });
           confirmedServerBoardOrderRef.current = saved.boardOrder;
           const liveBoards = workspaceRef.current?.boards ?? reordered;
           const baseOrder = nextOrder.slice();
@@ -1048,7 +1032,7 @@ export const App: React.FC<AppProps> = ({
       let succeeded = true;
       return enqueueBoardOp(boardId, async () => {
         try {
-          const saved = adapter ? await adapter.saveBoard(snapshot) : await saveBoardRemote(snapshot);
+          const saved = await adapter.saveBoard(snapshot);
           if (revisions.get(boardId) === rev) {
             if (!currentPane()) return;
             const applySaved = (prev: WorkspaceState | null) => prev && ({
@@ -1060,7 +1044,7 @@ export const App: React.FC<AppProps> = ({
           } else {
             // The next revision may already be queued. Keep its merge base in
             // sync with what this pane actually saw before releasing the queue.
-            adapter?.onSaveSuperseded?.(snapshot);
+            adapter.onSaveSuperseded?.(snapshot);
           }
           // A background board save must not dismiss a newer Inbox error.
           if (currentPane() && overlayKindRef.current !== 'inbox') setStatusMsg(null);
@@ -1295,9 +1279,7 @@ export const App: React.FC<AppProps> = ({
     );
     const op = async () => {
       try {
-        const saved = adapterRef.current
-          ? await adapterRef.current.saveSite({ boardOrder: payloadOrder })
-          : await saveSiteRemote({ boardOrder: payloadOrder });
+        const saved = await adapterRef.current.saveSite({ boardOrder: payloadOrder });
         confirmedServerBoardOrderRef.current = saved.boardOrder;
         confirmedBoardOrderRef.current = nextOrder.slice();
         if (orderRevisionRef.current === rev) {
@@ -1395,18 +1377,9 @@ export const App: React.FC<AppProps> = ({
                   return;
                 }
               }
-              const adapterWithDeleted = adapterRef.current as
-                | (WorkspaceAdapter & { getLastDeletedBoard?: (id: string) => BoardDocument | null })
-                | undefined;
               const boardToRestore =
-                delFlight?.latestBoard ??
-                adapterWithDeleted?.getLastDeletedBoard?.(restoredBoard.id) ??
-                restoredBoard;
-              if (adapterRef.current) {
-                await adapterRef.current.restoreBoard(boardToRestore);
-              } else {
-                await restoreBoardRemote(boardToRestore);
-              }
+                delFlight?.latestBoard ?? adapterRef.current.getLastDeletedBoard?.(restoredBoard.id) ?? restoredBoard;
+              await adapterRef.current.restoreBoard(boardToRestore);
               if (boardToRestore !== restoredBoard) {
                 setWorkspace(prev => {
                   if (!prev) return prev;
@@ -1646,7 +1619,7 @@ export const App: React.FC<AppProps> = ({
     const startedFromOverlay = overlayKindRef.current;
     await runCapture(async () => {
       const input = { dataUrl: await fileToDataUrl(file), caption };
-      const created = adapterRef.current ? await adapterRef.current.pasteImage(input) : await pasteImageRemote(input);
+      const created = await adapterRef.current.pasteImage(input);
       prependInboxItem(created);
       markFreshCaptured(created.id);
       onSuccess?.();
@@ -1658,7 +1631,7 @@ export const App: React.FC<AppProps> = ({
   };
 
   const handlePasteObsidianLink = (text: string, fromInbox = false) => runCapture(async () => {
-    if (!adapter?.resolveVaultNoteLink) throw new Error('Open this board in Obsidian to link a vault note.');
+    if (!adapter.resolveVaultNoteLink) throw new Error('Open this board in Obsidian to link a vault note.');
     if (!activeBoard) throw new Error('Open a board before linking a vault note.');
     const { id } = activeBoard;
     const result = await adapter.resolveVaultNoteLink(text, id);
@@ -1689,7 +1662,7 @@ export const App: React.FC<AppProps> = ({
       return added;
     }
     return runCapture(async () => {
-      const created = adapter ? await adapter.captureUrl(url) : await captureUrlRemote(url);
+      const created = await adapter.captureUrl(url);
       prependInboxItem(created);
       markFreshCaptured(created.id);
       popInboxReaction('capture-url');
@@ -1711,9 +1684,7 @@ export const App: React.FC<AppProps> = ({
       let boardToResave: BoardDocument | null = null;
       await enqueueBoardOp(boardId, async () => {
         const revBefore = boardRevisionRef.current.get(boardId) ?? 0;
-        const res = adapterRef.current
-          ? await adapterRef.current.promoteInbox(inboxItemId, boardId, x, y)
-          : await promoteInboxRemote(inboxItemId, boardId, x, y);
+        const res = await adapterRef.current.promoteInbox(inboxItemId, boardId, x, y);
         const revAfter = boardRevisionRef.current.get(boardId) ?? 0;
 
         if (revAfter === revBefore) {
@@ -1867,11 +1838,7 @@ export const App: React.FC<AppProps> = ({
   const handleDeleteInbox = async (inboxItemId: string) => {
     if (!editable || !beginBusyAction()) return;
     try {
-      if (adapterRef.current) {
-        await adapterRef.current.deleteInboxItem(inboxItemId);
-      } else {
-        await deleteInboxItemRemote(inboxItemId);
-      }
+      await adapterRef.current.deleteInboxItem(inboxItemId);
       sessionCapturedIdsRef.current = consumeSessionCaptured(sessionCapturedIdsRef.current, inboxItemId).next;
       setWorkspace(prev => {
         if (!prev) return prev;
@@ -1904,9 +1871,7 @@ export const App: React.FC<AppProps> = ({
         published: false,
         ...(newBoardTargetProject !== '.' ? { projectKey: newBoardTargetProject } : {}),
       };
-      const created = adapterRef.current
-        ? await adapterRef.current.createBoard(createPayload)
-        : await createBoardRemote(createPayload);
+      const created = await adapterRef.current.createBoard(createPayload);
       if (!confirmedBoardOrderRef.current.includes(created.slug)) {
         confirmedBoardOrderRef.current = [...confirmedBoardOrderRef.current, created.slug];
       }
@@ -2012,18 +1977,12 @@ export const App: React.FC<AppProps> = ({
 
       await enqueueBoardOp(boardId, async () => {
         try {
-          if (adapterRef.current) {
-            await adapterRef.current.deleteBoard(boardId);
-            const adapterWithDeleted = adapterRef.current as WorkspaceAdapter & {
-              getLastDeletedBoard?: (id: string) => BoardDocument | null;
-            };
-            const latestDisk = adapterWithDeleted.getLastDeletedBoard?.(boardId) ?? null;
-            if (latestDisk) {
-              flight.latestBoard = latestDisk;
-              undoEntry.board = latestDisk;
-            }
-          } else {
-            await deleteBoardRemote(boardId);
+          const storage = adapterRef.current;
+          await storage.deleteBoard(boardId);
+          const latestDisk = storage.getLastDeletedBoard?.(boardId);
+          if (latestDisk) {
+            flight.latestBoard = latestDisk;
+            undoEntry.board = latestDisk;
           }
           flight.succeeded = true;
           if (!flight.cancelledByUndo) {
@@ -2079,10 +2038,10 @@ export const App: React.FC<AppProps> = ({
     void projectRevision;
     const boards = workspace?.boards ?? [];
     const defaultTitle = workspace?.site.title || 'Workspace';
-    const extraProjects = adapter?.listProjects?.() ?? [];
+    const extraProjects = adapter.listProjects?.() ?? [];
     return groupBoardsByProject(
       boards,
-      board => adapter?.getBoardProjectKey?.(board.id) ?? '.',
+      board => adapter.getBoardProjectKey?.(board.id) ?? '.',
       defaultTitle,
       'Storyboard',
       extraProjects,
@@ -2092,7 +2051,7 @@ export const App: React.FC<AppProps> = ({
   const activeBoardProjectKey: ProjectKey | null = useMemo(() => {
     void projectRevision;
     if (!activeBoard) return null;
-    return adapter?.getBoardProjectKey?.(activeBoard.id) ?? '.';
+    return adapter.getBoardProjectKey?.(activeBoard.id) ?? '.';
   }, [activeBoard?.id, adapter, projectRevision]);
 
   // Keep activeProjectKey aligned only when the active board or its own project changes
@@ -2104,7 +2063,7 @@ export const App: React.FC<AppProps> = ({
 
   // Live Obsidian Vault rename sync: keep linked local .md cards updated when renamed in Obsidian
   useEffect(() => {
-    if (!adapter?.subscribeVaultRename) return;
+    if (!adapter.subscribeVaultRename) return;
     return adapter.subscribeVaultRename((oldPath, newPath) => {
       const current = workspaceRef.current;
       if (!current) return;
@@ -2139,7 +2098,7 @@ export const App: React.FC<AppProps> = ({
 
   const handleCreateProject = useCallback(
     async (name: string) => {
-      if (!adapter?.createProject) return;
+      if (!adapter.createProject) return;
       try {
         const createdKey = await adapter.createProject(name);
         setProjectRevision(v => v + 1);
@@ -2158,7 +2117,7 @@ export const App: React.FC<AppProps> = ({
       const clean = nextTitle.trim();
       if (!clean || !editable) return;
       try {
-        if (adapter?.renameBoardFile) {
+        if (adapter.renameBoardFile) {
           await flushBoardSave(boardId);
           const updated = await adapter.renameBoardFile(boardId, clean);
           redoStackRef.current = clearRedoForBoard(redoStackRef.current, boardId);
@@ -2189,7 +2148,7 @@ export const App: React.FC<AppProps> = ({
 
   const handleMoveBoardToProject = useCallback(
     async (boardId: string, targetProject: ProjectKey) => {
-      if (!adapter?.moveBoardToProject) return;
+      if (!adapter.moveBoardToProject) return;
       try {
         await flushBoardSave(boardId);
         await adapter.moveBoardToProject(boardId, targetProject);
@@ -2209,7 +2168,7 @@ export const App: React.FC<AppProps> = ({
 
   const handleRevealBoard = useCallback(
     async (boardId: string) => {
-      if (!adapter?.revealBoardInVault) return;
+      if (!adapter.revealBoardInVault) return;
       const ok = await adapter.revealBoardInVault(boardId);
       if (ok) popToast('Revealed .storyboard.md in Vault');
     },
@@ -2251,7 +2210,7 @@ export const App: React.FC<AppProps> = ({
   );
 
   const handlePickVaultFile = useCallback(async () => {
-    if (!adapter?.pickVaultFile || !editable || !displayedActiveBoard) return;
+    if (!adapter.pickVaultFile || !editable || !displayedActiveBoard) return;
     const chosen = await adapter.pickVaultFile();
     if (chosen) {
       linkVaultPathsToActiveBoard([chosen]);
@@ -2260,7 +2219,7 @@ export const App: React.FC<AppProps> = ({
 
   const handleDropVaultFiles = useCallback(
     (dataTransfer: DataTransfer | null, worldPos: { x: number; y: number }) => {
-      if (!adapter?.resolveDroppedVaultFiles || !editable || !displayedActiveBoard) return;
+      if (!adapter.resolveDroppedVaultFiles || !editable || !displayedActiveBoard) return;
       const paths = adapter.resolveDroppedVaultFiles(dataTransfer, displayedActiveBoard.id);
       if (paths.length > 0) {
         linkVaultPathsToActiveBoard(paths, worldPos);
@@ -2269,7 +2228,7 @@ export const App: React.FC<AppProps> = ({
     [adapter, editable, displayedActiveBoard, linkVaultPathsToActiveBoard],
   );
 
-  const handleOpenVaultFile = useMemo(() => adapter?.openVaultFile?.bind(adapter), [adapter]);
+  const handleOpenVaultFile = useMemo(() => adapter.openVaultFile?.bind(adapter), [adapter]);
 
   if (loadError) {
     return (
@@ -2305,9 +2264,7 @@ export const App: React.FC<AppProps> = ({
     const liveBoard = current.boards.find(b => b.id === board.id) ?? board;
     if (!liveBoard.items.some(i => i.id === itemId)) return;
 
-    const demoteFn = adapterRef.current
-      ? adapterRef.current.demoteToInbox?.bind(adapterRef.current)
-      : demoteToInboxRemote;
+    const demoteFn = adapterRef.current.demoteToInbox?.bind(adapterRef.current);
     if (!demoteFn) {
       removeNode(liveBoard, itemId);
       return;
@@ -2405,10 +2362,10 @@ export const App: React.FC<AppProps> = ({
   );
 
   // In an embedded workspace Obsidian also treats landmark labels as hover hints.
-  const embedded = Boolean(adapter);
+  const embedded = Boolean(providedAdapter);
   const withProviders = (shell: React.ReactNode) => (
     <TooltipHostProvider mode={embedded ? 'obsidian' : 'web'}>
-      <AssetResolverProvider resolver={adapter?.resolveAssetUrl}>{shell}</AssetResolverProvider>
+      <AssetResolverProvider resolver={adapter.resolveAssetUrl}>{shell}</AssetResolverProvider>
     </TooltipHostProvider>
   );
 
@@ -2534,11 +2491,11 @@ export const App: React.FC<AppProps> = ({
         boardTabsRef={boardTabsRef}
         tabDrag={tabDrag}
         onStartTabDrag={startTabDrag}
-        onCreateProject={adapter?.createProject ? handleCreateProject : undefined}
+        onCreateProject={adapter.createProject ? handleCreateProject : undefined}
         onRenameBoard={handleRenameBoard}
-        onMoveBoardToProject={adapter?.moveBoardToProject ? handleMoveBoardToProject : undefined}
-        onRevealBoard={adapter?.revealBoardInVault ? handleRevealBoard : undefined}
-        onOpenAsMarkdown={adapter?.openAsMarkdown ? id => adapter.openAsMarkdown?.(id) : undefined}
+        onMoveBoardToProject={adapter.moveBoardToProject ? handleMoveBoardToProject : undefined}
+        onRevealBoard={adapter.revealBoardInVault ? handleRevealBoard : undefined}
+        onOpenAsMarkdown={adapter.openAsMarkdown ? id => adapter.openAsMarkdown?.(id) : undefined}
         onTogglePublished={
           showPublishState
             ? target => {
@@ -2549,7 +2506,7 @@ export const App: React.FC<AppProps> = ({
             : undefined
         }
         onDeleteBoard={handleDeleteBoard}
-        getBoardFilePath={adapter?.getBoardFilePath ? id => adapter.getBoardFilePath?.(id) ?? null : undefined}
+        getBoardFilePath={adapter.getBoardFilePath ? id => adapter.getBoardFilePath?.(id) ?? null : undefined}
       />
       )}
 
@@ -2563,7 +2520,7 @@ export const App: React.FC<AppProps> = ({
         <StoryboardCanvas
           board={displayedActiveBoard}
           openingSize={openingSize}
-          layoutCache={adapter?.getLayoutCache?.() ?? null}
+          layoutCache={adapter.getLayoutCache?.() ?? null}
           embedded={embedded}
           editable={editable}
           selectedItemId={selectedContext.item?.id ?? null}
@@ -2737,10 +2694,10 @@ export const App: React.FC<AppProps> = ({
           }
           onCycleVerdict={(nodeId, next) => changeStamp(displayedActiveBoard.id, nodeId, next)}
           onToggleInbox={() => dispatchInteraction({ type: 'TOGGLE_INBOX', editable })}
-          onPickVaultFile={adapter?.pickVaultFile ? () => void handlePickVaultFile() : undefined}
-          onDropVaultFiles={adapter?.resolveDroppedVaultFiles ? handleDropVaultFiles : undefined}
+          onPickVaultFile={adapter.pickVaultFile ? () => void handlePickVaultFile() : undefined}
+          onDropVaultFiles={adapter.resolveDroppedVaultFiles ? handleDropVaultFiles : undefined}
           onOpenVaultFile={handleOpenVaultFile}
-          vaultFileExists={adapter?.vaultFileExists}
+          vaultFileExists={adapter.vaultFileExists}
         />
       ) : (
         <div className="sb-boot-screen">

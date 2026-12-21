@@ -262,6 +262,7 @@ export function createObsidianVaultAdapter(
       | 'revalidateWorkspace'
       | 'getLayoutCache'
       | 'onSaveSuperseded'
+      | 'getLastDeletedBoard'
       | 'demoteToInbox'
       | 'resolveAssetUrl'
       | 'openAsMarkdown'
@@ -277,7 +278,6 @@ export function createObsidianVaultAdapter(
     >
   > & {
     getBoardIdForFilePath(filePath: string): string | null;
-    getLastDeletedBoard(boardId: string): BoardDocument | null;
     getCorruptBoards(): CorruptBoardNotice[];
     setSingleFilePath?(nextPath: string): void;
   } {
