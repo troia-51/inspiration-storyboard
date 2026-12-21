@@ -21,7 +21,9 @@ export function isEventOwnedByShell(shell: HTMLElement | null, e: Event): boolea
 }
 
 export function isEditingTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
+  const node = target as Node | null;
+  // Text nodes may belong to a different Obsidian window.
+  const el = node?.nodeType === 3 ? node.parentElement : target as HTMLElement | null;
   if (!el) return false;
   return (
     el.tagName === 'INPUT' ||

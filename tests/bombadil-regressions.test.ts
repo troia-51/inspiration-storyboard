@@ -634,7 +634,7 @@ describe('Bombadil · workspace state machine', () => {
     let editor = INITIAL_INTERACTION_STATE;
     let reader = INITIAL_INTERACTION_STATE;
     let undo: { before: BoardDocument; deleted: DeletedTarget } | undefined;
-    const tools = shuffle(random, ['pan', 'connect', 'stamp', 'pen', 'ellipse', 'rect', 'arrow', 'erase'] as const);
+    const tools = shuffle(random, ['pan', 'connect', 'pen', 'ellipse', 'rect', 'arrow', 'erase'] as const);
     const steps = machineSteps(random);
     expect(steps).toHaveLength(120);
 

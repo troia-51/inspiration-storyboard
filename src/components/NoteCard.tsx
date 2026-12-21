@@ -139,7 +139,6 @@ export const AINoteView: React.FC<AINoteProps> = ({
 interface JudgmentNoteProps {
   note: JudgmentNoteCard;
   editable: boolean;
-  measureOnLayout?: boolean;
   selected?: boolean;
   connectingFrom?: boolean;
   onPointerDown?: (e: React.PointerEvent, onTap?: () => void) => void;
@@ -153,7 +152,6 @@ interface JudgmentNoteProps {
 export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({
   note,
   editable,
-  measureOnLayout = false,
   selected = false,
   connectingFrom = false,
   onPointerDown,

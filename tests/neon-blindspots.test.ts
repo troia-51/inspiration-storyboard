@@ -252,7 +252,7 @@ describe('local editor', () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Disk full' }, { status: 500 })));
     await act(async () => app.canvas().onToggleInbox());
     const panel = await mount(InboxPanel, () => app.one(InboxPanel));
-    const field = () => panel.one('input', input => input.type === 'url');
+    const field = () => panel.one('input', input => input.id === 'sb-url-input');
     const url = 'https://example.test/retry';
     await change(field(), url);
     await submit(panel.one('form'));
@@ -476,7 +476,7 @@ describe('Inbox pocket', () => {
       expect(markup.replace(/<[^>]+>/g, ' ')).not.toMatch(/PRIVATE INBOX|NEVER PUBLISHED|[A-Z]{3,}\s+[A-Z]{3,}/);
     };
     expectCompact();
-    expect(field().type).toBe('url');
+    expect(field()).toMatchObject({ type: 'text', inputMode: 'url' });
     await change(field(), '  ');
     expect(add().disabled).toBe(true);
     await submit(panel.one('form'));
@@ -968,9 +968,8 @@ describe('canvas controls and node events', () => {
     expect(capture).not.toHaveBeenCalled();
   });
 
-  it('does not stamp and save a card on a secondary click', async () => {
+  it('leaves the card verdict unchanged and skips saving on a secondary click', async () => {
     const canvas = await mountedCanvas();
-    await canvas.press('k');
     const right = { ...canvas.point(150), button: 2, buttons: 2 };
     await act(async () => canvas.one(SourceCard).onPointerDown!(right));
     expect(canvas.app.canvas().board.items[0].verdict).toBe('none');
@@ -1480,8 +1479,8 @@ describe('late completions and empty workspaces', () => {
     const panel = await mount(InboxPanel, () => app.one(InboxPanel));
     const image = panel.one('label', l => l.className === 'sb-pocket-upload');
     await act(async () => image.onClick?.({} as React.MouseEvent<HTMLLabelElement>));
-    const caption = () => panel.one('input', input => input.type === 'text');
-    expect(panel.all('input').some(input => input.type === 'text'),
+    const caption = () => panel.one('input', input => input.className === 'sb-pocket-caption-input');
+    expect(panel.all('input').some(input => input.className === 'sb-pocket-caption-input'),
       'The Image control should make the optional caption reachable before upload').toBe(true);
     await change(caption(), 'Screenshot title');
     const file = panel.one('input', input => input.type === 'file');

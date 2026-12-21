@@ -8,6 +8,7 @@ import {
   Setting,
   TFile,
   TFolder,
+  type ViewState,
   WorkspaceLeaf,
   normalizePath,
   requestUrl,
@@ -33,6 +34,14 @@ import {
   type VaultFileLike,
 } from './vaultAdapter';
 import { resolveDroppedVaultFilesFromObsidian } from './vaultDrop';
+import { captureVaultNoteSnapshotFromObsidian } from './vaultNoteCapture';
+
+function normalizeVaultFilePath(raw: string): string {
+  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  if (!cleaned) return '';
+  const path = normalizePath(cleaned);
+  return !path || path === '.' ? '' : path;
+}
 
 function openVaultFilePicker(app: Plugin['app']): Promise<string | null> {
   if (typeof FuzzySuggestModal !== 'function') return Promise.resolve(null);
@@ -120,10 +129,12 @@ export default class InspirationStoryboardPlugin extends Plugin {
   private createStoryboardQueue: Promise<void> = Promise.resolve();
   private creationSequence = 0;
   private unloaded = false;
+  private unpatchSetViewState?: () => void;
 
   async onload(): Promise<void> {
     this.unloaded = false;
     this.settings = mergeSettings(await this.loadData());
+    if (this.unloaded) return;
 
     const pluginDir = normalizePath(`${this.app.vault.configDir}/plugins/${this.manifest.id}`);
     const rubberHoseBasePath = this.app.vault.adapter.getResourcePath(
@@ -139,6 +150,7 @@ export default class InspirationStoryboardPlugin extends Plugin {
       (leaf: WorkspaceLeaf) =>
         new StoryboardView(leaf, host, rubberHoseBasePath, resolveRubberHoseUrl),
     );
+    this.patchSetViewState();
 
     this.addRibbonIcon('layout-grid', 'Create new Storyboard', () => {
       void this.createAndOpenNewStoryboard();
@@ -215,14 +227,24 @@ export default class InspirationStoryboardPlugin extends Plugin {
 
     this.registerEvent(
       this.app.workspace.on('file-open', file => {
-        const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
-        const leaf = activeView?.leaf;
-        if (leaf) {
-          this.attachMarkdownToggleAction(leaf);
+        if (this.unloaded || !(file instanceof TFile)) return;
+        const workspace = this.app.workspace;
+        const activeView = workspace.getActiveViewOfType(MarkdownView);
+        if (activeView?.file?.path === file.path) {
+          // An explicit Markdown open in this tab must leave its siblings alone.
+          this.attachMarkdownToggleAction(activeView.leaf);
+          void this.maybeInterceptStoryboardFile(file, activeView.leaf);
+          return;
         }
-        if (!file || !(file instanceof TFile)) return;
-        if (!leaf || activeView.file?.path !== file.path) return;
-        void this.maybeInterceptStoryboardFile(file, leaf);
+
+        // The explorer can own focus, or a background tab can open behind another note.
+        const leaves = new Set([workspace.getMostRecentLeaf?.(), ...workspace.getLeavesOfType('markdown')]);
+        for (const leaf of leaves) {
+          if (!leaf || leaf.isDeferred || !(leaf.view instanceof MarkdownView) ||
+              leaf.view.file?.path !== file.path || this.markdownOverrideByLeaf.get(leaf) === file.path) continue;
+          this.attachMarkdownToggleAction(leaf);
+          void this.maybeInterceptStoryboardFile(file, leaf);
+        }
       }),
     );
 
@@ -272,10 +294,21 @@ export default class InspirationStoryboardPlugin extends Plugin {
         }),
       );
     }
+
+    if (typeof this.app.workspace.onLayoutReady === 'function') {
+      this.app.workspace.onLayoutReady(() => {
+        if (this.unloaded || !this.settings.autoOpenStoryboardMarkdown) return;
+        this.app.workspace.iterateAllLeaves?.(leaf => {
+          void this.restoreMarkdownLeaf(leaf).catch(error => this.reportError('open storyboard', error));
+        });
+      });
+    }
   }
 
   onunload(): void {
     this.unloaded = true;
+    this.unpatchSetViewState?.();
+    this.unpatchSetViewState = undefined;
     this.vaultRenameListeners.clear();
     this.internalWrites.clear();
     this.boardCache.clear();
@@ -286,6 +319,71 @@ export default class InspirationStoryboardPlugin extends Plugin {
     this.internalWrites.delete(path);
     const id = this.boardCache.invalidatePath(path);
     if (id) this.layoutCache.evict(id);
+  }
+
+  private patchSetViewState(): void {
+    this.unpatchSetViewState?.();
+    this.unpatchSetViewState = undefined;
+    const prototype = WorkspaceLeaf?.prototype;
+    if (typeof prototype?.setViewState !== 'function') return;
+    const original = prototype.setViewState;
+    let activePlugin: InspirationStoryboardPlugin | undefined = this;
+    const wrapped: WorkspaceLeaf['setViewState'] = function (this: WorkspaceLeaf, viewState, ...rest) {
+      try {
+        if (activePlugin && !activePlugin.unloaded) {
+          const leafApp = (this as { app?: unknown; view?: { app?: unknown } }).app ?? this.view?.app;
+          if (!leafApp || leafApp === activePlugin.app) {
+            viewState = activePlugin.storyboardViewState(this, viewState) ?? viewState;
+          }
+        }
+      } catch {
+        // Detection must never block Obsidian's native navigation.
+      }
+      return original.call(this, viewState, ...rest);
+    };
+    prototype.setViewState = wrapped;
+    this.unpatchSetViewState = () => {
+      // Another plugin may still call this wrapper after we unload.
+      activePlugin = undefined;
+      if (prototype.setViewState === wrapped) prototype.setViewState = original;
+    };
+  }
+
+  private storyboardViewState(
+    leaf: WorkspaceLeaf,
+    viewState: ViewState,
+    source: 'navigation' | 'restore' = 'navigation',
+  ): ViewState | undefined {
+    if (typeof viewState?.type !== 'string') return;
+    if (viewState.type !== 'markdown') {
+      if (source === 'navigation') this.markdownOverrideByLeaf.delete(leaf);
+      return;
+    }
+    const file = viewState.state?.file;
+    if (typeof file !== 'string') return;
+    const filePath = normalizeVaultFilePath(file);
+    if (!filePath) return;
+    const override = this.markdownOverrideByLeaf.get(leaf);
+    if (override === filePath) return;
+    if (source === 'navigation' && override !== undefined) this.markdownOverrideByLeaf.delete(leaf);
+    if (!this.settings.autoOpenStoryboardMarkdown || !this.isStoryboardFileSync(filePath)) return;
+    return { ...viewState, type: VIEW_TYPE_STORYBOARD, state: { file: filePath, filePath } };
+  }
+
+  private async restoreMarkdownLeaf(leaf: WorkspaceLeaf): Promise<void> {
+    if (leaf.isDeferred) {
+      const state = this.storyboardViewState(leaf, leaf.getViewState?.(), 'restore');
+      if (state) {
+        state.active = leaf === this.app.workspace.activeLeaf;
+        await leaf.setViewState(state);
+      }
+      return;
+    }
+    if (!(leaf.view instanceof MarkdownView)) return;
+    const file = leaf.view.file;
+    if (!file || this.markdownOverrideByLeaf.get(leaf) === file.path || !this.isStoryboardFileSync(file)) return;
+    this.attachMarkdownToggleAction(leaf);
+    await this.maybeInterceptStoryboardFile(file, leaf);
   }
 
   public async persistSettings(next: ObsidianStoryboardSettings): Promise<void> {
@@ -386,6 +484,8 @@ export default class InspirationStoryboardPlugin extends Plugin {
       pickVaultFile: (): Promise<string | null> => openVaultFilePicker(this.app),
       resolveDroppedVaultFiles: (dataTransfer, currentBoardPath) =>
         resolveDroppedVaultFilesFromObsidian(this.app, dataTransfer, currentBoardPath),
+      resolveVaultNoteLink: (rawInput, currentBoardPath) =>
+        captureVaultNoteSnapshotFromObsidian(this.app, rawInput, currentBoardPath),
       openVaultFile: async (vaultPath: string): Promise<void> => {
         const clean = normalizePath(vaultPath);
         const found = this.app.vault.getAbstractFileByPath(clean);
@@ -489,8 +589,12 @@ export default class InspirationStoryboardPlugin extends Plugin {
     };
   }
 
-  private isStoryboardFileSync(file: TFile): boolean {
-    return isStoryboardMarkdownPath(file.path) ||
+  private isStoryboardFileSync(target: string | TFile): boolean {
+    const path = normalizeVaultFilePath(typeof target === 'string' ? target : target.path);
+    if (!path) return false;
+    if (isStoryboardMarkdownPath(path)) return true;
+    const file = typeof target === 'string' ? this.app?.vault?.getAbstractFileByPath?.(path) : target;
+    return file instanceof TFile &&
       this.app?.metadataCache?.getFileCache?.(file)?.frontmatter?.['storyboard-plugin'] === 'parsed';
   }
 
@@ -559,12 +663,7 @@ export default class InspirationStoryboardPlugin extends Plugin {
     const file = view.file;
     const existing = view.containerEl.querySelector('[data-sb-open-storyboard]');
 
-    const isSb =
-      Boolean(file) &&
-      (isStoryboardMarkdownPath(file!.path) ||
-        this.app.metadataCache.getFileCache(file!)?.frontmatter?.['storyboard-plugin'] === 'parsed');
-
-    if (!isSb) {
+    if (!file || !this.isStoryboardFileSync(file)) {
       existing?.remove?.();
       return;
     }

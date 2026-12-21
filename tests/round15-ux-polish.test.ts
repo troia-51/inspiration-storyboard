@@ -284,10 +284,18 @@ describe('Round 15 · pointer, keyboard and tool boundaries', () => {
     }
   });
 
+  it('keeps verdict edits on the card without a toolbar stamp', async () => {
+    const { saved } = web();
+    await render(createElement(App));
+    expect(all('button[aria-label="Keep or reject stamp"]')).toHaveLength(0);
+    await click(one('[data-source-plunger="b"]'));
+    expect(saved().items.find(item => item.id === 'b')?.verdict).toBe('keep');
+  });
+
   it.each([
     ['pen', 'Redline pen'], ['ellipse', 'Sketch circle'], ['rect', 'Sketch box'],
     ['arrow', 'Sketch arrow'], ['erase', 'Eraser'], ['pan', 'Pan canvas'],
-    ['connect', 'Draw curved arrow'], ['stamp', 'Keep or reject stamp'],
+    ['connect', 'Draw curved arrow'],
   ])('unmounts all quick peels and plungers while using %s', async (tool, name) => {
     const { writes } = web();
     await render(createElement(App));

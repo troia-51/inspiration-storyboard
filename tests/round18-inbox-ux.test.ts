@@ -522,7 +522,7 @@ describe('Round 18 · Inbox in the editor', () => {
     const upload = 'Upload screenshot or image (or press ⌘V anywhere)';
     const controls = 'button, input, label';
     expect([...panel.querySelectorAll(controls)].map(c => c.getAttribute('aria-label'))).toEqual([
-      'Close inbox', 'Paste X, GitHub, or Pinterest URL to capture', 'Capture URL into Inbox', upload,
+      'Close inbox', 'Paste an X, GitHub, Pinterest or Obsidian link', 'Capture URL into Inbox', upload,
       upload, 'Optional image caption', 'Pin Paper study onto current board', 'Delete Paper study',
     ]);
     expect(panel.querySelectorAll('.sb-pocket-grip circle')).toHaveLength(6);

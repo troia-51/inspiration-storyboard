@@ -16,7 +16,7 @@ const pink = { boardId: 'ideas', noteKind: 'judgment', noteId: 'take' } as const
 const note: OverlaySurface = { kind: 'note', target: pink };
 const panels: OverlaySurface[] = [evidence, note, { kind: 'inbox' }, { kind: 'new-board' }];
 const connecting: WorkspaceInteractionState = { ...initial, tool: 'connect', connectFromId: 'post' };
-const editTools = ['pen', 'stamp', 'connect'] as const;
+const editTools = ['pen', 'connect'] as const;
 
 describe('exclusive workspace overlays', () => {
   it('starts on the canvas with no evidence or connection selected', () => {
@@ -123,7 +123,7 @@ describe('Escape, board switches and node deletion', () => {
     expect(cancelled).toEqual({ ...initial, tool: 'connect' });
     expect(reduce(cancelled, escape)).toEqual(initial);
     expect(reduce(initial, escape)).toBe(initial);
-    for (const tool of ['pan', 'pen', 'stamp'] as const) {
+    for (const tool of ['pan', 'pen'] as const) {
       expect(reduce({ ...initial, tool }, escape)).toEqual(initial);
     }
   });
@@ -196,7 +196,7 @@ describe('tool selection and connections', () => {
     expect(reduce(pending, connect)).toEqual(connecting);
     expect(reduce(pending, { type: 'SET_CONNECT_FROM', nodeId: null })).toEqual(ready);
     expect(reduce(pending, { type: 'COMPLETE_CONNECTION' })).toEqual(initial);
-    for (const tool of ['select', 'pan', 'pen', 'stamp'] as const) {
+    for (const tool of ['select', 'pan', 'pen'] as const) {
       expect(reduce(pending, { type: 'SET_TOOL', tool })).toEqual({ ...initial, tool });
     }
   });
@@ -307,7 +307,6 @@ describe('canvas shortcuts', () => {
     ['v', { kind: 'action', action: { type: 'SET_TOOL', tool: 'select' } }, false],
     ['h', { kind: 'action', action: { type: 'SET_TOOL', tool: 'pan' } }, false],
     ['p', { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'pen', editable: true } }, true],
-    ['k', { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'stamp', editable: true } }, true],
     ['a', { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'connect', editable: true } }, true],
     ['i', { kind: 'action', action: { type: 'TOGGLE_INBOX', editable: true } }, true],
   ];
@@ -334,12 +333,12 @@ describe('canvas shortcuts', () => {
   });
 
   it('does not capture typing, modified single keys or unrelated keys', () => {
-    for (const key of 'vhpkaif+=-') {
+    for (const key of 'vhpaif+=-') {
       expect(shortcut({ key }, typing)).toBeNull();
       for (const modifier of ['metaKey', 'ctrlKey', 'altKey']) {
         expect(shortcut({ key, [modifier]: true }, canvas)).toBeNull();
       }
     }
-    for (const key of ['x', 'Delete', 'Tab', 'ArrowLeft']) expect(shortcut({ key }, canvas)).toBeNull();
+    for (const key of ['k', 'K', 'x', 'Delete', 'Tab', 'ArrowLeft']) expect(shortcut({ key }, canvas)).toBeNull();
   });
 });

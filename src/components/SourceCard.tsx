@@ -253,6 +253,14 @@ export const SourceCard: React.FC<SourceCardProps> = ({
               )}
             </div>
             <p className="vault-note-path">{item.vaultLink.path}</p>
+            {item.description && <p className="vault-note-excerpt">{item.description}</p>}
+            {item.tags.length > 0 && (
+              <div className="vault-note-tags">
+                {item.tags.slice(0, 3).map((tag, i) => (
+                  <span key={i} className="vault-note-tag">{tag.startsWith('#') ? tag : '#' + tag}</span>
+                ))}
+              </div>
+            )}
             {item.notes && <p className="generic-card-note">{item.notes}</p>}
           </div>
         ) : (

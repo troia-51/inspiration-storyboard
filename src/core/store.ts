@@ -328,6 +328,7 @@ export function addVaultLinkItem(
   rawVaultPath: string,
   pos: Position,
   createdAt = new Date().toISOString(),
+  snapshot?: Partial<Pick<CanvasItem, 'title' | 'description' | 'tags'>>,
 ): { board: BoardDocument; item: CanvasItem | null } {
   const cleanPath = normalizeVaultLinkPath(rawVaultPath);
   if (!cleanPath || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
@@ -337,9 +338,10 @@ export function addVaultLinkItem(
   const item: CanvasItem = {
     id,
     sourceKind: 'other',
-    title: fileTitleFromVaultPath(cleanPath),
+    title: snapshot?.title?.trim() ? snapshot.title : fileTitleFromVaultPath(cleanPath),
+    ...(snapshot?.description && { description: snapshot.description }),
     vaultLink: { path: cleanPath },
-    tags: [],
+    tags: snapshot?.tags?.slice() ?? [],
     createdAt,
     verdict: 'none',
     x: pos.x,

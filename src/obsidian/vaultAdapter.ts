@@ -4,6 +4,7 @@ import { orderBoards } from '../core/boardOrder';
 import {
   fileStampFromStat, stampsEqual, type BoardLayoutCache, type StoryboardBoardCache,
 } from '../core/storyboardBoardCache';
+import type { VaultNoteCaptureResult } from '../core/obsidianLinkParser';
 import {
   isValidProjectKey,
   normalizeVaultFolder,
@@ -68,6 +69,7 @@ export interface ObsidianVaultHost {
   revealFile?(filePath: string): Promise<boolean>;
   pickVaultFile?(): Promise<string | null>;
   resolveDroppedVaultFiles?(dataTransfer: DataTransfer | null, currentBoardPath?: string | null): string[];
+  resolveVaultNoteLink?(rawInput: string, currentBoardPath?: string | null): Promise<VaultNoteCaptureResult>;
   openVaultFile?(vaultPath: string): Promise<void>;
   subscribeVaultRename?(listener: (oldPath: string, newPath: string) => void): () => void;
 }
@@ -982,6 +984,9 @@ export function createObsidianVaultAdapter(
     pickVaultFile: host.pickVaultFile ? () => host.pickVaultFile!() : undefined,
     resolveDroppedVaultFiles: host.resolveDroppedVaultFiles
       ? (dt, activeBoardId) => host.resolveDroppedVaultFiles!(dt, activeBoardId ? entries.get(activeBoardId)?.filePath ?? null : null)
+      : undefined,
+    resolveVaultNoteLink: host.resolveVaultNoteLink
+      ? (raw, id) => host.resolveVaultNoteLink!(raw, id ? entries.get(id)?.filePath ?? null : null)
       : undefined,
     openVaultFile: host.openVaultFile ? path => host.openVaultFile!(path) : undefined,
     vaultFileExists: path => Boolean(host.getFileByPath(path)),
