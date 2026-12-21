@@ -99,7 +99,7 @@ export function NoteInspector({
           )}
         </div>
         <div className="sb-note-head-actions">
-          {editable && onDelete && (
+          {noteKind === 'ai' && editable && onDelete && (
             <button
               type="button" className="sb-source-remove-btn" data-note-remove
               aria-label="Remove from board (⌘Z to undo)" title="Remove from board (⌘Z to undo)"

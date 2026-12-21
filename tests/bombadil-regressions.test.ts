@@ -558,7 +558,7 @@ describe('Bombadil · mounted App', () => {
           expected = 'inbox';
           break;
         case 'note':
-          await click(`[data-note-open="${slug}${pick(random, ['-ai', '-pink'])}"]`);
+          await click(pick(random, [`[data-note-open="${slug}-ai"]`, `[data-node-id="${slug}-pink"]`]));
           expected = 'note';
           break;
         case 'linked-card':

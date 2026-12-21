@@ -42,6 +42,7 @@ import { CanvasTextLayer, type CanvasTextLayerProps } from './CanvasTextLayer';
 import type { FreeTextControllerHandle } from './useFreeTextController';
 import { SourceCard } from './SourceCard';
 import { AINoteView, JudgmentNoteView } from './NoteCard';
+import { NoteContextMenu, type CopiedNote } from './NoteContextMenu';
 import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
 
 interface Viewport {
@@ -92,7 +93,7 @@ interface StoryboardCanvasProps {
   onUpdateConnectionLabel: (connId: string, label: string) => void;
   onUpdateConnectionBend?: (connId: string, bend?: [number, number]) => void;
   onDeleteConnection: (connId: string) => void;
-  onAddJudgmentNote: (x: number, y: number) => void;
+  onAddJudgmentNote: (x: number, y: number, initial?: Partial<CopiedNote>) => void;
   onUpdateJudgmentNote: (noteId: string, text: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onDemoteItem?: (itemId: string) => void;
@@ -254,6 +255,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const toolbarLabelId = useId();
   const inkGroupLabelId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [noteCtxMenu, setNoteCtxMenu] = useState<{ boardId: string; noteId: string; x: number; y: number } | null>(null);
+  const closeNoteCtxMenu = useCallback(() => setNoteCtxMenu(null), []);
+  const copiedNoteRef = useRef<CopiedNote | null>(null);
   const worldRef = useRef<HTMLDivElement | null>(null);
   const freeTextRef = useRef<FreeTextControllerHandle | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
@@ -432,6 +436,11 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const activeTool = controlledTool ?? internalTool;
   const effectiveTool: ToolMode = spacePanning ? 'pan' : activeTool;
   const canQuickEdit = editable && effectiveTool === 'select';
+  const menuNote = noteCtxMenu?.boardId === board.id && canQuickEdit && !overlayOpen
+    ? board.judgmentNotes.find(note => note.id === noteCtxMenu.noteId) : null;
+  useLayoutEffect(() => {
+    if (noteCtxMenu && !menuNote) closeNoteCtxMenu();
+  }, [noteCtxMenu, menuNote, closeNoteCtxMenu]);
   const connectFrom = controlledConnectFrom !== undefined ? controlledConnectFrom : internalConnectFrom;
 
   const setTool = useCallback(
@@ -1837,7 +1846,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
   const startNodeDrag = (node: CanvasNode, e: React.PointerEvent, onTap?: () => void) => {
     suppressClickRef.current = false;
-    if (e.button !== 0 || e.isPrimary === false || overlayOpen) return;
+    if (e.button !== 0 || e.ctrlKey || e.isPrimary === false || overlayOpen) return;
     if (effectiveTool === 'pan' || effectiveTool === 'text' || isCanvasSketchTool(effectiveTool)) return;
     if (effectiveTool === 'connect') {
       e.stopPropagation();
@@ -2417,6 +2426,14 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               editable={editable}
               connectingFrom={connectFrom === note.id}
               onPointerDown={(e, onTap) => startNodeDrag(note, e, onTap)}
+              onContextMenu={canQuickEdit && !overlayOpen ? e => {
+                e.preventDefault();
+                e.stopPropagation();
+                cancelActiveNodeDrag();
+                freeTextRef.current?.clearSelection();
+                const [x, y] = clientToLocal(e.clientX, e.clientY);
+                setNoteCtxMenu({ boardId: board.id, noteId: note.id, x, y });
+              } : undefined}
               onChangeText={text => onUpdateJudgmentNote(note.id, text)}
               onSetVerdict={canQuickEdit && onCycleVerdict ? next => onCycleVerdict(note.id, next) : undefined}
               onDelete={canQuickEdit ? () => onDeleteNode(note.id) : undefined}
@@ -2604,6 +2621,20 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           }}
         />
       </div>
+
+      {menuNote && noteCtxMenu && (
+        <NoteContextMenu
+          key={`${board.id}:${menuNote.id}`}
+          note={menuNote}
+          x={noteCtxMenu.x}
+          y={noteCtxMenu.y}
+          copiedNote={copiedNoteRef.current}
+          onCopy={({ text, verdict, width }) => { copiedNoteRef.current = { text, verdict, width }; }}
+          onPaste={onAddJudgmentNote}
+          onDelete={onDeleteNode}
+          onClose={closeNoteCtxMenu}
+        />
+      )}
 
       {/* Separate Viewport-Space SVG for Excalidraw Tapered Eraser Trail */}
       {eraserTrailPath && (

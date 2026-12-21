@@ -149,7 +149,7 @@ describe('Round 16 · reading and editing on the board', () => {
     await act(async () => { input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })); });
     await key('Escape');
     expect(overlay()).toBe('none');
-    expect(document.activeElement === one('[data-note-open="pink"]')).toBe(true);
+    expect(document.activeElement === one('[data-node-id="pink"]')).toBe(true);
   });
 
   it.each(['.sb-judgment-input', '.sb-ai-prose p:first-child'])('ignores the trailing click of a drag from %s', async selector => {
@@ -183,7 +183,7 @@ describe('Round 16 · reading and editing on the board', () => {
     setupViewport();
     await render();
     const initial = camera();
-    await click(`[data-note-open="${id}"]`);
+    await click(id === 'pink' ? '.sb-judgment-input' : '[data-note-open="blue"]');
     const frames: FrameRequestCallback[] = [];
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
@@ -213,6 +213,7 @@ describe('Round 16 · reading and editing on the board', () => {
     expect(one('.sb-ai-prose').textContent).toBe('FirstSecond');
     await key('Escape');
     expect(save).not.toHaveBeenCalled();
+    expect(document.activeElement === one('[data-note-open="blue"]')).toBe(true);
     await click('[data-note-open="blue"]');
     await click('[aria-label="Edit AI commentary"]');
     await type('Revised');
@@ -261,8 +262,12 @@ describe('Round 16 · reading and editing on the board', () => {
 
   it.each(['pink', 'blue'])('removes %s, keeps undo in this pane and restores all edges', async id => {
     const save = await render();
-    await click(`[data-note-open="${id}"]`);
-    await click('[data-note-remove]');
+    if (id === 'pink') {
+      await click('[data-note-peel="pink"]');
+    } else {
+      await click('[data-note-open="blue"]');
+      await click('[data-note-remove]');
+    }
     expect(overlay()).toBe('none');
     expect(document.activeElement === one('.sb-app-shell')).toBe(true);
     expect(host.querySelector(`[data-node-id="${id}"]`)).toBeNull();

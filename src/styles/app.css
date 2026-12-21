@@ -1838,17 +1838,6 @@ html, body, #root {
   transition: opacity 120ms ease, background-color 120ms ease;
 }
 
-.sb-judgment-note .sb-note-open {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 8;
-}
-
-.sb-judgment-note .sb-note-open:has(+ .sb-peel-corner) {
-  right: 34px;
-}
-
 .sb-ai-note .sb-note-open {
   color: var(--navy);
 }
@@ -1871,8 +1860,6 @@ html, body, #root {
 .sb-ai-note:focus-within .sb-note-open,
 .sb-ai-note:hover .sb-ai-del,
 .sb-ai-note:focus-within .sb-ai-del,
-.sb-judgment-note:hover .sb-note-open,
-.sb-judgment-note:focus-within .sb-note-open,
 .sb-note-open:focus-visible {
   opacity: 1;
   pointer-events: auto;
@@ -5029,6 +5016,10 @@ html, body, #root {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.sb-note-ctx-menu {
+  position: absolute;
+  min-width: 156px;
 }
 .sb-hose-ctx-head {
   padding: 5px 9px 6px;

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react';
+import { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
@@ -141,6 +141,303 @@ describe('Margin note actions', () => {
   });
   const key = (key: string, metaKey = false) => act(async () => {
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, metaKey }));
+  });
+  const menu = '[data-note-ctx-menu]';
+  const copy = '[data-note-ctx-action="copy"]';
+  const paste = '[data-note-ctx-action="paste"]';
+  async function rightClick(selector = card, clientX = 180, clientY = 120) {
+    const event = new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true, clientX, clientY });
+    await act(async () => { one(selector).dispatchEvent(event); });
+    return event.defaultPrevented;
+  }
+
+  function slowClipboard() {
+    let resolve!: (text: string) => void;
+    const pending = new Promise<string>(done => { resolve = done; });
+    const read = vi.spyOn(navigator.clipboard, 'readText').mockReturnValue(pending);
+    return { read, resolve };
+  }
+
+  it('opens from the note body with only Close in the header actions and returns focus to the card', async () => {
+    await mount();
+    expect(host.querySelector('[data-note-open]')).toBeNull();
+    await click(card + ' .sb-judgment-input');
+    one(inspector + '[data-note-kind="judgment"] [data-note-plunger="pink"]');
+    expect(host.querySelector('[data-note-remove]')).toBeNull();
+    const close = inspector + ' .sb-note-head-actions button';
+    expect(one(close).getAttribute('aria-label')).toBe('Close note inspector');
+    const focus = vi.spyOn(one(card), 'focus');
+    await click(close);
+    expect(host.querySelector(inspector)).toBeNull();
+    expect(document.activeElement === one(card)).toBe(true);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it('copies only note content, pastes beside the target and saves the verdict and width in Markdown', async () => {
+    const initial = setNodeVerdict(board(), 'pink', 'reject');
+    initial.judgmentNotes.push({ id: 'target', x: 90, y: 170, width: 310, text: 'Other take' });
+    const saved = await mount(initial);
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    vi.spyOn(navigator.clipboard, 'readText').mockResolvedValue(note.text);
+    expect(await rightClick(card + ' .sb-judgment-input')).toBe(true);
+    const actions = one('.sb-canvas-stage > [data-note-ctx-menu="pink"][role="menu"][aria-label="Margin note actions"]');
+    expect([...actions.querySelectorAll('[role="menuitem"]')].map(el => el.textContent)).toEqual(['Copy', 'Paste', 'Delete']);
+    expect(host.querySelector(inspector)).toBeNull();
+    await click(copy);
+    expect(write).toHaveBeenCalledWith(note.text);
+    expect(host.querySelector(menu)).toBeNull();
+    await rightClick('[data-node-id="target"]');
+    await click(paste);
+    expect(host.querySelector(menu)).toBeNull();
+    const stored = saved();
+    expect(stored.judgmentNotes).toHaveLength(3);
+    const added = stored.judgmentNotes[2];
+    expect(added).toEqual({ id: expect.any(String), x: 118, y: 198, text: note.text, width: 250, verdict: 'reject' });
+    expect(one(`[data-node-id="${added.id}"]`).dataset.verdict).toBe('reject');
+    expect(stored.connections).toEqual(initial.connections);
+  });
+
+  it('prefers different clipboard text without copying marks, and ignores a successful empty read', async () => {
+    const saved = await mount(setNodeVerdict(board(), 'pink', 'keep'));
+    const external = '  An external take\nwith a second line';
+    vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    vi.spyOn(navigator.clipboard, 'readText').mockResolvedValueOnce(external).mockResolvedValue('');
+    await rightClick();
+    await click(copy);
+    await rightClick();
+    await click(paste);
+    expect(saved().judgmentNotes[1]).toEqual({ id: expect.any(String), x: 428, y: 28, text: external, width: 260 });
+    await rightClick();
+    await click(paste);
+    expect(host.querySelector(menu)).toBeNull();
+    expect(saved().judgmentNotes).toHaveLength(2);
+  });
+
+  it('can paste before Copy, and leaves unmarked notes without a stored verdict', async () => {
+    const saved = await mount({ ...board(), judgmentNotes: [{ ...note, verdict: 'none' }] });
+    vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    vi.spyOn(navigator.clipboard, 'readText')
+      .mockRejectedValueOnce(new Error('Denied'))
+      .mockResolvedValueOnce('External note')
+      .mockResolvedValueOnce(note.text);
+    await rightClick();
+    await click(paste);
+    expect(host.querySelector(menu)).toBeNull();
+    expect(saved().judgmentNotes).toHaveLength(1);
+    await rightClick();
+    await click(paste);
+    expect(saved().judgmentNotes[1].text).toBe('External note');
+    await rightClick();
+    await click(copy);
+    await rightClick();
+    await click(paste);
+    expect(saved().judgmentNotes[2]).toEqual({
+      id: expect.any(String), x: 452, y: 52, text: note.text, width: note.width,
+    });
+  });
+
+  it.each(['denied', 'missing'])('retains the copied note when clipboard access is %s', async access => {
+    const saved = await mount(setNodeVerdict(board(), 'pink', 'keep'));
+    if (access === 'denied') {
+      vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Denied'));
+      vi.spyOn(navigator.clipboard, 'readText').mockRejectedValue(new Error('Denied'));
+    } else {
+      vi.stubGlobal('navigator', { clipboard: undefined });
+    }
+    await rightClick();
+    expect(one(paste).hasAttribute('disabled')).toBe(access === 'missing');
+    await click(copy);
+    await rightClick();
+    expect(one(paste).hasAttribute('disabled')).toBe(false);
+    await click(paste);
+    expect(host.querySelector(menu)).toBeNull();
+    expect(saved().judgmentNotes[1]).toEqual({
+      id: expect.any(String), x: 428, y: 28, text: note.text, width: note.width, verdict: 'keep',
+    });
+  });
+
+  it('deletes from the menu, then ⌘Z restores the note, stamp and connection in the same pane', async () => {
+    const initial = setNodeVerdict(board(), 'pink', 'keep');
+    const saved = await mount(initial);
+    await rightClick();
+    await click('[data-note-ctx-action="delete"]');
+    expect(host.querySelector(menu + ', ' + card)).toBeNull();
+    expect(document.activeElement === one('.sb-app-shell')).toBe(true);
+    expect(saved().judgmentNotes).toEqual([]);
+    expect(saved().connections).toEqual([]);
+    await key('z', true);
+    expect(one(card).dataset.verdict).toBe('keep');
+    expect(saved().judgmentNotes).toEqual(initial.judgmentNotes);
+    expect(saved().connections).toEqual(initial.connections);
+  });
+
+  it.each(['Copy', 'Paste', 'Escape'])('keeps focus and immediate ⌘Z in pane 2 after %s', async action => {
+    const panes = [memoryVault(path, board()), memoryVault(path, board())];
+    const apps = panes.map((vault, i) =>
+      createElement('div', { key: i, id: 'pane' + (i + 1) }, createElement(App, {
+        adapter: vault.pane(), disableHashSync: true, singleFileMode: true,
+      })),
+    );
+    await act(async () => root.render(createElement(StrictMode, null, apps)));
+    vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    vi.spyOn(navigator.clipboard, 'readText').mockResolvedValue('Pasted in pane 2');
+    const counts = () => panes.map(vault => parse(vault.files.get(path)!).judgmentNotes.length);
+    // Both panes have the same note ID and an edit to undo.
+    one('#pane1 ' + card).focus();
+    await key('n', true);
+    if (action !== 'Paste') {
+      one('#pane2 ' + card).focus();
+      await key('n', true);
+    }
+    await rightClick('#pane2 ' + card);
+    expect(document.activeElement === one('#pane2 ' + copy)).toBe(true);
+    if (action === 'Escape') await key('Escape');
+    else await click(action === 'Copy' ? copy : paste);
+    expect(host.querySelector(menu)).toBeNull();
+    expect(document.activeElement === one('#pane2 ' + card)).toBe(true);
+    expect(counts()).toEqual([2, 2]);
+    await key('z', true);
+    expect(counts()).toEqual([2, 1]);
+  });
+
+  it('accepts only one Paste while the clipboard read is pending', async () => {
+    const saved = await mount();
+    const { read, resolve } = slowClipboard();
+    await rightClick();
+    const button = one(paste);
+    await act(async () => {
+      button.focus();
+      button.click();
+      button.click();
+    });
+    expect(button.hasAttribute('disabled')).toBe(true);
+    expect(one(menu).contains(document.activeElement)).toBe(true);
+    expect(read).toHaveBeenCalledOnce();
+    await act(async () => { resolve('Only once'); });
+    expect(saved().judgmentNotes.map(n => n.text)).toEqual([note.text, 'Only once']);
+    expect(host.querySelector(menu)).toBeNull();
+    expect(document.activeElement === one(card)).toBe(true);
+  });
+
+  it.each(['Escape', 'Copy', 'Delete', 'outside press'])('ignores a late Paste after %s, even before unmount', async action => {
+    const saved = await mount();
+    const { resolve } = slowClipboard();
+    vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    const outside = host.appendChild(document.createElement('button'));
+    await rightClick();
+    await click(paste);
+    await act(async () => {
+      if (action === 'Escape') {
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      } else if (action === 'outside press') {
+        outside.focus();
+        outside.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      } else {
+        one(action === 'Copy' ? copy : '[data-note-ctx-action="delete"]').click();
+      }
+      // Settle in the same turn, before React commits the menu removal.
+      resolve('Too late');
+    });
+    expect(host.querySelector(menu)).toBeNull();
+    expect(saved().judgmentNotes).toEqual(action === 'Delete' ? [] : [note]);
+    if (action === 'outside press') expect(document.activeElement === outside).toBe(true);
+    if (action === 'Delete') expect(document.activeElement === one('.sb-app-shell')).toBe(true);
+  });
+
+  it.each([true, false])('keeps the menu open on pointerup after contextmenu (ctrlKey=%s)', async ctrlKey => {
+    await mount();
+    const target = one(card);
+    const init = { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, button: 0, ctrlKey };
+    const down = new PointerEvent('pointerdown', init);
+    await act(async () => { target.dispatchEvent(down); });
+    await act(async () => { target.dispatchEvent(new MouseEvent('contextmenu', { ...init, button: 2 })); });
+    await act(async () => { target.dispatchEvent(new PointerEvent('pointerup', init)); });
+    one(menu);
+    expect(host.querySelector(inspector)).toBeNull();
+    if (ctrlKey) expect(down.defaultPrevented).toBe(false);
+  });
+
+  it('does not reopen the menu when a note removed outside the menu is restored', async () => {
+    await mount();
+    await rightClick();
+    one(menu);
+    await click(corner, 0);
+    expect(host.querySelector(menu + ', ' + card)).toBeNull();
+    await key('z', true);
+    one(card);
+    expect(host.querySelector(menu)).toBeNull();
+  });
+
+  it('leaves sibling and IME Escape alone and consumes a local Escape before the host', async () => {
+    await mount();
+    await rightClick();
+    const sibling = host.appendChild(document.createElement('textarea'));
+    const escape = async (target: HTMLElement, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init });
+      await act(async () => { target.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    const received = vi.fn();
+    sibling.addEventListener('keydown', received);
+    sibling.focus();
+    expect(await escape(sibling)).toBe(false);
+    expect(received).toHaveBeenCalledOnce();
+    one(copy).focus();
+    expect(await escape(one(copy), { isComposing: true })).toBe(false);
+    expect(await escape(one(copy), { keyCode: 229 })).toBe(false);
+    const leaked = vi.fn();
+    window.addEventListener('keydown', leaked, true);
+    try {
+      expect(await escape(one(copy))).toBe(true);
+      expect(leaked).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', leaked, true);
+    }
+    expect(host.querySelector(menu)).toBeNull();
+  });
+
+  it('keeps the menu in the stage, suppresses nested context menus and dismisses on outside press or overlay', async () => {
+    await mount();
+    const stage = one('.sb-canvas-stage');
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === stage) return new DOMRect(80, 50, 480, 300);
+      return this.matches(menu) ? new DOMRect(0, 0, 230, 110) : new DOMRect();
+    });
+    await rightClick();
+    expect([one(menu).style.left, one(menu).style.top]).toEqual(['100px', '70px']);
+    await pointer(one(copy), 'pointerdown');
+    expect(await rightClick(copy)).toBe(true);
+    one(menu);
+    await pointer(stage, 'pointerdown');
+    expect(host.querySelector(menu)).toBeNull();
+    await rightClick(card, 559, 349);
+    expect(parseFloat(one(menu).style.left)).toBeLessThanOrEqual(250);
+    expect(parseFloat(one(menu).style.top)).toBeLessThanOrEqual(190);
+    await key('i');
+    one('[data-inbox-panel]');
+    expect(host.querySelector(menu)).toBeNull();
+    await key('Escape');
+    await key('p');
+    expect(await rightClick()).toBe(false);
+    expect(host.querySelector(menu)).toBeNull();
+  });
+
+  it('discards a pending paste on board switch even when both boards have the same note ID', async () => {
+    const other = { ...board(), id: 'other', slug: 'other', title: 'Other' };
+    const saveBoard = vi.fn(async (b: BoardDocument) => b);
+    const adapter = { ...defaultWebAdapter, saveBoard, loadWorkspace: async () => ({
+      mode: 'local' as const, boards: [board(), other], site, inbox: [],
+    }) };
+    await act(async () => root.render(createElement(App, { adapter, disableHashSync: true })));
+    const { resolve } = slowClipboard();
+    await rightClick();
+    await click(paste);
+    await click('[data-board-tab-slug="other"]');
+    one('[data-board-tab-slug="other"][aria-current="page"]');
+    expect(host.querySelector(menu)).toBeNull();
+    await act(async () => { resolve('Stale result'); });
+    expect(saveBoard).not.toHaveBeenCalled();
+    one('.sb-judgment-note');
   });
 
   async function renderActions() {
@@ -417,6 +714,8 @@ describe('Margin note actions', () => {
     const adapter = { ...defaultWebAdapter, loadWorkspace: async () => snapshot };
     await act(async () => root.render(createElement(App, { adapter, disableHashSync: true })));
     one(card + '.is-keep .sb-highlight-ring');
+    expect(await rightClick()).toBe(false);
+    expect(host.querySelector(menu)).toBeNull();
     await click(card);
     expect(one(inspector).dataset.verdict).toBe('keep');
     expect(host.querySelector('[data-note-peel], [data-verdict-plunger], [data-note-remove], textarea, .sb-judgment-mirror')).toBeNull();

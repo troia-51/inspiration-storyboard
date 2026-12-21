@@ -624,7 +624,7 @@ describe('world coordinates, pointer ownership and history', () => {
     await mount([{ ...board(), judgmentNotes: [note] }]);
     await create();
     await undo();
-    await click('[data-note-open="note"]');
+    await click('.sb-judgment-input');
     await type('更新筆記', one<HTMLTextAreaElement>('[aria-label="Edit note text"]'));
     await click('[aria-label="Close note inspector"]');
     expect((await redo()).defaultPrevented).toBe(true);

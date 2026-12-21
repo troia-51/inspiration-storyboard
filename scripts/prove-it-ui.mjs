@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -14,6 +15,43 @@ const VIEWPORTS = [
   { name: 'laptop-1024', width: 1024, height: 760 },
   { name: 'narrow-820', width: 820, height: 700 },
 ];
+
+async function checkMarginNote(page, viewport) {
+  await page.locator('.sb-zoom-val').click();
+  const note = page.locator('[data-node-id="pink-poteto"]');
+  await note.waitFor();
+  assert.equal(await note.locator('[data-note-open]').count(), 0);
+  await note.click();
+  const inspector = page.locator('[data-note-inspector][data-note-kind="judgment"]');
+  await inspector.waitFor();
+  assert.equal(await inspector.locator('[data-note-remove]').count(), 0);
+  await page.screenshot({ path: path.join(OUT_DIR, `${viewport}-05-note-inspector.png`) });
+  await inspector.getByRole('button', { name: 'Close note inspector' }).click();
+  await inspector.waitFor({ state: 'detached' });
+  assert.ok(await note.evaluate(el => el === document.activeElement), 'Focus did not return to the margin note');
+
+  await note.click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Margin note actions' });
+  await menu.waitFor();
+  assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['Copy', 'Paste', 'Delete']);
+  const fits = await menu.evaluate(el => {
+    const stage = el.closest('.sb-canvas-stage').getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    if (box.left < stage.left || box.top < stage.top || box.right > stage.right || box.bottom > stage.bottom) return false;
+    let bottom = box.top;
+    for (const item of el.querySelectorAll('[role="menuitem"]')) {
+      const row = item.getBoundingClientRect();
+      if (row.top < bottom || row.bottom > box.bottom || item.scrollWidth > item.clientWidth) return false;
+      bottom = row.bottom;
+    }
+    return true;
+  });
+  assert.ok(fits, `Clipped or overlapping margin note actions at ${viewport}`);
+  await page.screenshot({ path: path.join(OUT_DIR, `${viewport}-06-note-menu.png`) });
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
+  assert.ok(await note.evaluate(el => el === document.activeElement), 'Escape did not return focus to the margin note');
+}
 
 async function measureNavText(page) {
   return page.evaluate(() => {
@@ -177,6 +215,7 @@ async function measureNavText(page) {
       await page.keyboard.press('Escape');
     }
 
+    await checkMarginNote(page, vp.name);
     if (consoleErrors.length > 0) {
       failed = true;
       measure.issues.push(`Console errors: ${consoleErrors.join('; ')}`);
