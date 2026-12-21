@@ -2609,8 +2609,9 @@ export const App: React.FC<AppProps> = ({
               popToast(label);
             }
           }}
-          onUpdateStroke={(strokeId, patch) =>
-            mutateActiveBoard(b => updateStroke(b, strokeId, patch), true, patch.label !== undefined ? 'Edited arrow label' : 'Adjusted arrow curve')
+          onUpdateStroke={(strokeId, patch, undoLabel) =>
+            mutateBoardById(displayedActiveBoard.id, b => updateStroke(b, strokeId, patch), true,
+              undoLabel ?? (patch.label !== undefined ? 'Edited arrow label' : 'Adjusted arrow curve'))
           }
           onDeleteStrokes={strokeIds => {
             if (strokeIds.length === 0) return;

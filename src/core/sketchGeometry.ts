@@ -21,6 +21,11 @@ const INK_HIT_SLOP = 5;
 
 export { deriveStrokeSeed };
 
+export function translateStrokePoints(points: readonly Point[], dx: number, dy: number): Array<[number, number]> {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return points.map(([x, y]) => [x, y]);
+  return points.map(([x, y]) => [Math.round(x + dx), Math.round(y + dy)]);
+}
+
 export function SeededRandom(seed: number): Random {
   return () => {
     seed = Math.imul(48271, seed) & 0x7fffffff;

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { defaultWebAdapter, type WorkspaceAdapter } from '../src/api/storageAdapter';
 import * as rubberHose from '../src/core/rubberHoseBridge';
-import { strokeIntersectsEraserSegment } from '../src/core/sketchGeometry';
+import { strokeIntersectsEraserSegment, translateStrokePoints } from '../src/core/sketchGeometry';
 import { createBoard } from '../src/core/store';
 import { parseBoardFromMarkdown, serializeBoardToMarkdown } from '../src/core/storyboardMarkdown';
 import { validateBoardDocument, type BoardDocument, type RedlineStroke, type WorkspaceState } from '../src/core/types';
@@ -51,11 +51,13 @@ afterEach(async () => {
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
 async function mount(boards = [board()], mode: WorkspaceState['mode'] = 'local') {
+  const workspace = {
+    boards, mode, inbox: [], site: { title: 'Studio', subtitle: '', author: '', handle: '', bio: '' },
+  };
   const adapter: WorkspaceAdapter = {
     ...defaultWebAdapter,
-    loadWorkspace: async () => ({
-      boards, mode, inbox: [], site: { title: 'Studio', subtitle: '', author: '', handle: '', bio: '' },
-    }),
+    loadWorkspace: async () => workspace,
+    peekCachedWorkspace: () => workspace,
     saveBoard: async next => {
       writes.push(structuredClone(next));
       return next;
@@ -94,12 +96,15 @@ function client([x, y]: Point): Point {
 
 const dispatch = (target: EventTarget, event: Event) => act(async () => { target.dispatchEvent(event); });
 const click = (selector: string) => act(async () => one(selector).click());
-const key = (key: string, init: KeyboardEventInit = {}) => dispatch(document.activeElement ?? document.body,
-  new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
-const pointer = (target: EventTarget, type: string, [clientX, clientY]: Point) => dispatch(target,
+async function key(key: string, init: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+  await dispatch(document.activeElement ?? document.body, event);
+  return event;
+}
+const pointer = (target: EventTarget, type: string, [clientX, clientY]: Point, init: PointerEventInit = {}) => dispatch(target,
   new PointerEvent(type, {
     bubbles: true, cancelable: true, clientX, clientY, pointerId: 7, pointerType: 'mouse',
-    isPrimary: true, button: 0, buttons: type === 'pointerdown' || type === 'pointermove' ? 1 : 0,
+    isPrimary: true, button: 0, buttons: type === 'pointerdown' || type === 'pointermove' ? 1 : 0, ...init,
   }));
 
 async function drag(target: Element, from: Point, to: Point) {
@@ -137,6 +142,14 @@ async function reopenFromMarkdown(expected: RedlineStroke) {
 }
 
 describe('moving canvas strokes in Select mode', () => {
+  it.each([[NaN, 1], [1, Infinity]])('copies points without moving them for invalid offset (%s, %s)', (dx, dy) => {
+    const points: Point[] = [[1.5, 2], [3, 4]];
+    const copy = translateStrokePoints(points, dx, dy);
+    expect(copy).toEqual(points);
+    copy[0][0] = 9;
+    expect(points[0][0]).toBe(1.5);
+  });
+
   it('previews vertical and horizontal arrow movement, saves on release and reopens the moved .storyboard.md', async () => {
     await mount();
     await key('-');
@@ -194,9 +207,12 @@ describe('moving canvas strokes in Select mode', () => {
     await drag(handle, [Number(handle.getAttribute('cx')), Number(handle.getAttribute('cy'))], [260, 160]);
     await reopenFromMarkdown({ ...bent, points: [[100, 200], [260, 160], [420, 200]] });
     const afterBend = path('arrow');
+    await select('arrow', [140, 182.5]);
+    await select('arrow', [140, 182.5]);
     const [clientX, clientY] = client([140, 182.5]);
     await dispatch(hit('arrow'), new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2, clientX, clientY }));
     expect(one<HTMLInputElement>('.sb-edge-input').value).toBe(bent.label);
+    expect(document.activeElement).toBe(one('.sb-edge-input'));
     expect(path('arrow')).toBe(afterBend);
     expect(writes).toHaveLength(1);
   });
@@ -212,21 +228,76 @@ describe('moving canvas strokes in Select mode', () => {
     expect(writes).toHaveLength(0);
   });
 
-  it('discards the live preview on pointercancel and ignores a late pointerup', async () => {
-    await mount();
+  it.each([
+    'pointercancel', 'Escape', 'blur', 'lostpointercapture', 'read-only',
+  ])('discards the live preview on %s and ignores late pointer events', async reason => {
+    const initial = board();
+    await mount([initial]);
     const original = path('arrow');
     await pointer(hit('arrow'), 'pointerdown', client([180, 120]));
     const end = client([280, 170]);
     await pointer(window, 'pointermove', end);
     await advance(16);
-    const preview = path('arrow');
-    await pointer(window, 'pointercancel', end);
+    expect(path('arrow')).not.toBe(original);
+    if (reason === 'Escape') {
+      expect((await key(reason)).defaultPrevented).toBe(true);
+      expect(hit('arrow').closest('.is-selected')).not.toBeNull();
+    } else if (reason === 'blur') await dispatch(window, new Event(reason));
+    else if (reason === 'read-only') await mount([initial], 'public');
+    else await pointer(hit('arrow'), reason, end);
+    expect(path('arrow')).toBe(original);
+    await pointer(window, 'pointermove', client([310, 200]));
     expect(path('arrow')).toBe(original);
     await pointer(window, 'pointerup', end);
     await advance(500);
     expect(path('arrow')).toBe(original);
     expect(writes).toHaveLength(0);
-    expect(preview, 'There must be a live drag to cancel').not.toBe(original);
+  });
+
+  it('lets Escape close the board menu before clearing a stroke selection', async () => {
+    await mount();
+    await select('arrow', [180, 120]);
+    await dispatch(one('[data-board-tab-slug="alpha"]'), new MouseEvent('contextmenu', { bubbles: true }));
+    expect(one('.sb-hose-ctx-menu')).toBeTruthy();
+    await key('Escape');
+    expect(host.querySelector('.sb-hose-ctx-menu')).toBeNull();
+    expect(hit('arrow').closest('.is-selected')).not.toBeNull();
+  });
+
+  it('ignores label editing and deletion until the stroke drag finishes', async () => {
+    await mount();
+    const end = client([280, 170]);
+    await pointer(hit('arrow'), 'pointerdown', client([180, 120]));
+    await pointer(window, 'pointermove', end);
+    expect((await key('Escape', { isComposing: true })).defaultPrevented).toBe(false);
+    for (const name of ['Enter', 'Backspace', 'Delete']) {
+      expect((await key(name)).defaultPrevented).toBe(true);
+      expect(host.querySelector('.sb-edge-input')).toBeNull();
+      expect(writes).toHaveLength(0);
+    }
+    await pointer(window, 'pointerup', end);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].strokes).toEqual([movedArrow]);
+  });
+
+  it('keeps the original drag when another pointer or a right click intervenes', async () => {
+    await mount([board([arrow, pen])]);
+    const end = client([280, 170]);
+    await pointer(hit('arrow'), 'pointerdown', client([180, 120]));
+    await pointer(window, 'pointermove', end);
+    const preview = path('arrow');
+    const other = client([160, 110]);
+    await pointer(hit('pen'), 'pointerdown', other, { button: 2, buttons: 2 });
+    await pointer(hit('pen'), 'pointerdown', other, { pointerId: 8, isPrimary: false });
+    await pointer(hit('pen'), 'pointerdown', other, { pointerId: 9, pointerType: 'pen' });
+    await pointer(window, 'pointermove', other, { pointerId: 9 });
+    await pointer(hit('arrow'), 'lostpointercapture', other, { pointerId: 9 });
+    await pointer(window, 'pointerup', other, { pointerId: 9 });
+    expect(path('arrow')).toBe(preview);
+    expect(writes).toHaveLength(0);
+    await pointer(window, 'pointerup', end);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].strokes).toEqual([movedArrow, pen]);
   });
 
   it('abandons a drag on board switch even when both boards have the same stroke ID', async () => {
@@ -284,13 +355,57 @@ describe('moving canvas strokes in Select mode', () => {
     expect(writes.at(-1)?.strokes).toEqual([movedArrow]);
   });
 
-  it.each(['Backspace', 'Delete'])('removes only the selected freehand stroke with %s', async name => {
+  it('undoes and redoes drawing and moving a new arrow as separate actions', async () => {
+    await mount([board([])]);
+    await key('l');
+    const stage = one('.sb-canvas-stage');
+    await pointer(stage, 'pointerdown', client([100, 120]));
+    await pointer(stage, 'pointermove', client([420, 120]));
+    await pointer(stage, 'pointerup', client([420, 120]));
+    await key('v');
+    const [drawn] = writes[0].strokes!;
+    expect(drawn.points).toEqual(arrow.points);
+    await drag(hit(drawn.id), [180, 120], [280, 170]);
+    const moved = { ...drawn, points: movedArrow.points };
+    expect(writes.at(-1)?.strokes).toEqual([moved]);
+    await key('z', { metaKey: true });
+    expect(writes.at(-1)?.strokes).toEqual([drawn]);
+    await key('z', { metaKey: true });
+    expect(host.querySelector('[data-stroke-id]')).toBeNull();
+    expect(writes.at(-1)?.strokes).toEqual([]);
+    await key('Z', { metaKey: true, shiftKey: true });
+    expect(writes.at(-1)?.strokes).toEqual([drawn]);
+    await key('Z', { metaKey: true, shiftKey: true });
+    expect(writes.at(-1)?.strokes).toEqual([moved]);
+  });
+
+  it.each(['Backspace', 'Delete'])('takes focus from an external note so %s removes only the selected stroke', async name => {
     await mount([board([arrow, pen])]);
+    const note = host.appendChild(document.createElement('div'));
+    note.setAttribute('contenteditable', 'true');
+    note.focus();
+    expect(document.activeElement).toBe(note);
     await select('pen', [80, 100]);
+    expect(document.activeElement).toBe(one('.sb-app-shell'));
     await key(name);
     expect(host.querySelector('[data-stroke-id="pen"]')).toBeNull();
     expect(writes).toHaveLength(1);
     expect(writes[0].strokes).toEqual([arrow]);
+    await key('z', { metaKey: true });
+    expect(writes.at(-1)?.strokes).toEqual([arrow, pen]);
+  });
+
+  it('takes focus from the toolbar so holding Space temporarily pans the canvas', async () => {
+    await mount();
+    const button = one('button[aria-label="Redline pen"]');
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    await select('arrow', [180, 120]);
+    expect(document.activeElement).toBe(one('.sb-app-shell'));
+    expect((await key(' ', { code: 'Space' })).defaultPrevented).toBe(true);
+    expect(one('.sb-canvas-stage').classList.contains('tool-pan')).toBe(true);
+    await dispatch(document.activeElement!, new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true }));
+    expect(one('.sb-canvas-stage').classList.contains('tool-select')).toBe(true);
   });
 
   it('still drags a SourceCard and opens the Margin Note menu alongside free text after a stroke move', async () => {
