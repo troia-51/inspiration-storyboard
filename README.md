@@ -7,7 +7,7 @@
 ## 核心功能
 
 ### 1. Obsidian Excalidraw 式單檔本地插件（`FileView`）與雙向 Vault 連結
-- **一檔一畫布（1 `.storyboard.md` = 1 Canvas）**：`StoryboardView` 繼承 Obsidian 原生 `FileView`。喺 Vault 任何資料夾（包括根目錄、`Storyboard/`、`Journal/`、`Projects/`）打開任何 `.storyboard.md` 檔案，都只載入該單一檔案（零全庫掃描），Obsidian 左側檔案總管會原生高亮該檔案、分頁列顯示精準檔名，並且完全隱藏左側多畫板導航，呈現純淨無邊框畫布；右上角提供原生 **Open as Markdown** 切換掣。
+- **一檔一畫布（1 `.storyboard.md` = 1 Canvas）**：`StoryboardView` 繼承 Obsidian 原生 `FileView`。喺 Vault 任何資料夾（包括根目錄、`Storyboard/`、`Journal/`、`Projects/`）打開任何 `.storyboard.md` 檔案，都只載入該單一檔案（零全庫掃描），Obsidian 左側檔案總管會原生高亮該檔案、分頁列顯示精準檔名，並且完全隱藏左側多畫板導航，呈現純淨無邊框畫布。要切換到 Markdown，可以喺 Command Palette（⌘P）執行 **Switch between Storyboard View and Markdown View**，或者喺 File Explorer 右鍵撳該檔案，揀 **Open as Markdown**。
 - **一鍵開新畫布**：撳左側 Ribbon 圖示即刻喺設定資料夾建立一份獨立時間戳檔案（`Storyboard YYYY-MM-DD HH.mm.ss.storyboard.md`），自動於 File Explorer 定位並直接開新分頁；喺 File Explorer 右鍵任何資料夾可選 **New Storyboard** 即地建立，右鍵 `.storyboard.md` 可選 **Open as Storyboard** 或 **Open as Markdown**。同秒連按會自動串列分配 ` 2.storyboard.md` 避免撞檔，重開已開啟嘅 `.storyboard.md` 會直接聚焦原有分頁而唔會開重複分頁。
 - **純本地雙向 Markdown 格式**：每份 `.storyboard.md` 頂部保留 YAML frontmatter（`storyboard-plugin: parsed`）、人類可讀大綱與 `## Linked Files` 雙向 `[[wikilink]]` 區塊，底部附資料塊；Obsidian 圖譜同反向連結可直接識別。所有畫板與圖片均完全存放於本機 Vault，唔依賴任何外部資料庫或帳號登入。
 - **拖放本地檔案與實時改名追蹤**：支援從 Obsidian 檔案列表直接拖入本地 `.md`／PDF／圖片，或經工具列快速揀選器關聯筆記到畫布；點擊卡片上嘅 `[[筆記名]]` 會重用已開分頁或喺右側分欄打開。喺 Obsidian 檔案總管改名或移動 `.storyboard.md` 或所屬資料夾時，`StoryboardView`（`onRename`）與 `VaultAdapter`（`setSingleFilePath`）會即時同步路徑、分頁標題、還原佇列與卡面連結，就算處於損壞／衝突只讀復原模式都唔會流失目標檔案。

@@ -1499,7 +1499,7 @@ export const App: React.FC<AppProps> = ({
       mutateBoardById(
         target.id,
         b => addJudgmentNote(b, {
-          x, y, text: initial?.text ?? 'Write your take or next experiment...',
+          x, y, text: initial?.text ?? '',
           width: initial?.width,
           ...(initial?.verdict && initial.verdict !== 'none' ? { verdict: initial.verdict } : {}),
         }),

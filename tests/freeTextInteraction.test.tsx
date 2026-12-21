@@ -813,7 +813,7 @@ describe('world coordinates, pointer ownership and history', () => {
     await create();
     await undo();
     await click('.sb-judgment-input');
-    await type('更新筆記', one<HTMLTextAreaElement>('[aria-label="Edit note text"]'));
+    await type('更新筆記', one<HTMLTextAreaElement>('[data-note-inspector] .sb-note-inspector-input'));
     await click('[aria-label="Close note inspector"]');
     expect((await redo()).defaultPrevented).toBe(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(400); });
