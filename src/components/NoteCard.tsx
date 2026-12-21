@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import type { AIBreakdown, AINoteCard, JudgmentNoteCard } from '../core/types';
 
 export function breakdownRows(breakdown: AIBreakdown): Array<{ label: string; value: string }> {
@@ -138,6 +138,7 @@ export const AINoteView: React.FC<AINoteProps> = ({
 interface JudgmentNoteProps {
   note: JudgmentNoteCard;
   editable: boolean;
+  measureOnLayout?: boolean;
   selected?: boolean;
   connectingFrom?: boolean;
   onPointerDown?: (e: React.PointerEvent, onTap?: () => void) => void;
@@ -150,6 +151,7 @@ interface JudgmentNoteProps {
 export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({
   note,
   editable,
+  measureOnLayout = false,
   selected = false,
   connectingFrom = false,
   onPointerDown,
@@ -161,23 +163,42 @@ export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    let cancelled = false;
+    let frame: number | undefined;
     const syncHeight = () => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.style.height = 'auto';
       el.style.height = `${Math.max(48, el.scrollHeight + 4)}px`;
     };
-    syncHeight();
-    let cancelled = false;
-    const fonts = typeof document !== 'undefined' ? (document as Document & { fonts?: FontFaceSet }).fonts : undefined;
-    fonts?.ready?.then(() => {
-      if (!cancelled) syncHeight();
-    });
+    const schedule = () => {
+      if (cancelled) return;
+      frame = requestAnimationFrame(() => {
+        if (!el.style.height) return syncHeight();
+        // Let layout shrink the textarea before reading its natural content height.
+        el.style.height = '';
+        frame = requestAnimationFrame(syncHeight);
+      });
+    };
+    const whenReady = () => {
+      const fonts = el.ownerDocument?.fonts;
+      if (fonts?.status === 'loading') void fonts.ready.then(schedule);
+      else schedule();
+    };
+    const observer = measureOnLayout && !el.style.height && typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver((_, obs) => {
+          obs.disconnect();
+          whenReady();
+        })
+      : null;
+    if (observer) observer.observe(el);
+    else whenReady();
     return () => {
       cancelled = true;
+      observer?.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [note.text, editable]);
+  }, [note.text, note.width, editable, measureOnLayout]);
 
   return (
     <aside

@@ -6,6 +6,7 @@ Vault persistence (`src/core/storyboardMarkdown.ts`, `src/obsidian/vaultAdapter.
 
 - storyboard-markdown-format: stores YAML frontmatter (`storyboard-plugin: parsed`, IDs, slug, published, preserved custom YAML), readable bullet index, `## Embedded Files` wikilinks, and lossless `## Board Data` JSON fence.
 - serialized-vault-adapter: per-board and workspace write queues (`hostQueues`) prevent overlapping writes across multiple panes sharing one `ObsidianVaultHost`.
+- four-layer-hot-cache-invalidation: `StoryboardBoardCache` + `BoardLayoutCache` stay consistent under external edits and Obsidian Sync via (1) `vault.on('modify'|'delete'|'rename'|'create')` instant eviction (with exact-size self-write token suppression only when `vault.process` actually mutates bytes), (2) synchronous `TFile.stat` (`mtime` + `size`) stamp guard, (3) post-paint `revalidateWorkspace()` raw disk comparison, and (4) `vault.process` 3-way merge / conflict guard on every save.
 - three-way-board-merge: `mergeBoard` reconciles concurrent edits by stable node/edge/stroke `id` and throws on true field conflicts instead of silently clobbering disk edits.
 - conflict-corrupt-recovery: unresolved Git/Sync conflict markers or malformed JSON mark the file protected, block overwrites, and render `Read-only recovery mode` with `Open as Markdown`.
 - obsidian-url-and-image-capture: `obsidianFetchers.ts` fetches X/GitHub/OG via Obsidian `requestUrl`, enforces `12 MiB` cap + SSRF host block, validates image magic bytes, and deduplicates attachments by SHA-256 (with pure-JS fallback when SubtleCrypto is unavailable).
@@ -18,7 +19,7 @@ Boards live as `<Title>.storyboard.md` inside the configured `Storyboards folder
 ## Driving it with Playwright & Vitest
 
 ```bash
-npm test -- tests/storyboardMarkdown.test.ts tests/vaultAdapter.test.ts tests/obsidianFetchers.test.ts tests/obsidianPlugin-blindspots.test.ts
+npm test -- tests/storyboardMarkdown.test.ts tests/vaultAdapter.test.ts tests/obsidianFetchers.test.ts tests/obsidianPlugin-blindspots.test.ts tests/obsidianHotCache.test.ts
 npm run build:obsidian
 ```
 
@@ -31,3 +32,4 @@ npm run build:obsidian
 - Duplicate `storyboard-id` across two `.storyboard.md` files in `boardsFolder` flags the duplicate as a corrupt notice rather than silently merging boards.
 - Pasted post text containing `%%`, Markdown headings, fences, or conflict markers is sanitized in the readable bullet section so it cannot corrupt parser boundaries.
 - `VaultAdapter` never deletes binary attachments on card removal so `⌘Z` undo and Markdown wikilinks remain intact.
+- `cacheEntry` never caches a board with pending unpersisted `linkRenames` or mismatched post-save `stat.size`, and `scanWorkspace` bounds mid-read invalidation retries so continuous external sync cannot starve the `'index'` queue.

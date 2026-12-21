@@ -9,6 +9,7 @@ Obsidian plugin integration (`src/obsidian/main.ts`, `StoryboardView.tsx`): ribb
 - markdown-view-toggle: `MD` button in top bar opens the underlying note in `MarkdownView` (setting per-leaf override); Markdown header adds `[data-sb-open-storyboard]` action to switch back.
 - plugin-settings-tab: configures `Storyboards folder` (`Storyboard`), `Attachments subfolder` (`Attachment transfer🚒/Storyboard`), and `Auto-open .storyboard.md files in Storyboard View`.
 - offline-bundle-and-css-scope: `npm run build:obsidian` outputs CJS `dist-obsidian/main.js` (zero Node built-ins), base64 `Shantell Sans`/`IBM Plex Mono` fonts, `rubber-hose-ui/`, and `styles.css` scoped strictly under `.sb-obsidian-root`.
+- hot-cache-instant-open: plugin-scoped `StoryboardBoardCache` (24-entry LRU) + `BoardLayoutCache` (`HeightCache`/`ViewportCache` persisted across tab close/reopen) synchronously hydrate warm single-file opens via `peekCachedWorkspace()` with zero `Loading Storyboard…` flash and zero pre-paint disk reads; `openFileInStoryboardView`/`maybeInterceptStoryboardFile` reuse the cache to avoid double reads; `loadAllRubberHoseControls` defers until after first canvas paint and `SourceCard` images use `loading="lazy"`.
 - host-pane-isolation: keyboard/paste listeners check `isEventOwnedByShell`, and `disableHashSync` prevents mutating Obsidian's `window.location.hash` or `document.title`.
 
 ## How to get to it (user POV)
@@ -18,7 +19,7 @@ In Obsidian, click the left ribbon grid icon or run `Open Inspiration Storyboard
 ## Driving it with Playwright & Vitest
 
 ```bash
-npm test -- tests/obsidianCssScope.test.ts tests/obsidianPlugin-blindspots.test.ts tests/round15-ux-polish.test.ts
+npm test -- tests/obsidianCssScope.test.ts tests/obsidianPlugin-blindspots.test.ts tests/obsidianHotCache.test.ts tests/round15-ux-polish.test.ts
 npm run build:obsidian
 node scripts/install-obsidian-vault.mjs "<vaultPath>"   # then reload Obsidian and test live commands/view
 ```
@@ -32,4 +33,5 @@ node scripts/install-obsidian-vault.mjs "<vaultPath>"   # then reload Obsidian a
 - `dist-obsidian/` is NOT updated by `npm run build`; always run `npm run build:obsidian` before installing or testing in Obsidian.
 - Opening a file as Markdown sets `markdownOverrideByLeaf` for that leaf so `file-open` does not immediately bounce the user back into Storyboard View.
 - Switching active boards inside `StoryboardView` updates `this.filePath` via `onActiveBoardChange`, keeping `toggle-storyboard-markdown-view` pointed at the currently viewed board.
+- Single-file `mountKey` keys on `requestedPath` (not dynamic `boardId`) so File Explorer re-clicks or history navigation never remount `<App>` or discard unsaved local edits.
 - Live Obsidian Electron UI interaction is manual (not driven by `npm run verify`); always report live Obsidian host steps explicitly in `没验证到的` if not run in Obsidian.

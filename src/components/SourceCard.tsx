@@ -249,7 +249,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
             {item.xData.mediaAssets.length > 0 && (
               <div className={`x-media-grid count-${Math.min(item.xData.mediaAssets.length, 2)}`}>
                 {item.xData.mediaAssets.slice(0, 2).map((asset, i) => (
-                  <img key={i} className="x-media-img" src={assetSrc(asset)} alt="" decoding="async" draggable={false} />
+                  <img key={i} className="x-media-img" src={assetSrc(asset)} alt="" decoding="async" loading="lazy" draggable={false} />
                 ))}
               </div>
             )}
@@ -276,7 +276,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
         ) : item.sourceKind === 'github' && item.githubData ? (
           <div className="gh-card-shell">
             {assetSrc(item.githubData.ogAsset) && (
-              <img className="gh-og-img" src={assetSrc(item.githubData.ogAsset)} alt={item.title} decoding="async" draggable={false} />
+              <img className="gh-og-img" src={assetSrc(item.githubData.ogAsset)} alt={item.title} decoding="async" loading="lazy" draggable={false} />
             )}
             <div className="gh-card-body">
               <div className="gh-card-kicker">GITHUB · {item.githubData.language || 'REPO'}</div>
@@ -298,6 +298,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
                 src={assetSrc(item.thumbnailAsset || item.pinterestData?.imageAsset || item.screenshotData?.imageAsset)}
                 alt={item.title}
                 decoding="async"
+                loading="lazy"
                 draggable={false}
               />
             ) : (
@@ -338,7 +339,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
         ) : (
           <div className="generic-card-shell">
             {assetSrc(item.thumbnailAsset) && (
-              <img className="generic-card-img" src={assetSrc(item.thumbnailAsset)} alt={item.title} decoding="async" draggable={false} />
+              <img className="generic-card-img" src={assetSrc(item.thumbnailAsset)} alt={item.title} decoding="async" loading="lazy" draggable={false} />
             )}
             <div className="generic-card-body">
               <div className="gh-card-kicker">{item.sourceKind.toUpperCase()}</div>

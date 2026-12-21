@@ -1,3 +1,4 @@
+import type { BoardLayoutCache } from '../core/storyboardBoardCache';
 import { normalizeAssetPath } from '../core/types';
 import type { BoardDocument, InboxItem, SiteConfig, SitePatch, SourceKind, WorkspaceState } from '../core/types';
 import type { ProjectKey } from '../core/projects';
@@ -12,6 +13,10 @@ export interface PasteImageInput {
 
 export interface WorkspaceAdapter {
   loadWorkspace(): Promise<WorkspaceState>;
+  peekCachedWorkspace?(): WorkspaceState | null;
+  revalidateWorkspace?(canApply?: () => boolean): Promise<{ changed: boolean; workspace: WorkspaceState } | null>;
+  preloadWorkspace?(): Promise<WorkspaceState>;
+  getLayoutCache?(): BoardLayoutCache | null;
   saveBoard(board: BoardDocument): Promise<BoardDocument>;
   /** The pane kept editing the submitted snapshot without adopting the save result. */
   onSaveSuperseded?(submitted: BoardDocument): void;

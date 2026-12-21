@@ -15,6 +15,7 @@ import {
 import { AssetResolverProvider } from './api/AssetResolverContext';
 import type { WorkspaceAdapter } from './api/storageAdapter';
 import { orderBoards, reorderBoards } from './core/boardOrder';
+import { afterPaint } from './core/boardSwitchCache';
 import {
   computeDropWorldPosition,
   computeSmartCenterPlacement,
@@ -185,6 +186,8 @@ function findFreeNotePosition(
 
 export interface AppProps {
   adapter?: WorkspaceAdapter;
+  initialLoad?: Promise<WorkspaceState>;
+  openingSize?: { width: number; height: number };
   initialBoardId?: string;
   initialFilePath?: string;
   resolveInitialBoardId?: () => string | undefined;
@@ -196,8 +199,17 @@ export interface AppProps {
   singleFileMode?: boolean;
 }
 
+function openingBoard(boards: BoardDocument[], hint: string | undefined, disableHashSync: boolean) {
+  const explicit = hint ? boards.find(b => b.id === hint) ?? boards.find(b => b.slug === hint) : undefined;
+  const hashSlug = disableHashSync ? null : readBoardSlugFromHash();
+  const linked = explicit ?? (hashSlug ? boards.find(b => b.slug === hashSlug) : undefined);
+  return { id: (linked ?? boards[0])?.id ?? null, linkedId: linked?.id ?? null };
+}
+
 export const App: React.FC<AppProps> = ({
   adapter,
+  initialLoad,
+  openingSize,
   initialBoardId,
   resolveInitialBoardId,
   onActiveBoardChange,
@@ -210,15 +222,23 @@ export const App: React.FC<AppProps> = ({
   const adapterRef = useRef<WorkspaceAdapter | undefined>(adapter);
   adapterRef.current = adapter;
   const showPublishState = adapter?.supportsPublishToggle !== false;
-  const resolveInitialBoardIdRef = useRef(resolveInitialBoardId);
-  resolveInitialBoardIdRef.current = resolveInitialBoardId;
+  // Opening hints can arrive after the file. They select a board on load,
+  // but changing a hint must never reload a pane with unsaved edits.
+  const resolveOpeningId = () => resolveInitialBoardId?.() ?? initialBoardId;
+  const resolveInitialBoardIdRef = useRef(resolveOpeningId);
+  resolveInitialBoardIdRef.current = resolveOpeningId;
   const onActiveBoardChangeRef = useRef(onActiveBoardChange);
   onActiveBoardChangeRef.current = onActiveBoardChange;
   const tabsLabelId = useId();
   const appShellRef = useRef<HTMLDivElement | null>(null);
-  const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
+  const [workspace, setWorkspace] = useState<WorkspaceState | null>(() => adapter?.peekCachedWorkspace?.() ?? null);
+  const initialRef = useRef<{ adapter?: WorkspaceAdapter; workspace: WorkspaceState | null; initialLoad?: Promise<WorkspaceState> } | null>(
+    { adapter, workspace, initialLoad },
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
+  const [activeBoardId, setActiveBoardId] = useState<string | null>(() =>
+    workspace ? openingBoard(workspace.boards, resolveOpeningId(), disableHashSync).id : null,
+  );
   const [rawInteraction, dispatchInteraction] = useReducer(
     workspaceInteractionReducer,
     INITIAL_INTERACTION_STATE,
@@ -269,7 +289,7 @@ export const App: React.FC<AppProps> = ({
   } | null>(null);
   const cancelInboxDragRef = useRef<(() => void) | null>(null);
   const suppressedInboxPinRef = useRef<string | null>(null);
-  const workspaceRef = useRef<WorkspaceState | null>(null);
+  const workspaceRef = useRef<WorkspaceState | null>(workspace);
   const overlayKindRef = useRef(rawInteraction.overlay.kind);
   const toastRef = useRef<HoseToastElement | null>(null);
   const saveTimersRef = useRef<Map<string, number>>(new Map());
@@ -282,7 +302,7 @@ export const App: React.FC<AppProps> = ({
   const confirmedTitleRef = useRef<string | null>(null);
   const confirmedBoardOrderRef = useRef<string[]>([]);
   const confirmedServerBoardOrderRef = useRef<string[] | undefined>(undefined);
-  const activeBoardIdRef = useRef<string | null>(null);
+  const activeBoardIdRef = useRef<string | null>(activeBoardId);
   const boardTabsRef = useRef<HTMLElement | null>(null);
   const tabDragCleanupRef = useRef<(() => void) | null>(null);
   const cancelActiveTabDragRef = useRef<(() => boolean) | null>(null);
@@ -349,15 +369,13 @@ export const App: React.FC<AppProps> = ({
     };
   }, []);
 
+  const workspaceReady = workspace !== null;
   useEffect(() => {
-    const opts: Record<string, unknown> = {};
-    if (rubberHoseBasePath) opts.basePath = rubberHoseBasePath;
-    if (resolveRubberHoseUrl) opts.resolveUrl = resolveRubberHoseUrl;
-    void loadAllRubberHoseControls(
-      undefined,
-      Object.keys(opts).length > 0 ? (opts as Parameters<typeof loadAllRubberHoseControls>[1]) : undefined,
-    );
-  }, [rubberHoseBasePath, resolveRubberHoseUrl]);
+    if (!workspaceReady) return;
+    return afterPaint(() => {
+      void loadAllRubberHoseControls(undefined, { basePath: rubberHoseBasePath, resolveUrl: resolveRubberHoseUrl });
+    });
+  }, [workspaceReady, rubberHoseBasePath, resolveRubberHoseUrl]);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 768);
@@ -367,43 +385,56 @@ export const App: React.FC<AppProps> = ({
 
   useEffect(() => {
     let alive = true;
-    const loader = adapterRef.current ? adapterRef.current.loadWorkspace() : loadWorkspace();
-    loader
-      .then(data => {
-        if (!alive) return;
-        const orderedBoards = orderBoards(data.boards, data.site.boardOrder);
-        const normalizedData: WorkspaceState = { ...data, boards: orderedBoards };
-        confirmedTitleRef.current = normalizedData.site.title;
-        confirmedServerBoardOrderRef.current = normalizedData.site.boardOrder;
-        confirmedBoardOrderRef.current = orderedBoards.map(b => b.slug);
-        workspaceRef.current = normalizedData;
-        setWorkspace(normalizedData);
-        if (orderedBoards.length > 0) {
-          const targetHint = resolveInitialBoardIdRef.current?.() ?? initialBoardId;
-          const explicitBoard = targetHint
-            ? orderedBoards.find(b => b.id === targetHint) ??
-              orderedBoards.find(b => b.slug === targetHint)
-            : null;
-          const hashSlug = disableHashSync ? null : readBoardSlugFromHash();
-          const hashBoard = hashSlug ? orderedBoards.find(b => b.slug === hashSlug) : null;
-          const picked = explicitBoard ?? hashBoard ?? orderedBoards[0];
-          activeBoardIdRef.current = picked.id;
-          setActiveBoardId(picked.id);
-          onActiveBoardChangeRef.current?.(picked.id);
-          setMobileLinkedBoard(prev => ({
-            boardId: explicitBoard ? explicitBoard.id : hashBoard ? hashBoard.id : null,
-            seq: prev.seq + 1,
-          }));
-        }
-      })
-      .catch(err => {
+    const initial = initialRef.current?.adapter === adapter ? initialRef.current : null;
+    initialRef.current = null;
+    const cached = initial ? initial.workspace : adapter?.peekCachedWorkspace?.();
+    let cancel: (() => void) | undefined;
+    setLoadError(null);
+    const applyWorkspace = (data: WorkspaceState) => {
+      if (!alive) return;
+      const next = data.boards.length <= 1 ? data : { ...data, boards: orderBoards(data.boards, data.site.boardOrder) };
+      confirmedTitleRef.current = next.site.title;
+      confirmedServerBoardOrderRef.current = next.site.boardOrder;
+      confirmedBoardOrderRef.current = next.boards.map(b => b.slug);
+      workspaceRef.current = next;
+      setWorkspace(next);
+      const { id, linkedId } = openingBoard(next.boards, resolveInitialBoardIdRef.current(), disableHashSync);
+      activeBoardIdRef.current = id;
+      setActiveBoardId(id);
+      if (id && !disableHashSync) setMobileLinkedBoard(prev => ({ boardId: linkedId, seq: prev.seq + 1 }));
+    };
+    if (cached) {
+      applyWorkspace(cached);
+      const boardId = activeBoardIdRef.current;
+      // If the native preload finished before React ran, the cache already
+      // contains a fresh vault.read from this very open.
+      if (!initial?.initialLoad && adapter?.revalidateWorkspace && boardId) {
+        const clean = () => alive && adapterRef.current === adapter && (boardRevisionRef.current.get(boardId) ?? 0) === 0 &&
+          !saveTimersRef.current.has(boardId);
+        cancel = afterPaint(() => {
+          void adapter.revalidateWorkspace?.(clean).then(fresh => {
+            if (!fresh?.changed || !clean()) return;
+            canvasActionsRef.current?.evictBoardCache(boardId);
+            applyWorkspace(fresh.workspace);
+          }).catch(error => {
+            if (alive) setStatusMsg(error instanceof Error ? error.message : 'Failed to refresh storyboard');
+          });
+        });
+      }
+    } else {
+      activeBoardIdRef.current = null;
+      setWorkspace(null);
+      const loader = initial?.initialLoad ?? (adapter ? adapter.loadWorkspace() : loadWorkspace());
+      void loader.then(applyWorkspace).catch(err => {
         if (!alive) return;
         setLoadError(err instanceof Error ? err.message : 'Failed to load workspace');
       });
+    }
     return () => {
       alive = false;
+      cancel?.();
     };
-  }, [adapter, initialBoardId, disableHashSync]);
+  }, [adapter, disableHashSync]);
 
   useEffect(() => {
     if (disableHashSync || typeof window === 'undefined') return;
@@ -849,10 +880,10 @@ export const App: React.FC<AppProps> = ({
   activeBoardIdRef.current = activeBoard?.id ?? activeBoardId;
 
   useEffect(() => {
-    if (activeBoard?.id) {
+    if (activeBoard?.id && activeBoard.id === activeBoardIdRef.current) {
       onActiveBoardChangeRef.current?.(activeBoard.id);
     }
-  }, [activeBoard?.id]);
+  }, [activeBoard?.id, adapter]);
 
   const displayedActiveBoard: BoardDocument | null = useMemo(() => {
     if (!activeBoard) return null;
@@ -934,13 +965,15 @@ export const App: React.FC<AppProps> = ({
       }
       pendingBoardRef.current.delete(boardId);
       const { board: snapshot, rev } = pending;
+      const revisions = boardRevisionRef.current;
+      const currentPane = () => adapter === adapterRef.current && revisions === boardRevisionRef.current;
 
       let succeeded = true;
       return enqueueBoardOp(boardId, async () => {
         try {
-          const storage = adapterRef.current;
-          const saved = storage ? await storage.saveBoard(snapshot) : await saveBoardRemote(snapshot);
-          if ((boardRevisionRef.current.get(boardId) ?? 0) === rev) {
+          const saved = adapter ? await adapter.saveBoard(snapshot) : await saveBoardRemote(snapshot);
+          if (revisions.get(boardId) === rev) {
+            if (!currentPane()) return;
             const applySaved = (prev: WorkspaceState | null) => prev && ({
               ...prev,
               boards: prev.boards.map(b => (b.id === saved.id ? saved : b)),
@@ -950,11 +983,12 @@ export const App: React.FC<AppProps> = ({
           } else {
             // The next revision may already be queued. Keep its merge base in
             // sync with what this pane actually saw before releasing the queue.
-            storage?.onSaveSuperseded?.(snapshot);
+            adapter?.onSaveSuperseded?.(snapshot);
           }
-          setStatusMsg(null);
+          if (currentPane()) setStatusMsg(null);
         } catch (err) {
           succeeded = false;
+          if (!currentPane()) return;
           // Restore unsaved revision to pending map if no newer edit superseded it
           if (!pendingBoardRef.current.has(boardId) && (boardRevisionRef.current.get(boardId) ?? 0) === rev) {
             pendingBoardRef.current.set(boardId, { board: snapshot, rev });
@@ -963,10 +997,10 @@ export const App: React.FC<AppProps> = ({
         }
       }).then(() => succeeded);
     },
-    [enqueueBoardOp],
+    [adapter, enqueueBoardOp],
   );
 
-  // Flush any pending debounced edits on unmount so rapid typing right before leaving is never lost
+  // The outgoing callback owns these edits, even when the next adapter has the same board ID.
   useEffect(() => {
     return () => {
       for (const timer of saveTimersRef.current.values()) {
@@ -977,8 +1011,12 @@ export const App: React.FC<AppProps> = ({
       for (const boardId of pendingIds) {
         void flushBoardSave(boardId);
       }
+      if (adapterRef.current !== adapter) {
+        boardRevisionRef.current = new Map();
+        undoStackRef.current = [];
+      }
     };
-  }, [flushBoardSave]);
+  }, [adapter, flushBoardSave]);
 
   const scheduleBoardSave = useCallback(
     (nextBoard: BoardDocument, immediate = false) => {
@@ -2395,6 +2433,8 @@ export const App: React.FC<AppProps> = ({
       {displayedActiveBoard ? (
         <StoryboardCanvas
           board={displayedActiveBoard}
+          openingSize={openingSize}
+          layoutCache={adapter?.getLayoutCache?.() ?? null}
           embedded={embedded}
           editable={editable}
           selectedItemId={selectedContext.item?.id ?? null}
