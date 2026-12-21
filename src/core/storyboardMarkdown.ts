@@ -368,10 +368,14 @@ export function parseBoardFromMarkdown(markdown: string): ParseStoryboardResult 
   const headerEnd = frontmatterEnd(lines);
   const customFrontmatter = headerEnd > 0 ? customFields(lines.slice(1, headerEnd), managedFields(data)) : [];
   const body = lines.slice(headerEnd + 1);
-  const start = body.indexOf(notice);
   const index = body.lastIndexOf(indexHeading);
-  const userNotes = body.slice(start + 1, index < 0 ? body.length : index)
-    .join('\n').trim();
+  if (index >= 0 && body.some((line, i) => i > index && line === boardHeading && body[i - 1] === '%%')) {
+    return failure('Multiple Board Data comments after the storyboard index.');
+  }
+  const prose = body.slice(0, index < 0 ? body.length : index);
+  const start = prose.indexOf(notice);
+  const userNotes = start < 0 ? prose.join('\n').trim() :
+    [prose.slice(0, start), prose.slice(start + 1)].map(lines => lines.join('\n').trim()).filter(Boolean).join('\n\n');
 
   const linkedIdx = body.lastIndexOf(linkedHeading);
   const vaultItemIds = new Set(data.items.filter(item => item.vaultLink).map(item => item.id));

@@ -33,7 +33,7 @@ function validBox({ x, y, width, height }: EdgeNodeBox) {
 
 function boxFor(boxes: Boxes, id: string) {
   const box = Object.hasOwn(boxes, id) ? boxes[id] : undefined;
-  return box && validBox(box) ? box : undefined;
+  return box?.id === id && validBox(box) ? box : undefined;
 }
 
 function outgoingEdges(board: BoardDocument) {
@@ -66,10 +66,9 @@ export function findDropParentTarget(
   paintOrder?: readonly string[],
 ): string | null {
   const [px, py] = pointerWorld;
-  if (!Number.isFinite(px) || !Number.isFinite(py) || !validBox(draggedBox)) return null;
+  if (draggedBox.id !== draggedId || !Number.isFinite(px) || !Number.isFinite(py) || !validBox(draggedBox)) return null;
 
   const { x, y, width, height } = draggedBox;
-  const area = width * height;
   const ids = paintOrder ? [...paintOrder] : Object.keys(boxes);
   if (paintOrder) {
     const seen = new Set(ids);
@@ -82,7 +81,7 @@ export function findDropParentTarget(
   for (const id of ids) {
     if (id === draggedId) continue;
     const box = boxFor(boxes, id);
-    if (!box || box.id === draggedId) continue;
+    if (!box) continue;
     if (px >= box.x && px <= box.x + box.width && py >= box.y && py <= box.y + box.height) {
       // Within a layer, the later box in paint order is painted on top.
       if (hit === null || layer[box.kind] >= layer[boxes[hit].kind]) hit = id;
@@ -93,7 +92,7 @@ export function findDropParentTarget(
     const dx = Math.min(x + width, box.x + box.width) - Math.max(x, box.x);
     const dy = Math.min(y + height, box.y + box.height) - Math.max(y, box.y);
     if (dx <= 0 || dy <= 0) continue;
-    const ratio = dx * dy / area;
+    const ratio = (dx / width) * (dy / height);
     const distance = Math.hypot(box.x - x + (box.width - width) / 2, box.y - y + (box.height - height) / 2);
     if (!overlap || ratio > overlap.ratio || (ratio === overlap.ratio &&
       (distance < overlap.distance || (distance === overlap.distance && id < overlap.id)))) {
@@ -140,19 +139,22 @@ export function attachChildToParent(board: BoardDocument, parentId: string, chil
   const child = boxFor(boxes, childId);
   if (parentId === childId || !parent || !child) return board;
   const nodes = new Map([...board.items, ...board.aiNotes, ...board.judgmentNotes].map(node => [node.id, node]));
-  const source = nodes.get(parentId);
-  const target = nodes.get(childId);
-  if (!source || !target) return board;
+  if (!nodes.has(parentId) || !nodes.has(childId)) return board;
 
   const outgoing = outgoingEdges(board);
   if (reaches(outgoing, childId, parentId)) return board;
 
   const direct = outgoing.get(parentId) ?? new Set<string>();
   let result = direct.has(childId) ? board : addConnection(board, parentId, childId, undefined, 'curved');
-  if ('sourceKind' in source && !('sourceKind' in target) && target.sourceItemId !== parentId) {
-    const key = 'breakdown' in target ? 'aiNotes' : 'judgmentNotes';
-    const notes = result[key].map(note => note.id === childId ? { ...note, sourceItemId: parentId } : note);
-    result = { ...result, [key]: notes };
+  // Imported notes can retain extra fields. Collection membership determines the node kind.
+  if (board.items.some(item => item.id === parentId)) {
+    for (const key of ['aiNotes', 'judgmentNotes'] as const) {
+      const target = board[key].find(note => note.id === childId);
+      if (!target || target.sourceItemId === parentId) continue;
+      const notes = board[key].map(note => note === target ? { ...note, sourceItemId: parentId } : note);
+      result = { ...result, [key]: notes };
+      break;
+    }
   }
 
   const rowY = Math.round(parent.y + parent.height + GAP_Y);
@@ -168,6 +170,7 @@ export function attachChildToParent(board: BoardDocument, parentId: string, chil
 
   let x = findRowStartX(parentId, movableChildren, boxes, rowY, nodes);
   for (const id of movableChildren) {
+    if (!Number.isFinite(x) || !Number.isFinite(rowY)) return board;
     const node = nodes.get(id)!;
     if (node.x !== x || node.y !== rowY) result = moveNode(result, id, x, rowY);
     x += boxes[id].width + GAP_X;
