@@ -32,14 +32,21 @@ export function nodeIds(board: BoardDocument) {
   return new Set([...board.items, ...board.aiNotes, ...board.judgmentNotes].map(node => node.id));
 }
 
-// Strokes reserve IDs on the canvas but are never connection endpoints.
+// Strokes and free text reserve IDs on the canvas but are never connection endpoints.
 function drawableIds(board: BoardDocument) {
   const ids = nodeIds(board);
   for (const stroke of board.strokes ?? []) ids.add(stroke.id);
+  for (const text of board.texts ?? []) ids.add(text.id);
   return ids;
 }
 
-function nextId(prefix: string, ids: Set<string>) {
+export function reservedCanvasIds(board: BoardDocument) {
+  const ids = drawableIds(board);
+  for (const edge of board.connections) ids.add(edge.id);
+  return ids;
+}
+
+export function nextId(prefix: string, ids: ReadonlySet<string>) {
   let n = 1;
   while (ids.has(prefix + n)) n++;
   return prefix + n;
@@ -122,7 +129,9 @@ export function addConnection(board: BoardDocument, fromId: string, toId: string
   const ids = nodeIds(board);
   if (fromId === toId || !ids.has(fromId) || !ids.has(toId) ||
     board.connections.some(edge => edge.fromId === fromId && edge.toId === toId)) return board;
-  const id = nextId('edge-', new Set([...board.connections, ...(board.strokes ?? [])].map(entry => entry.id)));
+  const id = nextId('edge-', new Set([
+    ...board.connections, ...(board.strokes ?? []), ...(board.texts ?? []),
+  ].map(entry => entry.id)));
   const edge = { id, fromId, toId, label, style };
   return { ...board, connections: [...board.connections, edge] };
 }
@@ -159,12 +168,6 @@ export function deleteConnection(board: BoardDocument, connId: string): BoardDoc
   return connections.length === board.connections.length ? board : { ...board, connections };
 }
 
-function reservedStrokeIds(board: BoardDocument) {
-  const ids = drawableIds(board);
-  for (const edge of board.connections) ids.add(edge.id);
-  return ids;
-}
-
 function copyStroke({ points, kind, seed, ...fields }: RedlineStroke): RedlineStroke {
   // A pointer handler may reuse its point buffer for the next gesture.
   const copy: RedlineStroke = { ...fields, points: points.map(([x, y]) => [x, y]) };
@@ -174,7 +177,7 @@ function copyStroke({ points, kind, seed, ...fields }: RedlineStroke): RedlineSt
 }
 
 export function addStroke(board: BoardDocument, input: Omit<RedlineStroke, 'id'> & { id?: string }): BoardDocument {
-  const ids = reservedStrokeIds(board);
+  const ids = reservedCanvasIds(board);
   const id = input?.id === undefined ? nextId('stroke-', ids) : input.id;
   const stroke = { ...input, id };
   if (ids.has(id) || !isRedlineStroke(stroke)) return board;
@@ -220,7 +223,7 @@ export function deleteStrokes(board: BoardDocument, strokeIds: ReadonlySet<strin
 
 export function restoreStrokes(board: BoardDocument, strokesToRestore: readonly RedlineStroke[]): BoardDocument {
   if (!strokesToRestore.length) return board;
-  const ids = reservedStrokeIds(board);
+  const ids = reservedCanvasIds(board);
   const restored: RedlineStroke[] = [];
   for (const stroke of strokesToRestore) {
     if (!isRedlineStroke(stroke) || ids.has(stroke.id)) continue;
@@ -235,7 +238,7 @@ export function restoreStrokesAt(
   entries: ReadonlyArray<{ index: number; stroke: RedlineStroke }>,
 ): BoardDocument {
   if (!entries.length) return board;
-  const ids = reservedStrokeIds(board);
+  const ids = reservedCanvasIds(board);
   const valid: Array<{ index: number; stroke: RedlineStroke }> = [];
   for (const entry of entries) {
     if (!isRedlineStroke(entry.stroke) || ids.has(entry.stroke.id)) continue;

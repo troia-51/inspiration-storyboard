@@ -1,0 +1,328 @@
+import { useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react';
+import { roundCoordinate } from '../core/canvasCoordinates';
+import {
+  computeCornerResize, estimateFreeTextBounds, normalizeFreeTextContent,
+  type FreeTextInteraction, type ResizeCorner,
+} from '../core/freeText';
+import { DEFAULT_FREE_TEXT_COLOR, DEFAULT_FREE_TEXT_FONT_SIZE, type CanvasTextItem } from '../core/types';
+import type { ToolMode } from '../core/workspaceOverlay';
+import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
+
+export interface FreeTextControllerHandle {
+  beginCreateAt: (worldPt: readonly [number, number], color?: string) => void;
+  clearSelection: () => void;
+  abortGesture: () => void;
+  isEditing: () => boolean;
+  isComposing: () => boolean;
+}
+
+export interface FreeTextControllerOptions {
+  boardId: string;
+  texts: readonly CanvasTextItem[];
+  editable: boolean;
+  effectiveTool: ToolMode;
+  overlayOpen: boolean;
+  getShellElement: () => HTMLElement | null;
+  clientToWorldExact: (clientX: number, clientY: number) => [number, number];
+  onAddText: (input: Omit<CanvasTextItem, 'id'>) => CanvasTextItem | null;
+  onUpdateText: (id: string, patch: { text?: string; color?: string }, label?: string) => void;
+  onMoveText: (id: string, x: number, y: number) => void;
+  onResizeText: (id: string, next: Pick<CanvasTextItem, 'x' | 'y' | 'fontSize'>) => void;
+  onDeleteText: (id: string) => void;
+  onFinishCreate?: () => void;
+  onSelectFreeText?: () => void;
+}
+
+type Gesture = Extract<FreeTextInteraction, { mode: 'dragging' | 'resizing' }>;
+const idle: FreeTextInteraction = { mode: 'idle' };
+
+export function useFreeTextController({
+  boardId, texts, editable, effectiveTool, overlayOpen, getShellElement, clientToWorldExact,
+  onAddText, onUpdateText, onMoveText, onResizeText, onDeleteText, onFinishCreate, onSelectFreeText,
+}: FreeTextControllerOptions) {
+  const [interaction, renderInteraction] = useState<FreeTextInteraction>(idle);
+  const interactionRef = useRef<FreeTextInteraction>(idle);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const draftSeqRef = useRef(0);
+  const cleanupGestureRef = useRef<(() => void) | null>(null);
+  const isComposingRef = useRef(false);
+  const lastCompositionEndAtRef = useRef(0);
+  const pendingBlurRef = useRef(false);
+  const callbacksRef = useRef({ getShellElement, onDeleteText, onSelectFreeText });
+  const enabled = editable && !overlayOpen;
+
+  useLayoutEffect(() => {
+    callbacksRef.current = { getShellElement, onDeleteText, onSelectFreeText };
+  }, [getShellElement, onDeleteText, onSelectFreeText]);
+
+  // A blur or pointerup can arrive before React renders the last keystroke or preview.
+  function setInteraction(next: FreeTextInteraction) {
+    interactionRef.current = next;
+    renderInteraction(next);
+    if (next.mode !== 'editing') {
+      isComposingRef.current = false;
+      lastCompositionEndAtRef.current = 0;
+      pendingBlurRef.current = false;
+    }
+  }
+
+  function abortGesture() {
+    const current = interactionRef.current;
+    cleanupGestureRef.current?.();
+    if (current.mode === 'dragging' || current.mode === 'resizing') {
+      setInteraction({ mode: 'selected', id: current.id });
+    }
+  }
+
+  function commitEdit(latestRawValue?: string, { keepTool = false } = {}) {
+    const current = interactionRef.current;
+    if (current.mode !== 'editing') return;
+    const { id, x, y, fontSize, color, initialText, draft, isNew } = current;
+    const text = normalizeFreeTextContent(latestRawValue ?? textareaRef.current?.value ?? draft);
+    setInteraction(idle);
+    if (isNew) {
+      const created = text ? onAddText({ x, y, fontSize, color, text }) : null;
+      if (created) setInteraction({ mode: 'selected', id: created.id });
+      if (!keepTool) onFinishCreate?.();
+    } else if (!text) {
+      onDeleteText(id);
+    } else {
+      if (text !== initialText) onUpdateText(id, { text }, 'Edited canvas text');
+      setInteraction({ mode: 'selected', id });
+    }
+  }
+
+  function clearSelection() {
+    if (isComposingRef.current) return;
+    const editor = textareaRef.current;
+    const restoreFocus = editor && editor.ownerDocument.activeElement === editor;
+    commitEdit();
+    cleanupGestureRef.current?.();
+    if (interactionRef.current.mode !== 'idle') setInteraction(idle);
+    if (restoreFocus) getShellElement()?.focus({ preventScroll: true });
+  }
+
+  function beginCreateAt([x, y]: readonly [number, number], color = DEFAULT_FREE_TEXT_COLOR) {
+    if (!enabled || isComposingRef.current) return;
+    abortGesture();
+    commitEdit(undefined, { keepTool: true });
+    onSelectFreeText?.();
+    setInteraction({
+      mode: 'editing', id: `__draft__-${++draftSeqRef.current}`, isNew: true, x: roundCoordinate(x), y: roundCoordinate(y),
+      fontSize: DEFAULT_FREE_TEXT_FONT_SIZE, color, initialText: '', draft: '',
+    });
+  }
+
+  function editItem(item: CanvasTextItem) {
+    abortGesture();
+    commitEdit();
+    callbacksRef.current.onSelectFreeText?.();
+    setInteraction({
+      mode: 'editing', id: item.id, isNew: false, x: item.x, y: item.y, fontSize: item.fontSize,
+      color: item.color ?? DEFAULT_FREE_TEXT_COLOR, initialText: item.text, draft: item.text,
+    });
+  }
+
+  function setDraft(draft: string) {
+    const current = interactionRef.current;
+    if (current.mode === 'editing') setInteraction({ ...current, draft });
+  }
+
+  function handleCompositionStart() {
+    isComposingRef.current = true;
+  }
+
+  function handleCompositionEnd(e: React.CompositionEvent<HTMLTextAreaElement>) {
+    isComposingRef.current = false;
+    lastCompositionEndAtRef.current = performance.now();
+    setDraft(e.currentTarget.value);
+    if (pendingBlurRef.current) commitEdit(e.currentTarget.value);
+  }
+
+  function handleEditorKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229 || e.nativeEvent.keyCode === 229) {
+      e.stopPropagation();
+      e.nativeEvent.stopPropagation?.();
+      return;
+    }
+    // WebKit can deliver the key that accepted or dismissed an IME candidate after compositionend.
+    if ((e.key === 'Enter' || e.key === 'Escape') && lastCompositionEndAtRef.current > 0 &&
+        performance.now() - lastCompositionEndAtRef.current < 40) {
+      e.stopPropagation();
+      e.nativeEvent.stopPropagation?.();
+      return;
+    }
+    if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      e.nativeEvent.stopPropagation?.();
+      commitEdit(e.currentTarget.value);
+      // The editor disappears. Keep the next shortcut in this pane, even with multiple canvases open.
+      getShellElement()?.focus({ preventScroll: true });
+    }
+  }
+
+  function handleEditorBlur(e: FocusEvent<HTMLTextAreaElement>) {
+    if (isComposingRef.current) pendingBlurRef.current = true;
+    else commitEdit(e.currentTarget.value);
+  }
+
+  function startGesture(initial: Gesture, e: PointerEvent) {
+    const { pointerId, id } = initial;
+    const { currentTarget, clientX, clientY } = e;
+    const onMove = (event: globalThis.PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      const current = interactionRef.current;
+      const dx = event.clientX - clientX;
+      const dy = event.clientY - clientY;
+      if (current.mode === 'dragging') {
+        if (!current.moved && Math.hypot(dx, dy) <= 4) return;
+        const world = clientToWorldExact(event.clientX, event.clientY);
+        setInteraction({ ...current, moved: true, previewPos: [
+          roundCoordinate(world[0] - current.grabOffset[0]), roundCoordinate(world[1] - current.grabOffset[1]),
+        ] });
+      } else if (current.mode === 'resizing') {
+        if (!current.moved && Math.hypot(dx, dy) <= 2) return;
+        const world = clientToWorldExact(event.clientX, event.clientY);
+        const preview = computeCornerResize(current.startBox, current.corner, [
+          world[0] + current.grabOffset[0], world[1] + current.grabOffset[1],
+        ], current.startFontSize);
+        setInteraction({ ...current, moved: true, preview });
+      }
+    };
+    const onEnd = (event: globalThis.PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      const current = interactionRef.current;
+      abortGesture();
+      if (current.mode === 'dragging' && current.moved) {
+        const [x, y] = current.previewPos;
+        if (x !== current.startPos[0] || y !== current.startPos[1]) onMoveText(id, x, y);
+      } else if (current.mode === 'resizing' && current.moved) {
+        const { preview, startBox, startFontSize } = current;
+        if (preview.fontSize !== startFontSize || preview.x !== startBox.x || preview.y !== startBox.y) {
+          onResizeText(id, preview);
+        }
+      }
+    };
+    const onCancel = (event: Event) => {
+      if ('pointerId' in event && event.pointerId !== pointerId) return;
+      abortGesture();
+    };
+    cleanupGestureRef.current?.();
+    setInteraction(initial);
+    try {
+      currentTarget.setPointerCapture?.(pointerId);
+    } catch {
+      // Window listeners can still finish a gesture without capture.
+    }
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
+    currentTarget.addEventListener?.('lostpointercapture', onCancel);
+    cleanupGestureRef.current = () => {
+      cleanupGestureRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
+      currentTarget.removeEventListener?.('lostpointercapture', onCancel);
+      try {
+        if (currentTarget.hasPointerCapture?.(pointerId)) currentTarget.releasePointerCapture(pointerId);
+      } catch {
+        // The pointer may already have been released.
+      }
+    };
+  }
+
+  function canGrab(e: PointerEvent) {
+    return enabled && effectiveTool === 'select' && e.button === 0 && e.isPrimary !== false;
+  }
+
+  function handleItemPointerDown(item: CanvasTextItem, e: PointerEvent) {
+    if (!canGrab(e)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    commitEdit();
+    onSelectFreeText?.();
+    getShellElement()?.focus({ preventScroll: true });
+    const [downX, downY] = clientToWorldExact(e.clientX, e.clientY);
+    startGesture({
+      mode: 'dragging', id: item.id, pointerId: e.pointerId, grabOffset: [downX - item.x, downY - item.y],
+      startPos: [item.x, item.y], previewPos: [item.x, item.y], moved: false,
+    }, e);
+  }
+
+  function handleItemDoubleClick(item: CanvasTextItem, e: React.MouseEvent) {
+    if (!enabled || (effectiveTool !== 'select' && effectiveTool !== 'text')) return;
+    e.stopPropagation();
+    editItem(item);
+  }
+
+  function handleCornerPointerDown(item: CanvasTextItem, corner: ResizeCorner, itemEl: HTMLElement | null, e: PointerEvent) {
+    if (!canGrab(e)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    getShellElement()?.focus({ preventScroll: true });
+    const startBox = itemEl && itemEl.offsetWidth > 0 && itemEl.offsetHeight > 0
+      ? { x: item.x, y: item.y, width: itemEl.offsetWidth, height: itemEl.offsetHeight }
+      : estimateFreeTextBounds(item);
+    const exactCornerX = corner[1] === 'w' ? startBox.x : startBox.x + startBox.width;
+    const exactCornerY = corner[0] === 'n' ? startBox.y : startBox.y + startBox.height;
+    const downWorld = clientToWorldExact(e.clientX, e.clientY);
+    startGesture({
+      mode: 'resizing', id: item.id, corner, pointerId: e.pointerId, startBox, startFontSize: item.fontSize,
+      grabOffset: [exactCornerX - downWorld[0], exactCornerY - downWorld[1]],
+      preview: { x: item.x, y: item.y, fontSize: item.fontSize }, moved: false,
+    }, e);
+  }
+
+  useLayoutEffect(() => {
+    setInteraction(idle);
+    return () => cleanupGestureRef.current?.();
+  }, [boardId, enabled]);
+
+  useLayoutEffect(() => {
+    if (effectiveTool !== 'select' && interactionRef.current.mode !== 'editing') {
+      cleanupGestureRef.current?.();
+      setInteraction(idle);
+    }
+  }, [effectiveTool]);
+
+  useLayoutEffect(() => {
+    if (!enabled || interaction.mode !== 'selected') return;
+    const item = texts.find(text => text.id === interaction.id);
+    if (!item) {
+      setInteraction(idle);
+      return;
+    }
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      const shell = callbacksRef.current.getShellElement();
+      if (!isEventOwnedByShell(shell, e) || isEditingTarget(e.target) || shell?.querySelector('.sb-hose-ctx-menu') ||
+          e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        setInteraction(idle);
+        callbacksRef.current.onDeleteText(item.id);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        editItem(item);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setInteraction(idle);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [interaction, texts, enabled]);
+
+  return {
+    handle: {
+      beginCreateAt, clearSelection, abortGesture,
+      isEditing: () => interactionRef.current.mode === 'editing',
+      isComposing: () => isComposingRef.current,
+    },
+    interaction, textareaRef, setDraft, handleCompositionStart, handleCompositionEnd, handleEditorKeyDown,
+    handleEditorBlur, handleItemPointerDown, handleItemDoubleClick, handleCornerPointerDown,
+  };
+}

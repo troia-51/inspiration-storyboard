@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { DEFAULT_FREE_TEXT_COLOR } from '../core/types';
+import { estimateFreeTextBounds } from '../core/freeText';
 import type {
   BoardDocument,
   CanvasItem,
   CanvasNode,
+  CanvasTextItem,
   Connection,
   RedlineStroke,
   SiteConfig,
@@ -35,6 +38,8 @@ import {
   type EraserTrailSample,
 } from '../core/sketchGeometry';
 import type { NoteTarget, ToolMode } from '../core/workspaceOverlay';
+import { CanvasTextLayer, type CanvasTextLayerProps } from './CanvasTextLayer';
+import type { FreeTextControllerHandle } from './useFreeTextController';
 import { SourceCard } from './SourceCard';
 import { AINoteView, JudgmentNoteView } from './NoteCard';
 import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
@@ -91,6 +96,11 @@ interface StoryboardCanvasProps {
   onUpdateJudgmentNote: (noteId: string, text: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onDemoteItem?: (itemId: string) => void;
+  onAddFreeText?: CanvasTextLayerProps['onAddText'];
+  onUpdateFreeText?: CanvasTextLayerProps['onUpdateText'];
+  onMoveFreeText?: CanvasTextLayerProps['onMoveText'];
+  onResizeFreeText?: CanvasTextLayerProps['onResizeText'];
+  onDeleteFreeText?: CanvasTextLayerProps['onDeleteText'];
   onAddStroke?: (
     points: Array<[number, number]>,
     options?: { kind?: SketchKind; color?: string; width?: number; seed?: number },
@@ -110,6 +120,7 @@ interface StoryboardCanvasProps {
   canvasActionsRef?: React.MutableRefObject<CanvasActions | null>;
 }
 
+const EMPTY_TEXTS: readonly CanvasTextItem[] = [];
 const MIN_SCALE = 0.35;
 const MIN_FIT_SCALE = 0.05;
 const MAX_SCALE = 1.8;
@@ -218,6 +229,11 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   onUpdateJudgmentNote,
   onDeleteNode,
   onDemoteItem,
+  onAddFreeText = () => null,
+  onUpdateFreeText = () => {},
+  onMoveFreeText = () => {},
+  onResizeFreeText = () => {},
+  onDeleteFreeText = () => {},
   onAddStroke,
   onUpdateStroke,
   onDeleteStrokes,
@@ -239,6 +255,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const inkGroupLabelId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<HTMLDivElement | null>(null);
+  const freeTextRef = useRef<FreeTextControllerHandle | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const zoomTextRef = useRef<HTMLButtonElement | null>(null);
   const [internalTool, setInternalTool] = useState<ToolMode>('select');
@@ -314,6 +331,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     const cam = cameraRef.current;
     const world = worldRef.current;
     if (world) {
+      world.style.setProperty?.('--canvas-scale', String(cam.scale));
       world.style.transform = `translate3d(${cam.x}px, ${cam.y}px, 0) scale(${cam.scale})`;
     }
     const grid = gridRef.current;
@@ -449,7 +467,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   // Space-hold temporary pan (respecting focused buttons, text fields, and external Obsidian panes)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (e.code !== 'Space' && e.key !== ' ') return;
       if (overlayOpen || isInteractiveSpaceTarget(e.target)) return;
       const stage = containerRef.current;
@@ -784,7 +802,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     (preferEditorialWidth: boolean, heights?: Record<string, number>): Viewport => {
       const el = containerRef.current;
       const strokes = board.strokes ?? [];
-      if (!el || (allNodes.length === 0 && strokes.length === 0)) {
+      const texts = board.texts ?? [];
+      const emptyBoard = !allNodes.length && !strokes.length && !texts.length;
+      if (!el || emptyBoard) {
         return { x: 80, y: BOARD_PAD_TOP, scale: 0.85 };
       }
       const liveHeights = heights ?? readLiveHeights();
@@ -807,6 +827,13 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           maxY = Math.max(maxY, py + 12);
         }
       }
+      for (const text of texts) {
+        const box = estimateFreeTextBounds(text);
+        minX = Math.min(minX, box.x);
+        minY = Math.min(minY, box.y);
+        maxX = Math.max(maxX, box.x + box.width);
+        maxY = Math.max(maxY, box.y + box.height);
+      }
       const padX = 72;
       const size = preferEditorialWidth && openingSize ? stageSizeRef.current : null;
       const availW = Math.max(80, (size?.width ?? el.clientWidth) - padX * 2);
@@ -823,7 +850,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       const y = BOARD_PAD_TOP - minY * scale;
       return { x, y, scale };
     },
-    [allNodes, board.strokes, readLiveHeights, openingSize],
+    [allNodes, board.strokes, board.texts, readLiveHeights, openingSize],
   );
 
   const computeFitViewport = useCallback((): Viewport => computeBoardViewport(false), [computeBoardViewport]);
@@ -1261,6 +1288,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   }, [clearPendingErase, releaseStageCapture, stopEraserTrailLoop]);
 
   const abortStageGestures = useCallback(() => {
+    freeTextRef.current?.abortGesture();
     if (penState.current) {
       releaseStageCapture(penState.current.pointerId);
       penState.current = null;
@@ -1336,6 +1364,18 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     cancelFocus();
     if (e.button !== 0 || e.isPrimary === false) return;
 
+    const isCanvasBg = e.target === e.currentTarget || (e.target as HTMLElement).dataset?.canvasBg === 'true';
+    if (effectiveTool === 'text') {
+      if (isCanvasBg && editable && !overlayOpen) {
+        e.stopPropagation();
+        if (!freeTextRef.current?.isComposing?.()) e.preventDefault();
+        const pt = clientToWorldExact(e.clientX, e.clientY);
+        freeTextRef.current?.beginCreateAt(pt, DEFAULT_FREE_TEXT_COLOR);
+      }
+      return;
+    }
+    if (isCanvasBg) freeTextRef.current?.clearSelection();
+
     if (effectiveTool === 'erase' && editable) {
       if (eraserState.current) return;
       e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -1368,9 +1408,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       return;
     }
 
-    const isCanvasBg =
-      e.target === e.currentTarget ||
-      (e.target as HTMLElement).dataset?.canvasBg === 'true';
     if (!isCanvasBg && effectiveTool !== 'pan') return;
     if (isCanvasBg) {
       setSelectedEdgeId(null);
@@ -1658,7 +1695,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     if (overlayOpen || !editable || (!selectedEdgeId && !selectedStrokeId)) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const shell = containerRef.current?.closest<HTMLElement>('.sb-app-shell') ?? containerRef.current;
-      if (!isEventOwnedByShell(shell, e) || isEditingTarget(e.target)) return;
+      if (!isEventOwnedByShell(shell, e) || isEditingTarget(e.target) || e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         setSelectedEdgeId(null);
         setSelectedStrokeId(null);
@@ -1801,7 +1838,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const startNodeDrag = (node: CanvasNode, e: React.PointerEvent, onTap?: () => void) => {
     suppressClickRef.current = false;
     if (e.button !== 0 || e.isPrimary === false || overlayOpen) return;
-    if (effectiveTool === 'pan' || isCanvasSketchTool(effectiveTool)) return;
+    if (effectiveTool === 'pan' || effectiveTool === 'text' || isCanvasSketchTool(effectiveTool)) return;
     if (effectiveTool === 'connect') {
       e.stopPropagation();
       suppressClickRef.current = true;
@@ -2262,6 +2299,11 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           Sketch arrow: drag a hand-drawn arrow (hold Shift to snap 15°, Esc exit)
         </div>
       )}
+      {effectiveTool === 'text' && editable && (
+        <div className="sb-connect-banner" onPointerDown={e => e.stopPropagation()}>
+          Click blank canvas to type · Shift+Enter for a new line · Enter to finish · Esc to exit
+        </div>
+      )}
       {effectiveTool === 'erase' && (
         <div className="sb-connect-banner is-red" onPointerDown={e => e.stopPropagation()}>
           Stroke eraser: drag across sketches to erase (hold Alt to restore, Esc cancel)
@@ -2272,7 +2314,18 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         ref={worldRef}
         className="sb-world"
         data-canvas-bg="true"
+        onPointerDownCapture={e => {
+          if (e.button !== 0 || e.isPrimary === false) return;
+          if (!(e.target as Element | null)?.closest?.('.sb-node-pos, .sb-edges-svg, .sb-strokes-svg')) return;
+          if (freeTextRef.current?.isEditing() || effectiveTool === 'text') {
+            suppressClickRef.current = true;
+            // A node drag would reset click suppression and could open a note on pointerup.
+            e.stopPropagation();
+          }
+          freeTextRef.current?.clearSelection();
+        }}
         style={{
+          ['--canvas-scale' as string]: String(renderCamera.scale),
           transform: worldRef.current
             ? `translate3d(${renderCamera.x}px, ${renderCamera.y}px, 0) scale(${renderCamera.scale})`
             : `translate(${renderCamera.x}px, ${renderCamera.y}px) scale(${renderCamera.scale})`,
@@ -2315,6 +2368,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 }
                 if (
                   effectiveTool === 'pan' ||
+                  effectiveTool === 'text' ||
                   effectiveTool === 'connect' ||
                   isCanvasSketchTool(effectiveTool) ||
                   dragNodeRef.current?.moved
@@ -2526,6 +2580,29 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             ) : null;
           })()}
         </svg>
+        <CanvasTextLayer
+          ref={freeTextRef}
+          boardId={board.id}
+          texts={board.texts ?? EMPTY_TEXTS}
+          editable={editable}
+          effectiveTool={effectiveTool}
+          overlayOpen={overlayOpen}
+          getShellElement={() => containerRef.current?.closest<HTMLElement>('.sb-app-shell') ?? containerRef.current}
+          clientToWorldExact={clientToWorldExact}
+          onAddText={onAddFreeText}
+          onUpdateText={onUpdateFreeText}
+          onMoveText={onMoveFreeText}
+          onResizeText={onResizeFreeText}
+          onDeleteText={onDeleteFreeText}
+          onFinishCreate={() => setTool('select')}
+          onSelectFreeText={() => {
+            userTouchedCameraRef.current = true;
+            cancelFocus();
+            setSelectedEdgeId(null);
+            setSelectedStrokeId(null);
+            onSelectItem(null);
+          }}
+        />
       </div>
 
       {/* Separate Viewport-Space SVG for Excalidraw Tapered Eraser Trail */}
@@ -2628,6 +2705,20 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
             <button
               type="button"
+              className={`sb-tool-btn sb-tool-text ${effectiveTool === 'text' ? 'is-active' : ''}`}
+              data-tip="Text [T]"
+              aria-label="Text tool"
+              aria-pressed={effectiveTool === 'text'}
+              onClick={() => toggleTool('text')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5.5 19L12 4.8L18.5 19" />
+                <path d="M7.9 14.2h8.2" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
               className={`sb-tool-btn eraser-btn ${effectiveTool === 'erase' ? 'is-active' : ''}`}
               data-tip="Eraser [E]"
               aria-label="Eraser"
@@ -2644,7 +2735,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             <span className="sb-tool-divider" aria-hidden="true" />
 
             <div
-              className={`sb-ink-group ${effectiveTool === 'pan' || effectiveTool === 'erase' ? 'is-dimmed' : ''}`}
+              className={`sb-ink-group ${effectiveTool === 'pan' || effectiveTool === 'erase' || effectiveTool === 'text' ? 'is-dimmed' : ''}`}
               role="group"
               aria-labelledby={inkGroupLabelId}
             >

@@ -29,7 +29,8 @@ Walk this map top to bottom for a broad regression, finishing with `multi-surfac
 
 - [workspace-topbar](workspace-topbar.md): Studio File Bar — workspace rename, board tabs, drag/keyboard reorder, `#board=` hash, create/delete board, `public`/`draft` & `MD` toggles.
 - [canvas-camera-and-cards](canvas-camera-and-cards.md): Infinite dot-grid canvas, camera pan/zoom/focus, full-card drag, drag-onto-parent auto-linking, manual curves, stamps, delete/undo, Rubber Hose reactions.
-- [sketch-and-eraser](sketch-and-eraser.md): Excalidraw-style pen, ellipse, box, arrow, 4 curated inks, segment-collision eraser with ghost preview, `Alt` restore, two-stage `Esc`, and undo.
+- [sketch-and-eraser](sketch-and-eraser.md): Excalidraw-style pen, ellipse, box, arrow, 4 curated inks, segment-collision eraser with ghost preview, `Alt` restore, two-stage `Esc`, and undo/redo.
+- [canvas-free-text](canvas-free-text.md): Borderless Excalidraw-style floating text (`T` / `A` icon), Chinese IME safety, 4-corner font-size scaling, move/double-click/delete, `⌘Z`/`⌘⇧Z` undo/redo, and `.storyboard.md` round-trip.
 
 ## Readers & notes
 

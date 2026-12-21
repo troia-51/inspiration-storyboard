@@ -105,6 +105,21 @@ export interface JudgmentNoteCard extends CanvasNode {
   verdict?: Verdict;
 }
 
+export interface CanvasTextItem {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+  fontSize: number;
+  color?: string;
+}
+
+export const DEFAULT_FREE_TEXT_FONT_SIZE = 24;
+export const MIN_FREE_TEXT_FONT_SIZE = 10;
+export const MAX_FREE_TEXT_FONT_SIZE = 200;
+export const MAX_FREE_TEXT_LENGTH = 4000;
+export const DEFAULT_FREE_TEXT_COLOR = '#252323';
+
 export interface Connection {
   id: string;
   fromId: string;
@@ -140,6 +155,7 @@ export interface BoardDocument {
   judgmentNotes: JudgmentNoteCard[];
   connections: Connection[];
   strokes?: RedlineStroke[];
+  texts?: CanvasTextItem[];
 }
 
 export interface SiteConfig {
@@ -386,6 +402,16 @@ function isStrokeColor(value: unknown) {
   return channels.every(v => channel.test(v));
 }
 
+export function isCanvasTextItem(value: unknown): value is CanvasTextItem {
+  if (!isRecord(value) || !isValidId(value.id)) return false;
+  const { x, y, text, fontSize, color } = value;
+  return Number.isFinite(x) && Number.isFinite(y) &&
+    typeof text === 'string' && text.length <= MAX_FREE_TEXT_LENGTH && text.trim().length > 0 &&
+    typeof fontSize === 'number' && Number.isFinite(fontSize) &&
+    fontSize >= MIN_FREE_TEXT_FONT_SIZE && fontSize <= MAX_FREE_TEXT_FONT_SIZE &&
+    (color === undefined || isStrokeColor(color));
+}
+
 export function isRedlineStroke(value: unknown): value is RedlineStroke {
   if (!isRecord(value) || !isValidId(value.id)) return false;
   const { points, color, width, kind, seed, label } = value;
@@ -449,6 +475,13 @@ export function validateBoardDocument(value: unknown): value is BoardDocument {
     for (const stroke of value.strokes) {
       if (!isRedlineStroke(stroke) || nodes.has(stroke.id) || ids.has(stroke.id)) return false;
       ids.add(stroke.id);
+    }
+  }
+  if (value.texts !== undefined) {
+    if (!Array.isArray(value.texts)) return false;
+    for (const item of value.texts) {
+      if (!isCanvasTextItem(item) || nodes.has(item.id) || ids.has(item.id)) return false;
+      ids.add(item.id);
     }
   }
   return true;

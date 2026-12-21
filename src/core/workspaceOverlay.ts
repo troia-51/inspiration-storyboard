@@ -1,6 +1,6 @@
 import type { BoardDocument } from './types.ts';
 
-export type ToolMode = 'select' | 'pan' | 'pen' | 'ellipse' | 'rect' | 'arrow' | 'erase' | 'connect';
+export type ToolMode = 'select' | 'pan' | 'pen' | 'ellipse' | 'rect' | 'arrow' | 'erase' | 'text' | 'connect';
 
 export interface EvidenceTarget {
   boardId: string;
@@ -183,6 +183,7 @@ export type CanvasShortcutCommand =
   | { kind: 'action'; action: WorkspaceInteractionAction }
   | { kind: 'add-pink-note' }
   | { kind: 'undo-stroke' }
+  | { kind: 'redo-board' }
   | { kind: 'focus-frame'; direction: 1 | -1 }
   | { kind: 'fit-board' }
   | { kind: 'zoom'; delta: number };
@@ -203,6 +204,9 @@ export function resolveCanvasShortcut(ev: KeyEventLike, ctx: {
     if (key === '0') return { kind: 'fit-board' };
     if (key === 'n' && !ev.shiftKey && editable) return { kind: 'add-pink-note' };
     if (key === 'z' && !ev.shiftKey && editable && onCanvas) return { kind: 'undo-stroke' };
+    if (((key === 'z' && ev.shiftKey) || (key === 'y' && !ev.shiftKey && !ev.metaKey)) && editable && onCanvas) {
+      return { kind: 'redo-board' };
+    }
     return null;
   }
   if (ev.altKey) return null;
@@ -223,6 +227,7 @@ export function resolveCanvasShortcut(ev: KeyEventLike, ctx: {
       case 'r': return { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'rect', editable } };
       case 'l': return { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'arrow', editable } };
       case 'e': return { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'erase', editable } };
+      case 't': return { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'text', editable } };
     }
   }
   switch (key) {

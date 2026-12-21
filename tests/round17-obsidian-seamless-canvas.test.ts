@@ -123,7 +123,7 @@ describe('Round 17 · dist-obsidian/styles.css', () => {
         rule.some(node => node.type === 'decl' && node.prop === 'overflow-x' && node.value === 'auto'),
       )).toBe(true);
     }
-    expect(inContainer('.sb-hud-right', 920).some(rule =>
+    expect(inContainer('.sb-hud-right', 960).some(rule =>
       rule.some(node => node.type === 'decl' && node.prop === 'bottom' && parseFloat(node.value) > 64),
     )).toBe(true);
   });

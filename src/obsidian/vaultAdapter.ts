@@ -219,7 +219,7 @@ function mergeValue(base: unknown, local: unknown, disk: unknown, field: string)
     }
     return Object.fromEntries(merged);
   }
-  if (['items', 'aiNotes', 'judgmentNotes', 'connections', 'strokes'].includes(field) &&
+  if (['items', 'aiNotes', 'judgmentNotes', 'connections', 'strokes', 'texts'].includes(field) &&
       isCollection(base) && isCollection(local) && isCollection(disk)) {
     return mergeCollection(base ?? [], local ?? [], disk ?? [], field);
   }

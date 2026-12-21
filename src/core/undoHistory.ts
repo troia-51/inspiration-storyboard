@@ -1,6 +1,6 @@
 import type { BoardDocument } from './types';
 
-export type DeletedTarget = { kind: 'card' | 'note' | 'connection'; id: string };
+export type DeletedTarget = { kind: 'card' | 'note' | 'connection' | 'text'; id: string };
 
 export type WorkspaceUndoEntry =
   | {
@@ -22,7 +22,26 @@ export type WorkspaceUndoEntry =
       boardId: string;
     };
 
+export interface BoardRedoEntry {
+  kind: 'board-snapshot';
+  boardId: string;
+  label: string;
+  after: BoardDocument;
+  deleted?: DeletedTarget;
+}
+
 export const MAX_UNDO_HISTORY = 50;
+
+export function restoreSnapshotWithPins(live: BoardDocument, snapshot: BoardDocument, deleted?: DeletedTarget) {
+  const restored = { ...structuredClone(snapshot), updatedAt: new Date().toISOString() };
+  // A later pin is the only copy outside the Inbox. A card being deleted again isn't a later pin.
+  const savedIds = new Set(restored.items.map(item => item.id));
+  for (const item of live.items) {
+    if (deleted?.kind === 'card' && deleted.id === item.id) continue;
+    if (!savedIds.has(item.id)) restored.items.push(item);
+  }
+  return restored;
+}
 
 // Insert runs after their nearest surviving predecessor, preserving live edits and order.
 function insertInOriginalOrder<T extends { id: string }>(current: T[], originalIds: readonly string[], additions: Map<string, T>) {
@@ -51,8 +70,8 @@ export function restoreDeletion(
   live: BoardDocument, before: BoardDocument, deleted: DeletedTarget,
 ): BoardDocument {
   const { kind, id } = deleted;
-  const strokeIds = new Set(live.strokes?.map(stroke => stroke.id));
-  if (strokeIds.has(id) || (kind !== 'connection' &&
+  const drawingIds = new Set([...(live.strokes ?? []), ...(live.texts ?? [])].map(row => row.id));
+  if (drawingIds.has(id) || (kind !== 'connection' &&
     [live.items, live.aiNotes, live.judgmentNotes].some(rows => rows.some(row => row.id === id)))) return live;
   function insertMissing<T extends { id: string }>(current: T[], original: T[], include: (row: T) => boolean) {
     const existing = new Set(current.map(row => row.id));
@@ -61,6 +80,12 @@ export function restoreDeletion(
       if (!existing.has(row.id) && include(row)) additions.set(row.id, structuredClone(row));
     }
     return additions.size ? insertInOriginalOrder(current, original.map(row => row.id), additions) : current;
+  }
+  if (kind === 'text') {
+    if (live.connections.some(edge => edge.id === id)) return live;
+    const current = live.texts ?? [];
+    const texts = insertMissing(current, before.texts ?? [], item => item.id === id);
+    return texts === current ? live : { ...live, texts, updatedAt: new Date().toISOString() };
   }
   const items = insertMissing(live.items, before.items, item => kind === 'card' && item.id === id);
   function restoreNotes<T extends { id: string; sourceItemId?: string }>(current: T[], original: T[]) {
@@ -86,11 +111,11 @@ export function restoreDeletion(
   const pairs = new Set(live.connections.map(edge => edge.fromId + ':' + edge.toId));
   const connections = insertMissing(live.connections, before.connections, edge =>
     (kind === 'connection' ? edge.id === id : edge.fromId === id || edge.toId === id) &&
-    nodes.has(edge.fromId) && nodes.has(edge.toId) && !strokeIds.has(edge.id) && !pairs.has(edge.fromId + ':' + edge.toId));
+    nodes.has(edge.fromId) && nodes.has(edge.toId) && !drawingIds.has(edge.id) && !pairs.has(edge.fromId + ':' + edge.toId));
   return { ...live, items, aiNotes, judgmentNotes, connections, updatedAt: new Date().toISOString() };
 }
 
-type OrderedCollection = 'items' | 'aiNotes' | 'judgmentNotes' | 'connections';
+type OrderedCollection = 'items' | 'aiNotes' | 'judgmentNotes' | 'connections' | 'texts';
 export interface DeletedPositions {
   collection: OrderedCollection;
   slots: { index: number; value: string }[];
@@ -104,7 +129,7 @@ export function reconcileDeletedPositions(
 ) {
   const positions = [...history];
   function reconcile<T extends { id: string }>(collection: OrderedCollection, rows: T[]): T[] {
-    const prior = before[collection];
+    const prior = before[collection] ?? [];
     if (rows.length < prior.length) {
       const remaining = new Set(rows.map(row => row.id));
       const slots = prior.flatMap((row, index) =>
@@ -130,30 +155,34 @@ export function reconcileDeletedPositions(
     return rows;
   }
 
+  const texts = reconcile('texts', edited.texts ?? []);
   const board = {
     ...edited,
     items: reconcile('items', edited.items),
     aiNotes: reconcile('aiNotes', edited.aiNotes),
     judgmentNotes: reconcile('judgmentNotes', edited.judgmentNotes),
     connections: reconcile('connections', edited.connections),
+    ...(edited.texts === undefined ? {} : { texts }),
   };
   return { board, positions: positions.slice(-MAX_UNDO_HISTORY) };
 }
 
-export function pushUndoEntry(
-  stack: readonly WorkspaceUndoEntry[],
-  entry: WorkspaceUndoEntry,
+type HistoryEntry = WorkspaceUndoEntry | BoardRedoEntry;
+
+function pushEntry<T extends HistoryEntry>(
+  stack: readonly T[],
+  entry: T,
   limit = MAX_UNDO_HISTORY,
-): WorkspaceUndoEntry[] {
+): T[] {
   const safeLimit = Math.max(1, limit);
   const next = [...stack, entry];
   return next.length > safeLimit ? next.slice(next.length - safeLimit) : next;
 }
 
-export function latestUndoForBoard(
-  stack: readonly WorkspaceUndoEntry[],
+function latestForBoard<T extends HistoryEntry>(
+  stack: readonly T[],
   activeBoardId: string | null,
-): WorkspaceUndoEntry | null {
+): T | null {
   for (let i = stack.length - 1; i >= 0; i--) {
     const entry = stack[i];
     if (entry.kind === 'board-delete' || entry.boardId === activeBoardId) return entry;
@@ -161,18 +190,32 @@ export function latestUndoForBoard(
   return null;
 }
 
-export function canUndoForBoard(stack: readonly WorkspaceUndoEntry[], activeBoardId: string | null): boolean {
-  return latestUndoForBoard(stack, activeBoardId) !== null;
+function canApplyForBoard<T extends HistoryEntry>(stack: readonly T[], activeBoardId: string | null): boolean {
+  return latestForBoard(stack, activeBoardId) !== null;
 }
 
-export function popUndoForBoard(
-  stack: readonly WorkspaceUndoEntry[],
+function popForBoard<T extends HistoryEntry>(
+  stack: readonly T[],
   activeBoardId: string | null,
-): { entry: WorkspaceUndoEntry | null; nextStack: WorkspaceUndoEntry[] } {
-  const entry = latestUndoForBoard(stack, activeBoardId);
+): { entry: T | null; nextStack: T[] } {
+  const entry = latestForBoard(stack, activeBoardId);
   const nextStack = [...stack];
   if (entry) nextStack.splice(nextStack.lastIndexOf(entry), 1);
   return { entry, nextStack };
+}
+
+export const pushUndoEntry = pushEntry<WorkspaceUndoEntry>;
+export const latestUndoForBoard = latestForBoard<WorkspaceUndoEntry>;
+export const canUndoForBoard = canApplyForBoard<WorkspaceUndoEntry>;
+export const popUndoForBoard = popForBoard<WorkspaceUndoEntry>;
+
+export const pushRedoEntry = pushEntry<BoardRedoEntry>;
+export const latestRedoForBoard = latestForBoard<BoardRedoEntry>;
+export const canRedoForBoard = canApplyForBoard<BoardRedoEntry>;
+export const popRedoForBoard = popForBoard<BoardRedoEntry>;
+
+export function clearRedoForBoard(stack: readonly BoardRedoEntry[], boardId: string): BoardRedoEntry[] {
+  return stack.filter(entry => entry.boardId !== boardId);
 }
 
 export function dropStrokeUndoEntriesForBoard(

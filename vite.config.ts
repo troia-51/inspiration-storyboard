@@ -13,6 +13,6 @@ export default defineConfig({
     // The npm package only ships types. Obsidian supplies the runtime in the plugin.
     alias: { obsidian: fileURLToPath(new URL('./tests/obsidianMock.ts', import.meta.url)) },
     environment: 'node',
-    include: ['tests/**/*.test.ts']
+    include: ['tests/**/*.test.{ts,tsx}']
   }
 });

@@ -24,13 +24,19 @@ import {
   shouldStartInboxDrag,
 } from './core/inboxDrag';
 import { findLinkedSourceItem } from './core/noteInspector';
+import { addFreeText, deleteFreeText, moveFreeText, resizeFreeText, updateFreeText } from './core/freeText';
 import { isObsidianLocalLink } from './core/obsidianLinkParser';
 import {
+  clearRedoForBoard,
   dropStrokeUndoEntriesForBoard,
   latestUndoForBoard,
+  popRedoForBoard,
   popUndoForBoard,
+  pushRedoEntry,
   pushUndoEntry,
   restoreDeletion,
+  restoreSnapshotWithPins,
+  type BoardRedoEntry,
   type DeletedTarget,
   type WorkspaceUndoEntry,
 } from './core/undoHistory';
@@ -78,6 +84,7 @@ import {
   normalizeSiteTitle,
   type BoardDocument,
   type CanvasItem,
+  type CanvasTextItem,
   type InboxItem,
   type RedlineStroke,
   type SiteConfig,
@@ -386,6 +393,10 @@ export const App: React.FC<AppProps> = ({
     const applyWorkspace = (data: WorkspaceState) => {
       if (!alive) return;
       const next = data.boards.length <= 1 ? data : { ...data, boards: orderBoards(data.boards, data.site.boardOrder) };
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      strokeHistoryRef.current = Object.create(null);
+      setStrokeHistoryCounts(prev => (Object.keys(prev).length ? Object.create(null) : prev));
       confirmedTitleRef.current = next.site.title;
       confirmedServerBoardOrderRef.current = next.site.boardOrder;
       confirmedBoardOrderRef.current = next.boards.map(b => b.slug);
@@ -1043,6 +1054,7 @@ export const App: React.FC<AppProps> = ({
       updater: (board: BoardDocument) => BoardDocument,
       immediate = false,
       undo?: string | DeletedTarget,
+      preserveRedo = false,
     ) => {
       const current = workspaceRef.current;
       if (!current || current.mode !== 'local') return;
@@ -1051,6 +1063,7 @@ export const App: React.FC<AppProps> = ({
       const nextBoard = updater(target);
       if (nextBoard === target) return;
 
+      if (!preserveRedo) redoStackRef.current = clearRedoForBoard(redoStackRef.current, boardId);
       if (undo) {
         const snapshot = structuredClone(target);
         const nextStack = pushUndoEntry(undoStackRef.current, {
@@ -1117,6 +1130,7 @@ export const App: React.FC<AppProps> = ({
   };
 
   const undoStackRef = useRef<WorkspaceUndoEntry[]>([]);
+  const redoStackRef = useRef<BoardRedoEntry[]>([]);
   const [, setUndoVersion] = useState(0);
   const strokeHistoryRef = useRef<Record<string, StrokeUndoEntry[]>>(Object.create(null));
   const [strokeHistoryCounts, setStrokeHistoryCounts] = useState<Record<string, number>>(() =>
@@ -1132,6 +1146,18 @@ export const App: React.FC<AppProps> = ({
     setUndoVersion(v => v + 1);
   }, []);
 
+  const rememberRedo = useCallback((board: BoardDocument, label: string, deleted?: DeletedTarget) => {
+    redoStackRef.current = pushRedoEntry(redoStackRef.current, {
+      kind: 'board-snapshot', boardId: board.id, label, deleted, after: structuredClone(board),
+    });
+  }, []);
+
+  const replayBoardById = useCallback(
+    (boardId: string, updater: (board: BoardDocument) => BoardDocument) =>
+      mutateBoardById(boardId, updater, true, undefined, true),
+    [mutateBoardById],
+  );
+
   const applyLatestStrokeUndo = useCallback(
     (target: BoardDocument): boolean => {
       const stack = [...(strokeHistoryRef.current[target.id] ?? [])];
@@ -1141,14 +1167,14 @@ export const App: React.FC<AppProps> = ({
           strokeHistoryRef.current[target.id] = stack;
           setStrokeHistoryCounts(prev => ({ ...prev, [target.id]: stack.length }));
           let restoredCount = 0;
-          mutateBoardById(
+          replayBoardById(
             target.id,
             b => {
               const next = restoreStrokesAt(b, entry.entries);
               restoredCount = (next.strokes?.length ?? 0) - (b.strokes?.length ?? 0);
+              if (restoredCount > 0) rememberRedo(b, 'Sketch');
               return next;
             },
-            true,
           );
           if (restoredCount > 0) {
             popToast(
@@ -1162,7 +1188,8 @@ export const App: React.FC<AppProps> = ({
         if ((target.strokes ?? []).some(s => sameStrokeContent(s, entry.stroke))) {
           strokeHistoryRef.current[target.id] = stack;
           setStrokeHistoryCounts(prev => ({ ...prev, [target.id]: stack.length }));
-          mutateBoardById(target.id, b => deleteStrokes(b, [entry.stroke.id]), true);
+          rememberRedo(target, 'Sketch');
+          replayBoardById(target.id, b => deleteStrokes(b, [entry.stroke.id]));
           popToast('Undid last sketch');
           return true;
         }
@@ -1175,7 +1202,7 @@ export const App: React.FC<AppProps> = ({
       setUndoVersion(v => v + 1);
       return false;
     },
-    [mutateBoardById, popToast],
+    [popToast, rememberRedo, replayBoardById],
   );
 
   const persistSiteBoardOrder = useCallback((nextOrder: string[]) => {
@@ -1234,33 +1261,10 @@ export const App: React.FC<AppProps> = ({
       } else if (entry.kind === 'board-snapshot') {
         const liveTarget = current.boards.find(b => b.id === entry.boardId);
         if (liveTarget) {
-          const restored: BoardDocument = entry.deleted
-            ? restoreDeletion(liveTarget, entry.before, entry.deleted)
-            : {
-                ...structuredClone(entry.before),
-                updatedAt: new Date().toISOString(),
-              };
-          // Pin moves the only copy out of Inbox. Undoing an older edit must keep later pins.
-          if (!entry.deleted) {
-            const savedIds = new Set(restored.items.map(item => item.id));
-            for (const item of liveTarget.items) {
-              if (!savedIds.has(item.id)) restored.items.push(item);
-            }
-          }
-          const nextWorkspace: WorkspaceState = {
-            ...current,
-            boards: current.boards.map(b => (b.id === restored.id ? restored : b)),
-          };
-          workspaceRef.current = nextWorkspace;
-          setWorkspace(prev =>
-            prev
-              ? {
-                  ...prev,
-                  boards: prev.boards.map(b => (b.id === restored.id ? restored : b)),
-                }
-              : prev,
-          );
-          scheduleBoardSave(restored, true);
+          rememberRedo(liveTarget, entry.label, entry.deleted);
+          replayBoardById(liveTarget.id, b => entry.deleted
+            ? restoreDeletion(b, entry.before, entry.deleted)
+            : restoreSnapshotWithPins(b, entry.before));
           popToast(`Undid: ${entry.label}`);
           return;
         }
@@ -1369,7 +1373,8 @@ export const App: React.FC<AppProps> = ({
     if (target) {
       if (applyLatestStrokeUndo(target)) return;
       if (target.strokes?.length) {
-        mutateBoardById(target.id, b => undoLastStroke(b), true);
+        rememberRedo(target, 'Sketch');
+        replayBoardById(target.id, undoLastStroke);
         popToast('Undid last redline');
       }
     }
@@ -1378,11 +1383,29 @@ export const App: React.FC<AppProps> = ({
     applyLatestStrokeUndo,
     disableHashSync,
     enqueueBoardOp,
-    mutateBoardById,
     persistSiteBoardOrder,
     popToast,
-    scheduleBoardSave,
+    rememberRedo,
+    replayBoardById,
   ]);
+
+  const handleRedoBoard = useCallback(() => {
+    const current = workspaceRef.current;
+    if (!current || current.mode !== 'local') return;
+    const target = current.boards.find(b => b.id === activeBoardId) ?? current.boards[0];
+    if (!target) return;
+    canvasActionsRef.current?.abortActiveGestures();
+    const { entry, nextStack } = popRedoForBoard(redoStackRef.current, target.id);
+    if (!entry) return;
+    redoStackRef.current = nextStack;
+    undoStackRef.current = pushUndoEntry(undoStackRef.current, {
+      kind: 'board-snapshot', boardId: target.id, label: entry.label,
+      deleted: entry.deleted, before: structuredClone(target),
+    });
+    setUndoVersion(v => v + 1);
+    replayBoardById(target.id, b => restoreSnapshotWithPins(b, entry.after, entry.deleted));
+    popToast(`Redid: ${entry.label}`);
+  }, [activeBoardId, popToast, replayBoardById]);
 
   const addStaggeredPinkNote = useCallback(
     (baseX?: number, baseY?: number) => {
@@ -1480,6 +1503,8 @@ export const App: React.FC<AppProps> = ({
         addStaggeredPinkNote();
       } else if (cmd.kind === 'undo-stroke') {
         handleUndoStroke();
+      } else if (cmd.kind === 'redo-board') {
+        handleRedoBoard();
       } else if (cmd.kind === 'fit-board') {
         canvasActionsRef.current?.fitBoard();
       } else if (cmd.kind === 'focus-frame') {
@@ -1498,6 +1523,7 @@ export const App: React.FC<AppProps> = ({
     activeBoard,
     addStaggeredPinkNote,
     handleUndoStroke,
+    handleRedoBoard,
     mutateActiveBoard,
     popToast,
   ]);
@@ -1794,6 +1820,7 @@ export const App: React.FC<AppProps> = ({
         }
         return entry.boardId !== created.id;
       });
+      redoStackRef.current = clearRedoForBoard(redoStackRef.current, created.id);
       delete strokeHistoryRef.current[created.id];
       canvasActionsRef.current?.evictBoardCache(created.id);
       setUndoVersion(v => v + 1);
@@ -1866,6 +1893,7 @@ export const App: React.FC<AppProps> = ({
       undoStackRef.current = undoStackRef.current.filter(
         e => e.kind === 'board-delete' || e.boardId !== boardId,
       );
+      redoStackRef.current = clearRedoForBoard(redoStackRef.current, boardId);
       delete strokeHistoryRef.current[boardId];
 
       const undoEntry: WorkspaceUndoEntry = {
@@ -2036,6 +2064,7 @@ export const App: React.FC<AppProps> = ({
         if (adapter?.renameBoardFile) {
           await flushBoardSave(boardId);
           const updated = await adapter.renameBoardFile(boardId, clean);
+          redoStackRef.current = clearRedoForBoard(redoStackRef.current, boardId);
           setWorkspace(prev => {
             if (!prev) return prev;
             const next = {
@@ -2192,6 +2221,7 @@ export const App: React.FC<AppProps> = ({
     const demoted = demoteBoardItemToInbox(current.inbox, liveBoard, itemId);
     if (!demoted.returnedItem) return;
 
+    redoStackRef.current = clearRedoForBoard(redoStackRef.current, liveBoard.id);
     undoStackRef.current = pushUndoEntry(undoStackRef.current, {
       kind: 'board-snapshot',
       boardId: liveBoard.id,
@@ -2508,6 +2538,28 @@ export const App: React.FC<AppProps> = ({
           }
           onDeleteNode={nodeId => removeNode(displayedActiveBoard, nodeId)}
           onDemoteItem={itemId => returnCardToInbox(displayedActiveBoard, itemId)}
+          onAddFreeText={input => {
+            let created: CanvasTextItem | null = null;
+            mutateBoardById(displayedActiveBoard.id, b => {
+              const result = addFreeText(b, input);
+              created = result.item;
+              return result.board;
+            }, true, 'Added canvas text');
+            return created;
+          }}
+          onUpdateFreeText={(id, patch, label) =>
+            mutateBoardById(displayedActiveBoard.id, b => updateFreeText(b, id, patch), true, label ?? 'Edited canvas text')
+          }
+          onMoveFreeText={(id, x, y) =>
+            mutateBoardById(displayedActiveBoard.id, b => moveFreeText(b, id, x, y), true, 'Moved canvas text')
+          }
+          onResizeFreeText={(id, next) =>
+            mutateBoardById(displayedActiveBoard.id, b => resizeFreeText(b, id, next), true, 'Resized canvas text')
+          }
+          onDeleteFreeText={id => {
+            mutateBoardById(displayedActiveBoard.id, b => deleteFreeText(b, id), true, { kind: 'text', id });
+            popToast('Removed canvas text · ⌘Z to undo');
+          }}
           onAddStroke={(points, opts) => {
             const targetBoardId = displayedActiveBoard.id;
             let addedStroke: RedlineStroke | null = null;

@@ -4,10 +4,10 @@ Vault persistence (`src/core/storyboardMarkdown.ts`, `src/obsidian/vaultAdapter.
 
 ## Sub-features
 
-- storyboard-markdown-format: stores YAML frontmatter (`storyboard-plugin: parsed`, IDs, slug, published, preserved custom YAML), readable bullet index, `## Embedded Files` wikilinks, and lossless `## Board Data` JSON fence.
+- storyboard-markdown-format: stores YAML frontmatter (`storyboard-plugin: parsed`, IDs, slug, published, preserved custom YAML), readable bullet index (including `## Margin Notes` and optional `## Canvas Text`), `## Embedded Files` wikilinks, and lossless `## Board Data` JSON fence.
 - serialized-vault-adapter: per-board and workspace write queues (`hostQueues`) prevent overlapping writes across multiple panes sharing one `ObsidianVaultHost`.
 - four-layer-hot-cache-invalidation: `StoryboardBoardCache` + `BoardLayoutCache` stay consistent under external edits and Obsidian Sync via (1) `vault.on('modify'|'delete'|'rename'|'create')` instant eviction (with exact-size self-write token suppression only when `vault.process` actually mutates bytes), (2) synchronous `TFile.stat` (`mtime` + `size`) stamp guard, (3) post-paint `revalidateWorkspace()` raw disk comparison, and (4) `vault.process` 3-way merge / conflict guard on every save.
-- three-way-board-merge: `mergeBoard` reconciles concurrent edits by stable node/edge/stroke `id` and throws on true field conflicts instead of silently clobbering disk edits.
+- three-way-board-merge: `mergeBoard` reconciles concurrent edits by stable node/edge/stroke/text `id` and throws on true field conflicts instead of silently clobbering disk edits.
 - conflict-corrupt-recovery: unresolved Git/Sync conflict markers or malformed JSON mark the file protected, block overwrites, and render `Read-only recovery mode` with `Open as Markdown`.
 - obsidian-url-and-image-capture: `obsidianFetchers.ts` fetches X/GitHub/OG via Obsidian `requestUrl`, enforces `12 MiB` cap + SSRF host block, validates image magic bytes, and deduplicates attachments by SHA-256 (with pure-JS fallback when SubtleCrypto is unavailable).
 - vault-installer-migration: `scripts/install-obsidian-vault.mjs` copies plugin files without overwriting `data.json`, migrates `content/boards/*.json` + assets idempotently, and enables the plugin in `community-plugins.json`.

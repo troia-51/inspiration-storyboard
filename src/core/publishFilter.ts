@@ -111,6 +111,10 @@ export function buildPublicSnapshot(site: SiteConfig, boards: BoardDocument[]): 
       judgmentNotes,
       connections,
       ...(board.strokes === undefined ? {} : { strokes: board.strokes.map(publicStroke) }),
+      ...(board.texts === undefined ? {} : {
+        texts: board.texts.map(({ id, x, y, text, fontSize, color }) =>
+          ({ id, x, y, text, fontSize, ...(color !== undefined ? { color } : {}) })),
+      }),
     };
   });
   const { title, subtitle, author, handle, bio } = site;
