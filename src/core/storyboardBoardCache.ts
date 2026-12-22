@@ -1,5 +1,6 @@
 import { HeightCache, ViewportCache } from './boardSwitchCache';
 import { normalizeVaultFolder } from './projects';
+import { extractBoardAssetPaths } from './storyboardMarkdown';
 import type { BoardDocument } from './types';
 
 export interface FileStamp {
@@ -97,7 +98,8 @@ export class StoryboardBoardCache {
     const invalidated = new Set<string>();
     const moved: CachedBoardRecord[] = [];
     for (const [path, record] of this.records) {
-      if (record.board.items.some(item => item.vaultLink && matches(item.vaultLink.path))) {
+      if (record.board.items.some(item => item.vaultLink && matches(item.vaultLink.path)) ||
+          extractBoardAssetPaths(record.board).some(matches)) {
         // Even a board in the moved folder can link to a sibling that moved with it.
         invalidated.add(record.board.id);
         this.invalidatePath(path);

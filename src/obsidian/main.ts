@@ -32,6 +32,7 @@ import {
   deepEqual,
   type ObsidianStoryboardSettings,
   type ObsidianVaultHost,
+  type VaultChangeListener,
   type VaultFileLike,
 } from './vaultAdapter';
 import { resolveDroppedVaultFilesFromObsidian } from './vaultDrop';
@@ -124,9 +125,10 @@ export default class InspirationStoryboardPlugin extends Plugin {
   private readonly interceptions = new WeakMap<WorkspaceLeaf, { file: TFile }>();
   private readonly pendingOpens = new Map<TFile | null, Promise<void>>();
   private readonly vaultRenameListeners = new Set<(oldPath: string, newPath: string) => void>();
+  private readonly vaultChangeListeners = new Set<VaultChangeListener>();
   private readonly layoutCache = new BoardLayoutCache();
   private readonly boardCache = new StoryboardBoardCache(24, id => this.layoutCache.evict(id));
-  private readonly internalWrites = new Map<string, { size: number; expiresAt: number }>();
+  private readonly internalWrites = new Map<string, { file: TFile; size: number }>();
   private readonly pendingDrafts: NonNullable<ObsidianVaultHost['pendingDrafts']> = new Map();
   private settingsQueue = Promise.resolve();
   private createStoryboardQueue: Promise<void> = Promise.resolve();
@@ -259,17 +261,26 @@ export default class InspirationStoryboardPlugin extends Plugin {
     );
 
     if (typeof this.app.vault.on === 'function') {
-      const invalidate = (file: { path: string }) => this.invalidateBoard(normalizePath(file.path));
-      this.registerEvent(this.app.vault.on('modify', file => {
-        if (!(file instanceof TFile)) return;
-        const path = normalizePath(file.path);
+      const changed: VaultChangeListener = (path, kind, file) => {
         const token = this.internalWrites.get(path);
-        this.internalWrites.delete(path);
-        if (token && token.expiresAt > Date.now() && token.size === file.stat?.size) return;
-        this.invalidateBoard(path);
+        if (kind === 'modify' && token && token.file === file && token.size === file.stat?.size) {
+          this.internalWrites.delete(path);
+        } else {
+          this.invalidateBoard(path);
+        }
+        for (const listener of this.vaultChangeListeners) {
+          try {
+            listener(path, kind, file);
+          } catch {
+            // A closing pane must not block notifications to its siblings.
+          }
+        }
+      };
+      this.registerEvent(this.app.vault.on('modify', file => {
+        if (file instanceof TFile) changed(normalizePath(file.path), 'modify', file);
       }));
-      this.registerEvent(this.app.vault.on('create', invalidate));
-      this.registerEvent(this.app.vault.on('delete', invalidate));
+      this.registerEvent(this.app.vault.on('create', file => changed(normalizePath(file.path), 'create', file)));
+      this.registerEvent(this.app.vault.on('delete', file => changed(normalizePath(file.path), 'delete', file)));
       this.registerEvent(
         this.app.vault.on('rename', (file, oldPath) => {
           const nextPath = normalizePath(file.path);
@@ -319,6 +330,7 @@ export default class InspirationStoryboardPlugin extends Plugin {
     this.unpatchSetViewState?.();
     this.unpatchSetViewState = undefined;
     this.vaultRenameListeners.clear();
+    this.vaultChangeListeners.clear();
     this.internalWrites.clear();
     this.boardCache.clear();
     this.layoutCache.clear();
@@ -417,20 +429,29 @@ export default class InspirationStoryboardPlugin extends Plugin {
 
   private createVaultHost(): ObsidianVaultHost {
     const plugin = this;
+    const requireCurrentFile = (file: VaultFileLike) => {
+      const found = this.app.vault.getAbstractFileByPath(normalizePath(file.path));
+      if (!(found instanceof TFile)) throw new Error(`File not found: ${file.path}`);
+      if (file instanceof TFile && found !== file) throw new Error(`File was replaced: ${file.path}`);
+      return found;
+    };
+    type ProcessUpdate = { file: TFile; release?: () => void };
+    let updating: ProcessUpdate | undefined;
     return {
       pendingDrafts: this.pendingDrafts,
+      isSameFile: (a, b) => a === b,
       // An in-flight read or create can finish after the plugin has unloaded.
       get boardCache() { return plugin.unloaded ? undefined : plugin.boardCache; },
       get layoutCache() { return plugin.unloaded ? undefined : plugin.layoutCache; },
-      markInternalWrite: (path, raw, expectedSize) => {
-        if (this.unloaded) return;
-        const now = Date.now();
-        for (const [key, token] of this.internalWrites) {
-          if (token.expiresAt <= now) this.internalWrites.delete(key);
-        }
-        this.internalWrites.set(normalizePath(path), {
-          size: expectedSize ?? new TextEncoder().encode(raw).byteLength, expiresAt: now + 2000,
-        });
+      markInternalWrite: (filePath, raw, expectedSize) => {
+        if (this.unloaded || !updating || updating.file.path !== filePath) return;
+        const path = normalizePath(filePath);
+        const token = { file: updating.file, size: expectedSize ?? new TextEncoder().encode(raw).byteLength };
+        this.internalWrites.set(path, token);
+        // The echo can arrive after asynchronous I/O, but never suppress a peer edit after process settles.
+        updating.release = () => {
+          if (this.internalWrites.get(path) === token) this.internalWrites.delete(path);
+        };
       },
       getMarkdownFiles: () => this.app.vault.getMarkdownFiles(),
       getFileByPath: (path: string): VaultFileLike | null => {
@@ -438,11 +459,7 @@ export default class InspirationStoryboardPlugin extends Plugin {
         const found = this.app.vault.getAbstractFileByPath(clean);
         return found instanceof TFile ? found : null;
       },
-      readFile: async (file: VaultFileLike): Promise<string> => {
-        const found = this.app.vault.getAbstractFileByPath(normalizePath(file.path));
-        if (!(found instanceof TFile)) throw new Error(`File not found: ${file.path}`);
-        return this.app.vault.read(found);
-      },
+      readFile: async file => this.app.vault.read(requireCurrentFile(file)),
       createFile: async (path: string, content: string): Promise<VaultFileLike> => {
         const clean = normalizePath(path);
         return this.app.vault.create(clean, content);
@@ -451,18 +468,25 @@ export default class InspirationStoryboardPlugin extends Plugin {
         file: VaultFileLike,
         updater: (current: string) => string,
       ): Promise<string> => {
-        const found = this.app.vault.getAbstractFileByPath(normalizePath(file.path));
-        if (!(found instanceof TFile)) throw new Error(`File not found: ${file.path}`);
+        const found = requireCurrentFile(file);
+        const active: ProcessUpdate = { file: found };
         try {
-          return await this.app.vault.process(found, updater);
-        } catch (error) {
-          this.internalWrites.delete(normalizePath(file.path));
-          throw error;
+          return await this.app.vault.process(found, raw => {
+            requireCurrentFile(found);
+            const previous = updating;
+            updating = active;
+            try {
+              return updater(raw);
+            } finally {
+              updating = previous;
+            }
+          });
+        } finally {
+          active.release?.();
         }
       },
       trashFile: async (file: VaultFileLike): Promise<void> => {
-        const found = this.app.vault.getAbstractFileByPath(normalizePath(file.path));
-        if (!(found instanceof TFile)) return;
+        const found = requireCurrentFile(file);
         const fm = this.app.fileManager as unknown as { trashFile?: (f: TFile) => Promise<void> };
         if (typeof fm.trashFile === 'function') {
           await fm.trashFile(found);
@@ -471,8 +495,7 @@ export default class InspirationStoryboardPlugin extends Plugin {
         }
       },
       renameFile: async (file: VaultFileLike, newPath: string): Promise<VaultFileLike> => {
-        const found = this.app.vault.getAbstractFileByPath(normalizePath(file.path));
-        if (!(found instanceof TFile)) throw new Error(`File not found: ${file.path}`);
+        const found = requireCurrentFile(file);
         const cleanDest = normalizePath(newPath);
         await this.app.fileManager.renameFile(found, cleanDest);
         return found;
@@ -536,6 +559,10 @@ export default class InspirationStoryboardPlugin extends Plugin {
           ? this.app.workspace.createLeafBySplit(activeLeaf, 'vertical')
           : this.app.workspace.getLeaf('split');
         await splitLeaf.openFile(found, { active: true });
+      },
+      subscribeVaultChange: listener => {
+        this.vaultChangeListeners.add(listener);
+        return () => { this.vaultChangeListeners.delete(listener); };
       },
       subscribeVaultRename: listener => {
         this.vaultRenameListeners.add(listener);

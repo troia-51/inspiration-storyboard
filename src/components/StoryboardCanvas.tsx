@@ -67,6 +67,7 @@ export interface CanvasActions {
   cancelEraserDrag: () => boolean;
   cancelLassoSelection: () => boolean;
   abortActiveGestures: () => void;
+  flushFreeTextDraft: () => void;
   evictBoardCache: (boardId: string) => void;
 }
 
@@ -90,6 +91,7 @@ interface StoryboardCanvasProps {
   onSelectItem: (item: CanvasItem | null) => void;
   onOpenNote?: (noteKind: NoteTarget['noteKind'], noteId: string) => void;
   onMoveNode: (nodeId: string, x: number, y: number, commit: boolean, boardId?: string) => void;
+  onClearDragPreview?: (nodeId: string, boardId: string) => void;
   onTranslateSelection?: (target: LassoSelectionTarget, dx: number, dy: number, boardId?: string) => void;
   onReparentNode?: (
     parentId: string,
@@ -98,14 +100,15 @@ interface StoryboardCanvasProps {
     boardId?: string,
   ) => boolean | void;
   onAddConnection: (fromId: string, toId: string, label?: string) => void;
-  onUpdateConnectionLabel: (connId: string, label: string) => void;
-  onUpdateConnectionBend?: (connId: string, bend?: [number, number]) => void;
+  onUpdateConnectionLabel: (connId: string, label: string, boardId?: string) => void;
+  onUpdateConnectionBend?: (connId: string, bend?: [number, number], boardId?: string) => void;
   onDeleteConnection: (connId: string) => void;
   onAddJudgmentNote: (x: number, y: number, initial?: Partial<Omit<CopiedJudgmentNote, 'kind'>>) => void;
   onAddAINote?: (x: number, y: number, initial: Omit<CopiedAINote, 'kind'>) => void;
   onUpdateJudgmentNote: (noteId: string, text: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onDemoteItem?: (itemId: string) => void;
+  getLiveText?: CanvasTextLayerProps['getLiveText'];
   onAddFreeText?: CanvasTextLayerProps['onAddText'];
   onUpdateFreeText?: CanvasTextLayerProps['onUpdateText'];
   onMoveFreeText?: CanvasTextLayerProps['onMoveText'];
@@ -231,6 +234,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   onSelectItem,
   onOpenNote,
   onMoveNode,
+  onClearDragPreview,
   onTranslateSelection,
   onReparentNode,
   onAddConnection,
@@ -242,6 +246,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   onUpdateJudgmentNote,
   onDeleteNode,
   onDemoteItem,
+  getLiveText,
   onAddFreeText = () => null,
   onUpdateFreeText = () => {},
   onMoveFreeText = () => {},
@@ -279,11 +284,11 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const [internalTool, setInternalTool] = useState<ToolMode>('select');
   const [internalConnectFrom, setInternalConnectFrom] = useState<string | null>(null);
   const [spacePanning, setSpacePanning] = useState(false);
-  const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
-  const [edgeDraft, setEdgeDraft] = useState('');
+  const [edgeEdit, setEdgeEdit] = useState<{ boardId: string; edgeId: string; draft: string } | null>(null);
   const cancelEdgeEditRef = useRef(false);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [draggingEdgeBend, setDraggingEdgeBend] = useState<{ id: string; bend: [number, number] } | null>(null);
+  const activeEdgeDragCleanupRef = useRef<(() => void) | null>(null);
   const [selectedStrokeId, setSelectedStrokeId] = useState<string | null>(null);
   const [editingStrokeId, setEditingStrokeId] = useState<string | null>(null);
   const [strokeLabelDraft, setStrokeLabelDraft] = useState('');
@@ -308,8 +313,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const cache = layoutCache ?? localLayoutCache;
   const { heights: heightCache, heightSignatures, viewports: viewportCache } = cache;
   const [measurementRevision, resetMeasurements] = React.useReducer((n: number) => n + 1, 0);
-  const onMoveNodeRef = useRef(onMoveNode);
-  onMoveNodeRef.current = onMoveNode;
   const [activeInk, setActiveInk] = useState<string>(CURATED_SKETCH_INKS[0].hex);
   const [liveStroke, setLiveStroke] = useState<{
     kind: SketchKind;
@@ -454,6 +457,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const activeTool = controlledTool ?? internalTool;
   const effectiveTool: ToolMode = spacePanning ? 'pan' : activeTool;
   const canQuickEdit = editable && effectiveTool === 'select';
+  const canDragNodeRef = useRef(false);
+  canDragNodeRef.current = canQuickEdit && !overlayOpen;
   const menuNote = noteCtxMenu?.boardId === board.id && canQuickEdit && !overlayOpen
     ? (noteCtxMenu.noteKind === 'ai' ? board.aiNotes : board.judgmentNotes)
       .find(note => note.id === noteCtxMenu.noteId)
@@ -1085,6 +1090,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       cancelEraserDrag: () => cancelEraserDragRef.current(),
       cancelLassoSelection,
       abortActiveGestures: () => abortActiveGesturesRef.current(),
+      flushFreeTextDraft: () => freeTextRef.current?.clearSelection(),
       evictBoardCache,
     };
     return () => {
@@ -1326,8 +1332,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     pointerId: number;
     sx: number;
     sy: number;
-    ox: number;
-    oy: number;
+    clearPreview: () => void;
     grabOffsetX: number;
     grabOffsetY: number;
     moved: boolean;
@@ -1350,9 +1355,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     const didMove = d.mode === 'drag' && d.moved;
     suppressClickRef.current = true;
     activeDragCleanupRef.current?.();
-    if (didMove) {
-      onMoveNodeRef.current(d.id, d.ox, d.oy, true, d.boardId);
-    }
+    if (didMove) d.clearPreview();
   }, [clearDropFeedback]);
 
   useEffect(() => {
@@ -1385,6 +1388,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const abortStageGestures = useCallback(() => {
     abortLassoGesture();
     freeTextRef.current?.abortGesture();
+    activeEdgeDragCleanupRef.current?.();
     activeStrokeDragCleanupRef.current?.();
     if (penState.current) {
       releaseStageCapture(penState.current.pointerId);
@@ -1410,7 +1414,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   cancelEraserDragRef.current = cancelEraserDrag;
   abortActiveGesturesRef.current = abortStageGestures;
 
-  useLayoutEffect(() => () => activeStrokeDragCleanupRef.current?.(), [canQuickEdit, board.id, overlayOpen]);
+  useLayoutEffect(() => () => {
+    activeEdgeDragCleanupRef.current?.();
+    activeStrokeDragCleanupRef.current?.();
+  }, [canQuickEdit, board.id, overlayOpen]);
 
   // Abort unfinished gestures whenever tool, active board, or overlay changes
   useEffect(() => {
@@ -1783,6 +1790,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
 
   useEffect(() => {
     setSelectedEdgeId(null);
+    setEdgeEdit(null);
     setSelectedStrokeId(null);
     setEditingStrokeId(null);
     setDraggingEdgeBend(null);
@@ -1793,13 +1801,27 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     setSelectedStrokeId(null);
     setSelectedEdgeId(null);
     setEditingStrokeId(null);
-    setEditingEdgeId(null);
+    setEdgeEdit(null);
   }, [activeTool]);
 
   useEffect(() => {
     if (selectedStrokeId && !board.strokes?.some(s => s.id === selectedStrokeId)) setSelectedStrokeId(null);
     if (editingStrokeId && !board.strokes?.some(s => s.id === editingStrokeId)) setEditingStrokeId(null);
   }, [board.strokes, selectedStrokeId, editingStrokeId]);
+
+  const beginEdgeEdit = useCallback((edge: Connection) => {
+    cancelEdgeEditRef.current = false;
+    setSelectedEdgeId(edge.id);
+    setEdgeEdit({ boardId: board.id, edgeId: edge.id, draft: edge.label ?? '' });
+  }, [board.id]);
+
+  const finishEdgeEdit = (edgeId: string) => {
+    if (!edgeEdit || edgeEdit.edgeId !== edgeId || edgeEdit.boardId !== activeBoardIdRef.current ||
+        cancelEdgeEditRef.current) return;
+    cancelEdgeEditRef.current = true;
+    setEdgeEdit(null);
+    onUpdateConnectionLabel(edgeId, edgeEdit.draft.trim(), edgeEdit.boardId);
+  };
 
   // Excalidraw keyboard workflow on selected connector / arrow: Enter to type label, Backspace/Delete to remove, Esc to deselect
   useEffect(() => {
@@ -1809,17 +1831,18 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       return isEventOwnedByShell(shell, e) && !isEditingTarget(e.target) && !e.isComposing && e.keyCode !== 229;
     };
     const onDragKeyDown = (e: KeyboardEvent) => {
-      if (!activeStrokeDragCleanupRef.current || !ownsKey(e)) return;
+      const cancelDrag = activeStrokeDragCleanupRef.current ?? activeEdgeDragCleanupRef.current;
+      if (!cancelDrag || !ownsKey(e)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        activeStrokeDragCleanupRef.current();
+        cancelDrag();
       } else if (e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (activeStrokeDragCleanupRef.current || !ownsKey(e)) return;
+      if (activeStrokeDragCleanupRef.current || activeEdgeDragCleanupRef.current || !ownsKey(e)) return;
       if (e.key === 'Escape') {
         setSelectedEdgeId(null);
         setSelectedStrokeId(null);
@@ -1829,11 +1852,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         e.preventDefault();
         if (selectedEdgeId) {
           const edge = board.connections.find(c => c.id === selectedEdgeId);
-          if (edge) {
-            cancelEdgeEditRef.current = false;
-            setEditingEdgeId(edge.id);
-            setEdgeDraft(edge.label ?? '');
-          }
+          if (edge) beginEdgeEdit(edge);
         } else if (selectedStrokeId) {
           const st = (board.strokes ?? []).find(s => s.id === selectedStrokeId && s.kind === 'arrow');
           if (st) {
@@ -1863,11 +1882,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     };
   }, [
     overlayOpen, editable, effectiveTool, selectedEdgeId, selectedStrokeId,
-    board.connections, board.strokes, onDeleteConnection, onDeleteStrokes,
+    board.connections, board.strokes, onDeleteConnection, onDeleteStrokes, beginEdgeEdit,
   ]);
 
-  const startEdgeBendDrag = (edge: Connection, e: React.PointerEvent) => {
-    if (!canQuickEdit || !onUpdateConnectionBend || e.button !== 0 || e.isPrimary === false) return;
+  const startEdgeBendDrag = (edge: Connection, e: React.PointerEvent<SVGElement>) => {
+    if (!canQuickEdit || !onUpdateConnectionBend || overlayOpen || e.button !== 0 || e.isPrimary === false) return;
+    if (activeEdgeDragCleanupRef.current) return;
     const fromBox = nodeBoxes[edge.fromId];
     const toBox = nodeBoxes[edge.toId];
     if (!fromBox || !toBox) return;
@@ -1876,30 +1896,43 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     setSelectedEdgeId(edge.id);
     setSelectedStrokeId(null);
     const [smx, smy] = getConnectionStraightMidpoint(fromBox, toBox);
-    const originX = e.clientX;
-    const originY = e.clientY;
-    let moved = false;
-    let latestBend: [number, number] = edge.bend ?? [0, 0];
-
-    const onMove = (me: PointerEvent) => {
-      if (!moved && Math.hypot(me.clientX - originX, me.clientY - originY) < 3) return;
-      moved = true;
-      const [wx, wy] = clientToWorldExact(me.clientX, me.clientY);
+    const { pointerId, clientX: originX, clientY: originY, currentTarget: target } = e;
+    const dragBoardId = board.id;
+    let latestBend: [number, number] | undefined;
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (dragBoardId !== activeBoardIdRef.current) return cleanup();
+      if (!latestBend && Math.hypot(ev.clientX - originX, ev.clientY - originY) < 3) return;
+      const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
       latestBend = [Math.round((wx - smx) * 10) / 10, Math.round((wy - smy) * 10) / 10];
       setDraggingEdgeBend({ id: edge.id, bend: latestBend });
     };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      setDraggingEdgeBend(null);
-      if (moved) {
-        onUpdateConnectionBend(edge.id, latestBend);
+    const onEnd = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
+      if (ev.type === 'pointerup' && latestBend && dragBoardId === activeBoardIdRef.current) {
+        onUpdateConnectionBend(edge.id, latestBend, dragBoardId);
       }
     };
+    const cleanup = () => {
+      activeEdgeDragCleanupRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      window.removeEventListener('blur', cleanup);
+      target.removeEventListener('lostpointercapture', onEnd);
+      try {
+        if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId);
+      } catch {}
+      setDraggingEdgeBend(null);
+    };
+    activeEdgeDragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+    window.addEventListener('blur', cleanup);
+    target.addEventListener('lostpointercapture', onEnd);
+    try { target.setPointerCapture?.(pointerId); } catch {}
   };
 
   const createStrokeDragHandler = (mode: 'move' | 'bend') => (stroke: RedlineStroke, e: React.PointerEvent<SVGElement>) => {
@@ -2064,6 +2097,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     target.setPointerCapture?.(e.pointerId);
     const activePointerId = e.pointerId;
     const [downWorldX, downWorldY] = clientToWorldExact(e.clientX, e.clientY);
+    let standalonePreview: [number, number] | undefined;
     dragNodeRef.current = {
       ...dragPolicy,
       id: node.id,
@@ -2071,8 +2105,15 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       pointerId: activePointerId,
       sx: e.clientX,
       sy: e.clientY,
-      ox: node.x,
-      oy: node.y,
+      clearPreview: () => {
+        if (onClearDragPreview) return onClearDragPreview(node.id, board.id);
+        // Standalone hosts may feed the preview back as the board. Only clear that exact preview.
+        if (!standalonePreview || board.id !== activeBoardIdRef.current) return;
+        const live = allNodesRef.current.find(n => n.id === node.id);
+        if (live && live.x === standalonePreview[0] && live.y === standalonePreview[1] && live.verdict === node.verdict) {
+          onMoveNode(node.id, node.x, node.y, false, board.id);
+        }
+      },
       grabOffsetX: downWorldX - node.x,
       grabOffsetY: downWorldY - node.y,
       moved: false,
@@ -2129,7 +2170,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
         const nextX = Math.round(wx - d.grabOffsetX);
         const nextY = Math.round(wy - d.grabOffsetY);
-        onMoveNodeRef.current(d.id, nextX, nextY, false, d.boardId);
+        if (!onClearDragPreview) standalonePreview = [nextX, nextY];
+        onMoveNode(d.id, nextX, nextY, false, d.boardId);
         if (!d.allowReparent) return;
         const hoveredParent = resolveDropTarget(d.id, nextX, nextY, ev.clientX, ev.clientY, nodeBoxesRef.current);
         if (hoveredParent !== dropTargetIdRef.current) {
@@ -2161,21 +2203,28 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       }
 
       suppressClickRef.current = true;
+      const liveNode = allNodesRef.current.find(n => n.id === d.id);
+      // Only a gesture that started as an Alt adjustment may move a pin.
+      const policy = liveNode && resolveNodeDragPolicy(liveNode, {
+        editable: canDragNodeRef.current, altKey: !d.allowReparent,
+      });
+      if (!policy || policy.mode === 'locked') {
+        d.clearPreview();
+        return;
+      }
       const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
       const nextX = Math.round(wx - d.grabOffsetX);
       const nextY = Math.round(wy - d.grabOffsetY);
-      if (d.allowReparent && onReparentNode) {
+      if (d.allowReparent && policy.allowReparent && onReparentNode) {
         const liveBoxes = buildLiveNodeBoxes({ id: d.id, x: nextX, y: nextY });
         const targetParentId = resolveDropTarget(d.id, nextX, nextY, ev.clientX, ev.clientY, liveBoxes);
         if (targetParentId) {
           const accepted = onReparentNode(targetParentId, d.id, liveBoxes, d.boardId);
-          if (accepted === false) {
-            onMoveNodeRef.current(d.id, d.ox, d.oy, true, d.boardId);
-          }
+          if (accepted === false) d.clearPreview();
           return;
         }
       }
-      onMoveNodeRef.current(d.id, nextX, nextY, true, d.boardId);
+      onMoveNode(d.id, nextX, nextY, true, d.boardId);
     };
 
     const onCancel = (ev: Event) => {
@@ -2252,7 +2301,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const renderEdge = (edge: Connection, index: number) => {
     const routed = sparseRoutes ? sparseRoutes.get(edge.id) : routes[index];
     if (!routed) return null;
-    const isEditing = editingEdgeId === edge.id;
+    const isEditing = edgeEdit?.boardId === board.id && edgeEdit.edgeId === edge.id;
     const isSelected = selectedEdgeId === edge.id;
     const isBending = draggingEdgeBend?.id === edge.id;
     // Keep all curves (including bends that cross the screen) in the first
@@ -2280,10 +2329,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             }}
             onDoubleClick={e => {
               e.stopPropagation();
-              cancelEdgeEditRef.current = false;
-              setSelectedEdgeId(edge.id);
-              setEditingEdgeId(edge.id);
-              setEdgeDraft(edge.label ?? '');
+              beginEdgeEdit(edge);
             }}
           />
         )}
@@ -2329,31 +2375,21 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   type="text"
                   aria-label="Edit connection label"
                   className="sb-edge-input"
-                  value={edgeDraft}
+                  value={edgeEdit.draft}
                   placeholder="Type label..."
                   autoFocus
                   onClick={e => e.stopPropagation()}
                   onPointerDown={e => e.stopPropagation()}
-                  onChange={e => setEdgeDraft(e.target.value)}
-                  onBlur={() => {
-                    if (cancelEdgeEditRef.current) {
-                      cancelEdgeEditRef.current = false;
-                      setEditingEdgeId(null);
-                      return;
-                    }
-                    onUpdateConnectionLabel(edge.id, edgeDraft.trim());
-                    setEditingEdgeId(null);
-                  }}
+                  onChange={e => setEdgeEdit({ ...edgeEdit, draft: e.target.value })}
+                  onBlur={() => finishEdgeEdit(edge.id)}
                   onKeyDown={e => {
                     if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return;
                     if (e.key === 'Enter') {
-                      cancelEdgeEditRef.current = false;
-                      onUpdateConnectionLabel(edge.id, edgeDraft.trim());
-                      setEditingEdgeId(null);
+                      finishEdgeEdit(edge.id);
                     } else if (e.key === 'Escape') {
                       e.stopPropagation();
                       cancelEdgeEditRef.current = true;
-                      setEditingEdgeId(null);
+                      setEdgeEdit(null);
                     }
                   }}
                 />
@@ -2365,10 +2401,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   onClick={e => {
                     if (!canQuickEdit) return;
                     e.stopPropagation();
-                    cancelEdgeEditRef.current = false;
-                    setSelectedEdgeId(edge.id);
-                    setEditingEdgeId(edge.id);
-                    setEdgeDraft(edge.label ?? '');
+                    beginEdgeEdit(edge);
                   }}
                 >
                   <span aria-label={canQuickEdit ? 'Edit connection label' : undefined}>{edge.label}</span>
@@ -2393,10 +2426,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   onPointerDown={e => e.stopPropagation()}
                   onClick={e => {
                     e.stopPropagation();
-                    cancelEdgeEditRef.current = false;
-                    setSelectedEdgeId(edge.id);
-                    setEditingEdgeId(edge.id);
-                    setEdgeDraft('');
+                    beginEdgeEdit(edge);
                   }}
                 >
                   <button
@@ -2773,6 +2803,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           overlayOpen={overlayOpen}
           getShellElement={() => containerRef.current?.closest<HTMLElement>('.sb-app-shell') ?? containerRef.current}
           clientToWorldExact={clientToWorldExact}
+          getLiveText={getLiveText}
           onAddText={onAddFreeText}
           onUpdateText={onUpdateFreeText}
           onMoveText={onMoveFreeText}

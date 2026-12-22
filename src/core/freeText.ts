@@ -17,6 +17,7 @@ export type FreeTextInteraction =
   | { mode: 'selected'; id: string }
   | {
       mode: 'editing';
+      boardId: string;
       id: string;
       isNew: boolean;
       x: number;
@@ -53,7 +54,7 @@ export function clampFreeTextFontSize(fontSize: number): number {
 }
 
 export function normalizeFreeTextContent(raw: string): string {
-  return raw.trim().length === 0 ? '' : raw.replace(/\r\n/g, '\n');
+  return raw.trim().length === 0 ? '' : raw.replace(/\r\n?/g, '\n');
 }
 
 export function computeCornerResize(
@@ -90,7 +91,7 @@ export function computeCornerResize(
 const wideCharacter = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff01-\uff60]/u;
 
 export function estimateFreeTextBounds({ x, y, text, fontSize }: CanvasTextItem): FreeTextBox {
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(/\r\n?|\n/);
   let widest = 0;
   for (const line of lines) {
     let width = 0;
