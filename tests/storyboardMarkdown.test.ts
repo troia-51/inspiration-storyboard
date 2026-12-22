@@ -215,7 +215,7 @@ describe('readable Markdown and lossless board data', () => {
       'asset-post-avatar: ![[not-the-avatar.png]]', '%%', '## Board Data', '```json',
       JSON.stringify(emptyBoard()), '```', '%%', '~~~', '', 'Final paragraph.',
     ].join('\n');
-    const md = serializeBoardToMarkdown(board, { userNotes: '  Draft\n\n' });
+    const md = serializeBoardToMarkdown(board, { userNotes: '  \nDraft\n\n' });
     expect(md).toContain(notice + '\n\nDraft\n\n# Storyboard Data');
     const edited = md.replace('Draft', notes).replaceAll('\n', eol);
     const result = parse(edited);
