@@ -106,7 +106,7 @@ interface BoardEntry {
   customFrontmatterLines?: string[];
   lastKnownBoard: BoardDocument;
   linkRenames: LinkRename[];
-  lastWrittenRaw?: string;
+  sourceMarkdown?: string;
   deletedPositions?: DeletedPositions[];
 }
 
@@ -317,9 +317,9 @@ export function createObsidianVaultAdapter(
 
   function cacheEntry(file: VaultFileLike, entry: BoardEntry) {
     const stamp = fileStampFromStat(file.stat);
-    if (!host.boardCache || !stamp || entry.lastWrittenRaw === undefined || entry.linkRenames.length > 0) return;
+    if (!host.boardCache || !stamp || entry.sourceMarkdown === undefined || entry.linkRenames.length > 0) return;
     host.boardCache.set({
-      filePath: file.path, stamp, raw: entry.lastWrittenRaw, board: entry.lastKnownBoard,
+      filePath: file.path, stamp, raw: entry.sourceMarkdown, board: entry.lastKnownBoard,
       userNotes: entry.userNotes, customFrontmatter: entry.customFrontmatterLines,
     });
   }
@@ -338,13 +338,13 @@ export function createObsidianVaultAdapter(
     if (!cached) return null;
     const current = entries.get(cached.board.id);
     // A later peek must never advance a live pane's merge base behind its back.
-    if (loaded && (!current || current.lastWrittenRaw !== cached.raw || current.linkRenames.length)) return null;
+    if (loaded && (!current || current.sourceMarkdown !== cached.raw || current.linkRenames.length)) return null;
     if (!current) {
       entries.clear();
       entries.set(cached.board.id, {
         filePath: file.path, userNotes: cached.userNotes,
         customFrontmatterLines: cached.customFrontmatter ? [...cached.customFrontmatter] : undefined,
-        lastKnownBoard: structuredClone(cached.board), lastWrittenRaw: cached.raw, linkRenames: [],
+        lastKnownBoard: structuredClone(cached.board), sourceMarkdown: cached.raw, linkRenames: [],
       });
     }
     loaded = true;
@@ -420,7 +420,7 @@ export function createObsidianVaultAdapter(
         if (index.has(board.id)) throw new Error('Duplicate storyboard ID: ' + board.id);
         const entry: BoardEntry = {
           filePath, userNotes, customFrontmatterLines: customFrontmatter,
-          lastKnownBoard: structuredClone(board), lastWrittenRaw: raw, linkRenames,
+          lastKnownBoard: structuredClone(board), sourceMarkdown: parsed.warnings.length ? undefined : raw, linkRenames,
         };
         index.set(board.id, entry);
         if (snapshot !== null && activeSingleFilePath === pathAtStart) cacheEntry(file, entry);
@@ -447,6 +447,13 @@ export function createObsidianVaultAdapter(
     return loading ??= enqueue('index', () => scanWorkspace()).finally(() => { loading = undefined; });
   }
 
+  function parseDiskBoard(raw: string, entry?: BoardEntry) {
+    const previousBoard = entry?.lastKnownBoard;
+    return previousBoard?.items.some(item => item.vaultLink)
+      ? parseBoardFromMarkdown(raw, { previousBoard })
+      : parseBoardFromMarkdown(raw);
+  }
+
   function revalidateWorkspace(canApply?: () => boolean) {
     if (activeSingleFilePath === undefined) return Promise.resolve(null);
     const path = activeSingleFilePath;
@@ -469,16 +476,16 @@ export function createObsidianVaultAdapter(
       }
       if (raw === null || activeSingleFilePath !== path || (id && entries.get(id) !== entry)) return null;
       const linkRenames = entry?.linkRenames ?? [];
-      if (entry?.lastWrittenRaw === raw) {
+      if (entry?.sourceMarkdown === raw) {
         const board = applyLinkRenames(entry.lastKnownBoard, linkRenames);
         cacheEntry(file, { ...entry, lastKnownBoard: board });
         return { changed: false, workspace: singleWorkspace(structuredClone(board)) };
       }
-      const parsed = parseBoardFromMarkdown(raw);
+      const parsed = parseDiskBoard(raw, entry);
       invalidate(path);
       if (id) host.layoutCache?.evict(id);
       if (!parsed.ok) {
-        if (entry) entry.lastWrittenRaw = undefined;
+        if (entry) entry.sourceMarkdown = undefined;
         protectedPaths.set(path, { filePath: path, error: parsed.error, conflictDetected: parsed.conflictDetected });
         options.onCorruptBoards?.(getCorruptBoards());
         return null;
@@ -486,7 +493,7 @@ export function createObsidianVaultAdapter(
       const board = applyLinkRenames(parsed.board, linkRenames);
       const fresh: BoardEntry = {
         filePath: path, userNotes: parsed.userNotes, customFrontmatterLines: parsed.customFrontmatter,
-        lastKnownBoard: structuredClone(board), lastWrittenRaw: raw, linkRenames,
+        lastKnownBoard: structuredClone(board), sourceMarkdown: parsed.warnings.length ? undefined : raw, linkRenames,
       };
       cacheEntry(file, fresh);
       if (board.id !== id) host.layoutCache?.evict(board.id);
@@ -514,8 +521,12 @@ export function createObsidianVaultAdapter(
   function currentBoard(id: string, filePath: string, raw: string) {
     // A failed parse must also invalidate the cache so a repair clears the notice.
     const entry = entries.get(id);
-    if (entry) entry.lastWrittenRaw = undefined;
-    const parsed = parseBoardFromMarkdown(raw);
+    if (entry) entry.sourceMarkdown = undefined;
+    const parsed = parseDiskBoard(raw, entry);
+    if (parsed.ok && parsed.warnings.length) {
+      invalidate(filePath);
+      throw new Error('Refusing to overwrite storyboard file: ' + parsed.warnings.join(' '));
+    }
     if (!parsed.ok) {
       invalidate(filePath);
       protectedPaths.set(filePath, { filePath, error: parsed.error, conflictDetected: parsed.conflictDetected });
@@ -557,7 +568,9 @@ export function createObsidianVaultAdapter(
         throw new Error('Cannot create another board in a single-file view');
       }
       const { userNotes = '', customFrontmatterLines } = deleted ?? {};
-      const raw = serializeAndValidateBoardToMarkdown(board, { userNotes, customFrontmatterLines });
+      const raw = serializeAndValidateBoardToMarkdown(board, {
+        userNotes, customFrontmatterLines, sourceMarkdown: deleted?.sourceMarkdown,
+      });
       const lastKnownBoard = structuredClone(board);
       let path = activeSingleFilePath ?? originalPath;
       if (!path || protectedPaths.has(path) || await host.exists(path)) {
@@ -575,7 +588,7 @@ export function createObsidianVaultAdapter(
       if (folder) await host.ensureFolder(folder);
       if (activeSingleFilePath !== undefined && path !== activeSingleFilePath) throw new Error('Storyboard moved during restore');
       const file = await host.createFile(path, raw);
-      const entry = { filePath: file.path, userNotes, customFrontmatterLines, lastKnownBoard, lastWrittenRaw: raw, linkRenames: [] };
+      const entry = { filePath: file.path, userNotes, customFrontmatterLines, lastKnownBoard, sourceMarkdown: raw, linkRenames: [] };
       host.layoutCache?.evict(board.id);
       cacheEntry(file, entry);
       entries.set(board.id, entry);
@@ -604,11 +617,12 @@ export function createObsidianVaultAdapter(
     if (raw === null || file.path !== path || entry.filePath !== path || entries.get(id) !== entry) {
       throw new Error('Storyboard changed during read. Reload before continuing.');
     }
-    if (raw === entry.lastWrittenRaw) {
-      return { file, board: entry.lastKnownBoard, userNotes: entry.userNotes, customFrontmatter: entry.customFrontmatterLines };
+    if (raw === entry.sourceMarkdown) {
+      return { file, sourceMarkdown: raw, board: entry.lastKnownBoard, userNotes: entry.userNotes,
+        customFrontmatter: entry.customFrontmatterLines };
     }
     invalidate(path);
-    return { file, ...currentBoard(id, path, raw) };
+    return { file, sourceMarkdown: raw, ...currentBoard(id, path, raw) };
   }
 
   async function relocateBoard(id: string, entry: BoardEntry, base: string, suffix = STORYBOARD_MD_SUFFIX) {
@@ -633,7 +647,7 @@ export function createObsidianVaultAdapter(
       const next = entries.get(id);
       if (finish?.() && next) {
         const freshFile = host.getFileByPath(next.filePath);
-        if (written === next.lastWrittenRaw && freshFile?.stat?.size === expectedSize) cacheEntry(freshFile, next);
+        if (written === next.sourceMarkdown && freshFile?.stat?.size === expectedSize) cacheEntry(freshFile, next);
         else invalidate(next.filePath);
       }
       return saved;
@@ -657,7 +671,7 @@ export function createObsidianVaultAdapter(
     const written = await host.processFile(file, raw => {
       original = raw;
       let { lastKnownBoard: current, userNotes, customFrontmatterLines } = entry;
-      if (entry.lastWrittenRaw === undefined || raw !== entry.lastWrittenRaw) {
+      if (entry.sourceMarkdown === undefined || raw !== entry.sourceMarkdown) {
         const parsed = currentBoard(id, file.path, raw);
         current = parsed.board;
         userNotes = parsed.userNotes;
@@ -665,21 +679,21 @@ export function createObsidianVaultAdapter(
       }
       appliedRenames = entry.linkRenames.length;
       saved = { ...update(applyLinkRenames(current, entry.linkRenames)), updatedAt: new Date().toISOString() };
-      const lastWrittenRaw = serializeAndValidateBoardToMarkdown(saved, { userNotes, customFrontmatterLines });
+      const sourceMarkdown = serializeAndValidateBoardToMarkdown(saved, { userNotes, customFrontmatterLines, sourceMarkdown: raw });
       next = {
         ...entry, filePath: file.path, userNotes, customFrontmatterLines,
-        lastKnownBoard: structuredClone(saved), lastWrittenRaw,
+        lastKnownBoard: structuredClone(saved), sourceMarkdown,
       };
-      expectedSize = new TextEncoder().encode(lastWrittenRaw).byteLength;
-      if (lastWrittenRaw !== original) host.markInternalWrite?.(file.path, lastWrittenRaw, expectedSize);
-      return lastWrittenRaw;
+      expectedSize = new TextEncoder().encode(sourceMarkdown).byteLength;
+      if (sourceMarkdown !== original) host.markInternalWrite?.(file.path, sourceMarkdown, expectedSize);
+      return sourceMarkdown;
     });
     if (!saved || !next) throw new Error('Storyboard file was not updated');
     if (commitInbox) {
       try {
         await commitInbox();
       } catch (error) {
-        entry.lastWrittenRaw = undefined;
+        entry.sourceMarkdown = undefined;
         // Undo only our promotion. A sync or manual edit may already have changed the note.
         await host.processFile(file, raw => {
           if (raw !== written) {
@@ -799,7 +813,7 @@ export function createObsidianVaultAdapter(
       const entry = entries.get(submitted.id);
       if (entry) {
         entry.lastKnownBoard = structuredClone(submitted);
-        entry.lastWrittenRaw = undefined;
+        entry.sourceMarkdown = undefined;
       }
     },
     saveBoard(board) {
@@ -823,12 +837,12 @@ export function createObsidianVaultAdapter(
       return withBoard(id, async entry => {
         if (!entry) throw new Error('Board not found');
         const filePath = entry.filePath;
-        const { file, board, userNotes, customFrontmatter } = await readForFileChange(id, entry, filePath);
+        const { file, board, userNotes, customFrontmatter, sourceMarkdown } = await readForFileChange(id, entry, filePath);
         await host.trashFile(file);
         invalidate(filePath);
         host.layoutCache?.evict(id);
         deletedEntries.set(id, {
-          filePath, userNotes, customFrontmatterLines: customFrontmatter,
+          filePath, userNotes, customFrontmatterLines: customFrontmatter, sourceMarkdown,
           lastKnownBoard: entry.lastKnownBoard, deletedBoard: board, linkRenames: entry.linkRenames,
         });
         entries.delete(id);

@@ -404,3 +404,123 @@ describe('P2-15 R2-12 · YAML scalars, anchors, comments and escaped keys', () =
     expect(titles).toEqual([expect.stringMatching(/: (?:Next|"Next"|'Next')$/)]);
   });
 });
+
+describe('Wave 4 · YAML mapping boundaries', () => {
+  it.each([
+    '"label": work', "'label': work", '[a, b]: work', '&key "label": work', '? "label"\n  : work',
+  ])('keeps a nested mapping starting with %s', async child => {
+    const mapping = 'memo:\n  ' + child + '\n  other: 1';
+    expect(header(await saveMarkdown(appendYaml(mapping)))).toContain(mapping);
+  });
+
+  it.each([
+    'meta: &m\n  "a": 1',
+    "aliases: [the '90s]",
+    'aliases: [&tag "a]b"]',
+    '? solo_key\nother: 1',
+    '? client\n# note\n: val',
+    '? "storyboard-titlex # 1"\n: custom',
+    '? "a # 1"\n: one\n? "a # 2"\n: two',
+  ])('preserves %s on save', async yaml => {
+    expect(header(await saveMarkdown(appendYaml(yaml)))).toContain(yaml);
+  });
+
+  it('rejects trailing data after a quoted explicit key', () => {
+    expect(parseBoardFromMarkdown(appendYaml('? "a # 1" garbage\n: val')).ok).toBe(false);
+  });
+
+  it.each(['[a, b]', '{a: b}', '"word"', "'word'"])('allows only comments and blanks after %s', async value => {
+    const yaml = 'memo: ' + value + '\n\n  # note';
+    expect(header(await saveMarkdown(appendYaml(yaml)))).toContain(yaml);
+    expect(parseBoardFromMarkdown(appendYaml(yaml + '\n  extra')).ok).toBe(false);
+  });
+
+  it('rejects a non-mapping line with 50,000 trailing spaces in under 5 ms at the median', () => {
+    const raw = appendYaml('a' + ' '.repeat(50_000));
+    parseBoardFromMarkdown(appendYaml('a' + ' '.repeat(500)));
+    const samples: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const start = performance.now();
+      const result = parseBoardFromMarkdown(raw);
+      const elapsed = performance.now() - start;
+      expect(result.ok).toBe(false);
+      expect(elapsed).toBeLessThan(250);
+      samples.push(elapsed);
+    }
+    expect(samples.sort((a, b) => a - b)[1]).toBeLessThan(5);
+  });
+
+  it('ignores a tag in a schema comment but rejects a string-typed version', async () => {
+    const schema = 'schema-version: # important !check\n  1';
+    const raw = edit(original, 'schema-version: 1', schema);
+    expect(header(await saveMarkdown(raw))).toContain(schema);
+    expect(parseBoardFromMarkdown(edit(original, 'schema-version: 1', 'schema-version: !!str 1')).ok).toBe(false);
+  });
+});
+
+describe('Wave 4 · tags', () => {
+  const defaults = 'tags:\n  - storyboard';
+
+  it.each([
+    ['tags: |\n  work', defaults + '\n  - |\n    work'],
+    ['tags: foo\n  bar', defaults + '\n  - foo\n    bar'],
+    ['tags: "null"', 'tags: [storyboard, "null"]'],
+    ['tags: [[storyboard]]', 'tags: [storyboard, [storyboard]]'],
+    ['tags: [["storyboard"]]', 'tags: [storyboard, ["storyboard"]]'],
+    ['tags:\n  - "storyboardx # 1"', defaults + '\n  - "storyboardx # 1"'],
+  ])('adds storyboard once and keeps the original value of %s', async (tags, expected) => {
+    const saved = await saveMarkdown(edit(original, defaults, tags));
+    const field = header(saved).match(/^tags:[\s\S]*/m)?.[0];
+    expect(field).toBe(expected + '\n');
+    expect(header(await saveMarkdown(saved))).toBe(header(saved));
+  });
+
+  it('keeps a plain tag containing flow punctuation or quotes as one block item', async () => {
+    for (const value of ['item[1]', 'foo]bar', 'a{b}', 'a,b', 'a, "b', 'a"b', "it's"]) {
+      const saved = await saveMarkdown(edit(original, defaults, 'tags: ' + value));
+      expect(header(saved)).toContain(defaults + '\n  - ' + value + '\n');
+      expect(header(await saveMarkdown(saved))).toBe(header(saved));
+    }
+  });
+
+  it('keeps the author mapping as a separate tag list item', async () => {
+    const saved = await saveMarkdown(edit(original, defaults, 'tags:\n  "author": "Alice"'));
+    const field = header(saved).match(/^tags:[\s\S]*/m)?.[0];
+    expect(field).toMatch(/^tags:\n  - storyboard\n  -(?: |\n    )"author": "Alice"\n$/);
+    expect(header(await saveMarkdown(saved))).toBe(header(saved));
+  });
+
+  it.each(['null', 'Null', 'NULL', '~'])('treats unquoted %s as an empty tag list', async value => {
+    const saved = await saveMarkdown(edit(original, defaults, 'tags: ' + value));
+    expect(header(saved)).toContain('tags: [storyboard]\n');
+  });
+
+  it('refuses to overwrite a quoted tag with trailing garbage', async () => {
+    await expectRefusedSave(original, edit(original, defaults, 'tags:\n  - "storyboardx # 1" garbage'));
+  });
+});
+
+describe('Wave 4 · Markdown section boundaries', () => {
+  it('keeps a handwritten todo after a fenced code block in Clipped Cards', async () => {
+    const cards = '## Clipped Cards\n- c';
+    const note = '```text\nexample\n```\n- my handwritten todo';
+    const raw = edit(original, cards, cards + '\n\n' + note);
+    expect(await saveMarkdown(raw)).toContain(note);
+  });
+
+  it.each(['', '  \t'])('regenerates each card once across blank lines %j and keeps a handwritten list', async gap => {
+    const raw = serializeBoardToMarkdown(boardWithIds('first', 'second'));
+    const diary = 'MY_DIARY_ENTRY\n- my todo';
+    const spaced = ['## Clipped Cards', gap, '- first', gap, '- second', '', diary].join('\n');
+    const saved = await saveMarkdown(edit(raw, '## Clipped Cards\n- first\n- second', spaced));
+    expect(saved.match(/^- .+$/gm)).toEqual(['- first', '- second', '- my todo']);
+    expect(saved).toContain(diary);
+  });
+
+  it.each(['```', '~~~'])('requires a closing %s fence before the generated index', fence => {
+    const userNotes = fence + 'md\nExample';
+    expect(() => serializeAndValidateBoardToMarkdown(board, { userNotes })).toThrow();
+    const closed = userNotes + '\n' + fence;
+    expect(parse(serializeAndValidateBoardToMarkdown(board, { userNotes: closed })).userNotes).toBe(closed);
+  });
+});

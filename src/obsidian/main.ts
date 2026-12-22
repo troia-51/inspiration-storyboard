@@ -615,7 +615,7 @@ export default class InspirationStoryboardPlugin extends Plugin {
       current = finish();
     }
     if (this.unloaded) return null;
-    if (checkFrontmatter && !hasStoryboardFrontmatter(raw.slice(0, 8192))) return null;
+    if (checkFrontmatter && !hasStoryboardFrontmatter(raw)) return null;
     // If the note changed during cachedRead, let the view read the new file directly.
     if (!current || path !== normalizePath(file.path) || (stamp && !stampsEqual(stamp, fileStampFromStat(file.stat)))) return {};
     const parsed = parseBoardFromMarkdown(raw);
@@ -623,7 +623,7 @@ export default class InspirationStoryboardPlugin extends Plugin {
       this.invalidateBoard(path);
       return {};
     }
-    if (stamp) {
+    if (stamp && !parsed.warnings.length) {
       const { board, userNotes, customFrontmatter } = parsed;
       this.boardCache.set({ filePath: path, stamp, raw, board, userNotes, customFrontmatter });
     }

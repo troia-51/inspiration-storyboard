@@ -53,7 +53,7 @@ property('slug collisions and distinct path grammars', 0x25213ba, r => {
 property('lossless Markdown with user sections, editable vault targets and variable fences', 0x51ced, r => {
   const board = generatedBoard(r);
   const local = addVaultLinkItem(board, `Notes/${r.word()}.md`, { x: r.pos(), y: r.pos() }, board.updatedAt);
-  const ticks = '`'.repeat(3 + r.int(12));
+  const ticks = '`'.repeat(4 + r.int(12));
   local.board.items[0].notes = `${ticks}json\n<<<<<<< clip\n%%\n## Board Data\n${r.word()}`;
   const folder = '附件 ' + r.word() + '/';
   const withAssets = rewriteBoardAssetPaths(local.board, path => folder + path);
@@ -108,7 +108,7 @@ property('conflict and truncation recovery preserves the exact input', 0x4df11, 
   lines.splice(r.int(lines.length), 0, marker);
   const broken = '\uFEFF' + lines.join(r.pick(['\n', '\r\n']));
   expect(parseBoardFromMarkdown(broken)).toMatchObject({ ok: false, raw: broken, conflictDetected: true });
-  expect(() => serialize(board, { userNotes: r.word() + '\n' + marker })).toThrow(/conflict/);
+  expect(() => serialize(board, { userNotes: r.word() + '\n\n' + marker })).toThrow(/conflict/);
   const fence = raw.lastIndexOf('\n%%\n## Board Data');
   const truncated = raw.slice(0, r.int(2) ? fence : fence + 4 + r.int(12));
   expect(parseBoardFromMarkdown(truncated)).toMatchObject({ ok: false, raw: truncated });

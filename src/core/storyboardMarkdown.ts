@@ -1,6 +1,10 @@
+import { checkJsonNumber, parseBoardDataJson } from './boardDataJson.ts';
+import { customFields, readFrontmatter, scanYaml, supportsSchema, updateYaml } from './frontmatterYaml.ts';
 import { fileTitleFromVaultPath, normalizeVaultLinkPath } from './projects.ts';
-import { isVaultAssetPath, normalizeAssetPath, validateBoardDocument } from './types.ts';
+import { isRecord, isVaultAssetPath, normalizeAssetPath, validateBoardDocument } from './types.ts';
 import type { AIBreakdown, BoardDocument, CanvasItem } from './types.ts';
+
+export { hasStoryboardFrontmatter } from './frontmatterYaml.ts';
 
 export const STORYBOARD_MD_SUFFIX = '.storyboard.md';
 export const STORYBOARD_SCHEMA_VERSION = 1;
@@ -10,6 +14,7 @@ const indexHeading = '# Storyboard Data';
 const linkedHeading = '## Linked Files';
 const filesHeading = '## Embedded Files';
 const boardHeading = '## Board Data';
+const generatedHeadings = ['## Clipped Cards', '## AI Reads', '## Margin Notes', '## Canvas Text', linkedHeading, filesHeading];
 const conflictMarker = /(?:^\uFEFF?|\n)(?:<<<<<<<|=======|>>>>>>>)/;
 const conflictError = 'Unresolved merge conflict in Storyboard Markdown.';
 const validationError = 'Board Data failed BoardDocument validation.';
@@ -21,26 +26,6 @@ export type ParseStoryboardResult =
 
 export function isStoryboardMarkdownPath(path: string): boolean {
   return path.toLowerCase().endsWith(STORYBOARD_MD_SUFFIX);
-}
-
-function frontmatterEnd(lines: string[]): number {
-  if (!/^\uFEFF?---[ \t]*$/.test(lines[0])) return -1;
-  return lines.findIndex((line, i) => i > 0 && /^---[ \t]*$/.test(line));
-}
-
-export function hasStoryboardFrontmatter(markdown: string): boolean {
-  if (!/^\uFEFF?---[ \t]*\r?\n/.test(markdown)) return false;
-  let end = markdown.indexOf('\n---');
-  while (end !== -1) {
-    const newline = markdown.indexOf('\n', end + 4);
-    const lineEnd = newline === -1 ? markdown.length : newline;
-    if (/^[ \t]*\r?$/.test(markdown.slice(end + 4, lineEnd))) {
-      return /\nstoryboard-plugin[ \t]*:[ \t]+(?:parsed|"parsed"|'parsed')(?:[ \t]+#[^\r\n]*)?[ \t]*\r?(?:\n|$)/
-        .test(markdown.slice(0, end));
-    }
-    end = markdown.indexOf('\n---', end + 4);
-  }
-  return false;
 }
 
 function yamlString(value: string): string {
@@ -66,32 +51,24 @@ function managedFields(board: BoardDocument) {
   };
 }
 
-// Keep the original YAML spelling, including nested mappings, block scalars and
-// unindented sequence items. Only a new top-level key changes ownership.
-function customFields(lines: readonly string[], managed: object): string[] {
-  let keep = false;
-  return lines.filter(line => {
-    if (/^(?:#|\s*$)/.test(line)) return true;
-    if (!/^(?:\s|-(?:\s|$))/.test(line)) {
-      const key = /^(?:"((?:\\.|[^"\\])*)"|'((?:''|[^'])*)'|(.+?))[ \t]*:(?=\s|$)/.exec(line);
-      if (key) keep = !Object.hasOwn(managed, key[1] ?? key[2] ?? key[3]);
-    }
-    return keep;
-  });
-}
-
-function frontmatter(board: BoardDocument, extra: Record<string, string> = {}, custom: readonly string[] = []): string {
+function frontmatter(board: BoardDocument, options: SerializeOptions, yaml: ReturnType<typeof readFrontmatter>): string {
+  const { extraFrontmatter: extra = {}, customFrontmatterLines: custom = [] } = options;
+  const fields = managedFields(board);
+  if (yaml) return yaml.opening + updateYaml(yaml, fields) + yaml.closing;
   if (custom.some(line => /[\r\n]|^---(?:\s|$)/.test(line))) {
     throw new Error('Invalid frontmatter line');
   }
-  const fields = managedFields(board);
   const lines = Object.entries(fields).map(([key, value]) => key + (key === 'tags' ? ':' : ': ') + value);
   for (const key of Object.keys(extra).sort()) {
     if (Object.hasOwn(fields, key)) continue;
     const label = yamlIdentifier(key);
     lines.push(`${label}: ${yamlString(extra[key])}`);
   }
-  return ['---', ...lines, ...customFields(custom, { ...fields, ...extra }), '---'].join('\n');
+  if (custom.length) {
+    const source = custom.join('\n') + '\n';
+    lines.push(...(conflictMarker.test(source) ? custom : customFields(scanYaml(source), { ...fields, ...extra })));
+  }
+  return ['---', ...lines, '---'].join('\n');
 }
 
 function bullet(...parts: Array<string | undefined>): string {
@@ -214,8 +191,12 @@ export function rewriteBoardAssetPaths(board: BoardDocument, mapper: (assetPath:
 // The core validator permits only simple image names and content/assets paths.
 // Keep native paths verbatim. For other vault paths the stable key doubles as
 // a valid JSON filename, with the actual target stored in its editable wikilink.
-function boardForStorage(board: BoardDocument, keys: Map<string, string>): BoardDocument {
+const placeholderName = /^storyboard-vault-(asset-[\w-]+)(?:\.\d+)?\.[^./]+$/;
+type StoredBoard = BoardDocument & { vaultAssetPlaceholders?: Record<string, string> };
+
+function boardForStorage(board: BoardDocument, keys: Map<string, string>): StoredBoard {
   const references = new Map<string, string>();
+  const vaultAssetPlaceholders: Record<string, string> = {};
   for (const [path, key] of keys) {
     if (normalizeAssetPath(path)) continue;
     const extension = path.slice(path.lastIndexOf('.'));
@@ -223,11 +204,19 @@ function boardForStorage(board: BoardDocument, keys: Map<string, string>): Board
     let name = stem + extension;
     for (let i = 1; keys.has(name); i++) name = stem + '.' + i + extension;
     references.set(path, name);
+    vaultAssetPlaceholders[name] = key;
   }
-  return references.size ? rewriteBoardAssetPaths(board, path => references.get(path) ?? path) : board;
+  if (references.size) {
+    return { ...rewriteBoardAssetPaths(board, path => references.get(path) ?? path), vaultAssetPlaceholders };
+  }
+  for (const path of keys.keys()) {
+    if (path.startsWith('storyboard-vault-asset-')) return { ...board, vaultAssetPlaceholders };
+  }
+  return board;
 }
 
 interface SerializeOptions {
+  sourceMarkdown?: string;
   userNotes?: string;
   extraFrontmatter?: Record<string, string>;
   customFrontmatterLines?: readonly string[];
@@ -241,173 +230,253 @@ export function serializeAndValidateBoardToMarkdown(board: BoardDocument, option
   return writeMarkdown(board, options, true);
 }
 
+function trimBlankLines(lines: readonly string[]): string {
+  let first = 0, end = lines.length;
+  while (first < end && !lines[first].trim()) first++;
+  while (end > first && !lines[end - 1].trim()) end--;
+  return lines.slice(first, end).join('\n');
+}
+
+function outsideFences(lines: readonly string[]) {
+  let fence = '';
+  const visible = lines.map(line => {
+    const run = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (run && run[1].startsWith(fence) && /^[ \t]*$/.test(run[2])) fence = '';
+      return undefined;
+    }
+    if (!run || (run[1][0] === '`' && run[2].includes('`'))) return line;
+    fence = run[1];
+    return undefined;
+  });
+  return { visible, unclosedFence: Boolean(fence) };
+}
+
+function proseConflict(visible: readonly (string | undefined)[]): boolean {
+  return visible.some((line, i) => {
+    if (!line) return false;
+    if (/^ {0,3}(?:<<<<<<<|>>>>>>>)/.test(line)) return true;
+    if (!line.startsWith('=======')) return false;
+    const previous = visible[i - 1];
+    return !/^=+[ \t]*$/.test(line) || !previous?.trim() || previous === notice || /^ {0,3}#{1,6}(?:[ \t]|$)/.test(previous);
+  });
+}
+
+interface WikiLink {
+  path: string;
+  suffix: string;
+}
+
+function readIndex(lines: string[], visible: (string | undefined)[], index: number) {
+  const sections = new Map<string, string[]>([[indexHeading, []]]);
+  const linked = new Map<string, WikiLink>();
+  const embedded = new Map<string, WikiLink>();
+  const seen = new Set<string>();
+  const warnings: string[] = [];
+  let heading = indexHeading;
+  let generated = false;
+  for (let i = index + 1; i < lines.length; i++) {
+    const line = visible[i];
+    if (line && generatedHeadings.includes(line)) {
+      heading = line;
+      generated = true;
+      if (!sections.has(heading)) sections.set(heading, []);
+      continue;
+    }
+    if (line && /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) generated = false;
+    if (generated && line?.trim()) {
+      if (heading === linkedHeading) {
+        const link = /^-\s*(?:link-)?([\w-]+):\s*\[\[([^\[\]|#]+)((?:#[^\[\]|]*)?(?:\|[^\[\]]*)?)\]\]\s*$/.exec(line);
+        if (link) {
+          const [, id, raw, suffix] = link;
+          const path = normalizeVaultLinkPath(raw);
+          if (!path || linked.has(id)) throw new Error('Unsafe or duplicate linked file entry: ' + id);
+          linked.set(id, { path, suffix });
+          continue;
+        }
+        if (/^-\s*(?:link-|[\w-]+:\s*\[\[)/.test(line)) throw new Error('Invalid linked file entry.');
+      } else if (heading === filesHeading) {
+        const link = /^([\w-]+):\s*!\[\[([^\[\]|]*)((?:\|[^\[\]]*)?)\]\]\s*$/.exec(line);
+        if (link) {
+          const [, key, path, suffix] = link;
+          if (seen.has(key)) {
+            embedded.delete(key);
+            warnings.push('Ignored duplicate embedded file key ' + key + '.');
+          } else if (!isVaultAssetPath(path) || key === '__proto__') {
+            warnings.push('Ignored unsafe embedded file entry for ' + key + '.');
+          } else {
+            embedded.set(key, { path, suffix });
+          }
+          seen.add(key);
+          continue;
+        }
+        if (/^(?:asset-|[\w-]+:\s*!\[\[)/.test(line)) warnings.push('Ignored an unrecognized embedded file entry.');
+      } else if (line.startsWith('- ')) continue;
+    }
+    if (lines[i].trim() && heading !== linkedHeading && heading !== filesHeading) generated = false;
+    sections.get(heading)!.push(lines[i]);
+  }
+  return { sections, linked, embedded, warnings };
+}
+
+function readSource(markdown: string) {
+  const raw = markdown.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n').trimEnd();
+  let yaml;
+  try {
+    yaml = readFrontmatter(raw);
+  } catch (error) {
+    if (conflictMarker.test(raw)) throw new Error(conflictError);
+    throw error;
+  }
+  const start = yaml?.bodyStart ?? 0;
+  const marker = '%%\n' + boardHeading + '\n';
+  const comment = raw.lastIndexOf(marker);
+  const lines = raw.slice(start, comment < start ? undefined : comment).split('\n');
+  const { visible, unclosedFence } = outsideFences(lines);
+  const competing = visible.findIndex((line, i) => line === boardHeading && visible[i - 1] === '%%');
+  const dataStart = competing < 0 ? lines.length : competing;
+  const index = visible.lastIndexOf(indexHeading, dataStart);
+  const proseEnd = index < 0 ? dataStart : index;
+  if ((yaml && conflictMarker.test(yaml.source)) || proseConflict(visible.slice(0, proseEnd)) ||
+      lines.slice(proseEnd).some(line => conflictMarker.test(line)) ||
+      (comment >= start && conflictMarker.test(raw.slice(comment)))) throw new Error(conflictError);
+  if (yaml && !supportsSchema(yaml, STORYBOARD_SCHEMA_VERSION)) throw new Error('Unsupported storyboard schema version.');
+  if (comment < start || (comment > 0 && raw[comment - 1] !== '\n') || !raw.endsWith('\n%%') ||
+      unclosedFence) throw new Error('Missing or incomplete Board Data comment.');
+  if (competing >= 0) throw new Error('Multiple Board Data comments.');
+  const opening = comment + marker.length;
+  const jsonStart = raw.indexOf('\n', opening) + 1;
+  const closing = raw.lastIndexOf('\n', raw.length - 4) + 1;
+  const fence = /^(`{3,}|~{3,})json[ \t]*$/.exec(raw.slice(opening, jsonStart - 1));
+  if (!fence || closing <= jsonStart || raw.slice(closing, -3).trimEnd() !== fence[1]) {
+    throw new Error('Missing or incomplete Board Data JSON fence.');
+  }
+  const prose = lines.slice(0, proseEnd);
+  const toggle = visible.indexOf(notice);
+  const hasNotice = toggle >= 0 && toggle < proseEnd;
+  const userNotes = hasNotice
+    ? [trimBlankLines(prose.slice(0, toggle)), trimBlankLines(prose.slice(toggle + 1))].filter(Boolean).join('\n\n')
+    : trimBlankLines(prose);
+  return {
+    yaml, userNotes, prose: hasNotice ? trimBlankLines(prose) : undefined,
+    index: readIndex(lines, visible, proseEnd), json: raw.slice(jsonStart, closing),
+  };
+}
+
 function writeMarkdown(board: BoardDocument, options: SerializeOptions, validate: boolean): string {
+  const source = options.sourceMarkdown === undefined ? undefined : readSource(options.sourceMarkdown);
+  const index = source?.index;
   const keys = assetKeys(board);
   const paths = [...keys.keys()];
   const storageBoard = boardForStorage(board, keys);
-  const json = JSON.stringify(storageBoard, null, 2);
-  const userNotes = options.userNotes?.trim().replace(/\r\n/g, '\n');
+  const json = JSON.stringify(storageBoard, validate ? checkJsonNumber : undefined, 2);
+  const userNotes = trimBlankLines((options.userNotes ?? source?.userNotes ?? '').split(/\r?\n/));
   if (validate) {
-    if (conflictMarker.test(userNotes ?? '') || options.customFrontmatterLines?.some(line => conflictMarker.test(line)) ||
-        conflictMarker.test(json)) {
+    if (index?.warnings.length) throw new Error('Cannot save storyboard: ' + index.warnings.join(' '));
+    const { visible, unclosedFence } = outsideFences(userNotes.split('\n'));
+    if (proseConflict(visible) ||
+        options.customFrontmatterLines?.some(line => conflictMarker.test(line)) || conflictMarker.test(json)) {
       throw new Error('Cannot save storyboard: ' + conflictError);
     }
+    if (unclosedFence) throw new Error('Cannot save storyboard: Unclosed code fence in user notes.');
     if (!validateBoardDocument(storageBoard) || paths.some(path => !isVaultAssetPath(path))) {
       throw new Error('Cannot save storyboard: ' + validationError);
     }
   }
-  const links = paths.sort().map(path => `${keys.get(path)}: ![[${path}]]`);
+  const displays = new Map<string, string>();
+  if (index) for (const { path, suffix } of index.embedded.values()) displays.set(path, suffix);
+  const links = paths.sort().map(path => {
+    const key = keys.get(path)!;
+    const display = index?.embedded.get(key)?.suffix ?? displays.get(path) ?? '';
+    return key + ': ![[' + path + display + ']]';
+  });
   const linkedFileLines = board.items
     .filter((item): item is CanvasItem & { vaultLink: { path: string } } => Boolean(item.vaultLink?.path))
-    .map(item => `- link-${item.id}: [[${item.vaultLink.path}]]`);
+    .map(item => '- link-' + item.id + ': [[' + item.vaultLink.path + (index?.linked.get(item.id)?.suffix ?? '') + ']]');
   let length = 3;
   if (json.includes('```')) {
     for (const [run] of json.matchAll(/`{3,}/g)) length = Math.max(length, run.length + 1);
   }
   const fence = '`'.repeat(length);
-  const prose = [
-    frontmatter(board, options.extraFrontmatter, options.customFrontmatterLines),
-    notice,
-    userNotes,
-    indexHeading,
-    section('## Clipped Cards', board.items.map(cardBullet)),
-    section('## AI Reads', board.aiNotes.map(note => bullet(
+  const prose = source?.prose && userNotes === source.userNotes
+    ? source.prose : [notice, userNotes].filter(Boolean).join('\n\n');
+  const generated = new Map<string, string[]>([
+    [indexHeading, []],
+    ['## Clipped Cards', board.items.map(cardBullet)],
+    ['## AI Reads', board.aiNotes.map(note => bullet(
       note.title, note.commentary, ...breakdownText(note.breakdown),
       note.verdict && note.verdict !== 'none' ? note.verdict : undefined,
-    ))),
-    section('## Margin Notes', board.judgmentNotes.map(note => bullet(
+    ))],
+    ['## Margin Notes', board.judgmentNotes.map(note => bullet(
       note.text, note.verdict && note.verdict !== 'none' ? note.verdict : undefined,
-    ))),
-    board.texts?.length ? section('## Canvas Text', board.texts.map(item => bullet(item.text))) : '',
-    linkedFileLines.length > 0 ? section(linkedHeading, linkedFileLines) : '',
-    section(filesHeading, links),
-  ].filter(Boolean).join('\n\n');
-  return [prose, '', '%%', boardHeading, fence + 'json', json, fence, '%%', ''].join('\n');
-}
-
-function readLinkedFiles(lines: string[], knownIds: ReadonlySet<string>, warnings: string[]): Map<string, string> {
-  const seen = new Set<string>();
-  const links = new Map<string, string>();
-  for (const line of lines) {
-    if (line.startsWith('#')) break;
-    if (!line.trim()) continue;
-    const match = /^-\s*(?:link-)?([\w-]+):\s*\[\[([^\[\]|]+)(?:\|[^\[\]]*)?\]\]\s*$/.exec(line);
-    if (!match || !knownIds.has(match[1])) continue;
-    const [, itemId, rawPath] = match;
-    if (seen.has(itemId)) {
-      links.delete(itemId);
-      warnings.push(`Ignored duplicate linked file entry for ${itemId}.`);
-    } else {
-      const clean = normalizeVaultLinkPath(rawPath);
-      if (clean) links.set(itemId, clean);
-      else warnings.push(`Ignored unsafe linked file path for ${itemId}.`);
-    }
-    seen.add(itemId);
+    ))],
+    ['## Canvas Text', board.texts?.map(item => bullet(item.text)) ?? []],
+    [linkedHeading, linkedFileLines],
+    [filesHeading, links],
+  ]);
+  const parts = [frontmatter(board, options, source?.yaml), prose];
+  for (const [heading, rows] of generated) {
+    if (rows.length || (heading !== '## Canvas Text' && heading !== linkedHeading)) parts.push(section(heading, rows));
+    const extra = index?.sections.get(heading);
+    if (extra?.length) parts.push(trimBlankLines(extra));
   }
-  return links;
+  const result = [parts.filter(Boolean).join('\n\n'), '', '%%', boardHeading, fence + 'json', json, fence, '%%', ''].join('\n');
+  const bom = options.sourceMarkdown?.startsWith('\uFEFF') ? '\uFEFF' : '';
+  return bom + (options.sourceMarkdown?.includes('\r\n') ? result.replaceAll('\n', '\r\n') : result);
 }
 
-function readEmbeddedFiles(lines: string[], keys: Map<string, string>, warnings: string[]): Map<string, string> {
-  const known = new Set(keys.values());
-  const seen = new Set<string>();
-  const links = new Map<string, string>();
-  for (const line of lines) {
-    if (line.startsWith('#')) break;
-    if (!line.trim()) continue;
-    const match = /^([\w-]+):\s*!\[\[([^\[\]|]+)(?:\|[^\[\]]*)?\]\]\s*$/.exec(line);
-    if (!match || !known.has(match[1])) {
-      warnings.push('Ignored an unrecognized embedded file entry.');
-      continue;
-    }
-    const [, key, path] = match;
-    if (seen.has(key)) {
-      links.delete(key);
-      warnings.push(`Ignored duplicate embedded file key ${key}.`);
-    } else if (!isVaultAssetPath(path)) {
-      warnings.push(`Ignored unsafe embedded file path for ${key}.`);
-    } else {
-      links.set(key, path);
-    }
-    seen.add(key);
-  }
-  return links;
-}
-
-export function parseBoardFromMarkdown(markdown: string): ParseStoryboardResult {
+export function parseBoardFromMarkdown(markdown: string, options?: { previousBoard?: BoardDocument }): ParseStoryboardResult {
   function failure(error: string, conflictDetected = false): ParseStoryboardResult {
     return { ok: false, error, raw: markdown, conflictDetected };
   }
 
-  if (conflictMarker.test(markdown)) return failure(conflictError, true);
-  const raw = (markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown).trimEnd();
-  // Work backwards from the final comment. A fenced example in prose is not a recovery source.
-  const heading = raw.lastIndexOf('\n' + boardHeading);
-  const comment = heading - (raw.charCodeAt(heading - 1) === 13 ? 3 : 2);
-  const headingEnd = heading + 1 + boardHeading.length;
-  const opening = headingEnd + (raw.charCodeAt(headingEnd) === 13 ? 2 : 1);
-  if (comment < 0 || !raw.startsWith('%%', comment) || (comment > 0 && raw[comment - 1] !== '\n') ||
-    raw[opening - 1] !== '\n' || !raw.endsWith('\n%%')) {
-    return failure('Missing or incomplete Board Data comment.');
-  }
-  const jsonStart = raw.indexOf('\n', opening) + 1;
-  const closing = raw.lastIndexOf('\n', raw.length - 4) + 1;
-  const fence = /^(`{3,})json[ \t]*\r?$/.exec(raw.slice(opening, jsonStart - 1));
-  if (!fence || jsonStart <= opening || closing <= jsonStart || raw.slice(closing, -3).trimEnd() !== fence[1]) {
-    return failure('Missing or incomplete Board Data JSON fence.');
-  }
-  let data: unknown;
+  let source;
   try {
-    data = JSON.parse(raw.slice(jsonStart, closing));
+    source = readSource(markdown);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return failure(message, message === conflictError);
+  }
+  let stored: unknown;
+  try {
+    stored = parseBoardDataJson(source.json);
   } catch {
     return failure('Malformed Board Data JSON.');
   }
-  if (!validateBoardDocument(data)) return failure(validationError);
-
-  const warnings: string[] = [];
-  const lines = raw.slice(0, comment).split(/\r?\n/);
-  const headerEnd = frontmatterEnd(lines);
-  const customFrontmatter = headerEnd > 0 ? customFields(lines.slice(1, headerEnd), managedFields(data)) : [];
-  const body = lines.slice(headerEnd + 1);
-  const index = body.lastIndexOf(indexHeading);
-  if (index >= 0 && body.some((line, i) => i > index && line === boardHeading && body[i - 1] === '%%')) {
-    return failure('Multiple Board Data comments after the storyboard index.');
+  if (!validateBoardDocument(stored)) return failure(validationError);
+  const { vaultAssetPlaceholders: placeholders, ...data } = stored as StoredBoard;
+  if (placeholders !== undefined && (!isRecord(placeholders) ||
+      Object.entries(placeholders).some(([name, key]) => !normalizeAssetPath(name) || placeholderName.exec(name)?.[1] !== key))) {
+    return failure('Invalid vault asset placeholders.');
   }
-  const prose = body.slice(0, index < 0 ? body.length : index);
-  const start = prose.indexOf(notice);
-  const userNotes = start < 0 ? prose.join('\n').trim() :
-    [prose.slice(0, start), prose.slice(start + 1)].map(lines => lines.join('\n').trim()).filter(Boolean).join('\n\n');
 
-  const linkedIdx = body.lastIndexOf(linkedHeading);
-  const vaultItemIds = new Set(data.items.filter(item => item.vaultLink).map(item => item.id));
-  const wikilinkUpdates = index >= 0 && linkedIdx > index && vaultItemIds.size > 0
-    ? readLinkedFiles(body.slice(linkedIdx + 1), vaultItemIds, warnings)
-    : new Map<string, string>();
-
-  const files = body.lastIndexOf(filesHeading);
-  const keys = assetKeys(data);
-  const links = readEmbeddedFiles(index >= 0 && files > index ? body.slice(files + 1) : [], keys, warnings);
+  const { yaml, userNotes, index: { warnings, embedded, linked } } = source;
+  const customFrontmatter = yaml ? customFields(yaml, managedFields(data)) : [];
   const renames = new Map<string, string>();
-  for (const [oldPath, key] of keys) {
-    const path = links.get(key);
-    if (!path && oldPath.startsWith('storyboard-vault-' + key + '.')) {
-      return failure(`Missing or unsafe embedded file for vault reference ${key}.`);
-    }
+  for (const [oldPath, key] of assetKeys(data)) {
+    const reference = placeholders === undefined ? placeholderName.exec(oldPath)?.[1] : placeholders[oldPath];
+    const path = embedded.get(reference ?? key)?.path;
+    if (reference && !path) return failure('Missing or unsafe embedded file for vault reference ' + reference + '.');
     if (path && path !== oldPath) renames.set(oldPath, path);
   }
   let board = renames.size ? rewriteBoardAssetPaths(data, path => renames.get(path) ?? path) : data;
-  if (wikilinkUpdates.size > 0) {
-    let itemsChanged = false;
-    const nextItems = board.items.map(item => {
-      if (!item.vaultLink) return item;
-      const updatedPath = wikilinkUpdates.get(item.id);
-      if (!updatedPath || updatedPath === item.vaultLink.path) return item;
-      itemsChanged = true;
-      const prevAutoTitle = fileTitleFromVaultPath(item.vaultLink.path);
-      const nextTitle = item.title === prevAutoTitle ? fileTitleFromVaultPath(updatedPath) : item.title;
-      return { ...item, title: nextTitle, vaultLink: { path: updatedPath } };
-    });
-    if (itemsChanged) board = { ...board, items: nextItems };
+  if (linked.size) {
+    const previous = new Map(options?.previousBoard?.items.map(item => [item.id, item.vaultLink?.path]));
+    const items = [...board.items];
+    for (const [i, item] of items.entries()) {
+      if (!item.vaultLink) continue;
+      const path = linked.get(item.id)?.path;
+      const jsonPath = item.vaultLink.path;
+      if (!path || path === jsonPath) continue;
+      const base = previous.get(item.id);
+      if (path === base) continue;
+      if (base !== undefined && jsonPath !== base) return failure('Conflicting linked file paths for ' + item.id + '.', true);
+      const title = item.title === fileTitleFromVaultPath(jsonPath) ? fileTitleFromVaultPath(path) : item.title;
+      items[i] = { ...item, title, vaultLink: { path } };
+    }
+    board = { ...board, items };
   }
-  return { ok: true, board, userNotes, embeddedFiles: Object.fromEntries(links), warnings,
+  const embeddedFiles = Object.fromEntries([...embedded].map(([key, link]) => [key, link.path]));
+  return { ok: true, board, userNotes, embeddedFiles, warnings,
     ...(customFrontmatter.length ? { customFrontmatter } : {}) };
 }

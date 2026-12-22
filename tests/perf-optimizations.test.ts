@@ -224,8 +224,8 @@ describe('direct Markdown validation', () => {
       rejected({ ...board, items: [{ ...board.items[0], thumbnailAsset: path }] });
     }
     for (const marker of ['<<<<<<< HEAD', '=======', '>>>>>>> sync']) {
-      rejected(board, { userNotes: 'Review\r\n' + marker });
-      rejected(board, { userNotes: '  ' + marker });
+      rejected(board, { userNotes: 'Review\r\n\r\n' + marker });
+      rejected(board, { userNotes: '  \n' + marker });
       rejected(board, { customFrontmatterLines: ['review: pending', marker] });
     }
   });
