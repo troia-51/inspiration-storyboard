@@ -110,20 +110,32 @@ export function setItemRating(board: BoardDocument, itemId: string, rating: Star
 export function detachNotesFromSources(board: BoardDocument, removed: ReadonlySet<string>): BoardDocument {
   if (!removed.size) return board;
   function detach<T extends AINoteCard | JudgmentNoteCard>(notes: T[]) {
-    return notes.map(note => note.sourceItemId && removed.has(note.sourceItemId)
-      ? { ...note, sourceItemId: undefined } : note);
+    let result = notes;
+    for (const [index, note] of notes.entries()) {
+      if (!note.sourceItemId || !removed.has(note.sourceItemId)) continue;
+      if (result === notes) result = notes.slice();
+      result[index] = { ...note, sourceItemId: undefined };
+    }
+    return result;
   }
-  return { ...board, aiNotes: detach(board.aiNotes), judgmentNotes: detach(board.judgmentNotes) };
+  const aiNotes = detach(board.aiNotes);
+  const judgmentNotes = detach(board.judgmentNotes);
+  return aiNotes === board.aiNotes && judgmentNotes === board.judgmentNotes
+    ? board : { ...board, aiNotes, judgmentNotes };
 }
 
 export function deleteNode(board: BoardDocument, nodeId: string): BoardDocument {
-  if (!nodeIds(board).has(nodeId)) return board;
+  function withoutNode<T extends CanvasNode>(rows: T[]) {
+    return rows.some(row => row.id === nodeId) ? rows.filter(row => row.id !== nodeId) : rows;
+  }
+  const items = withoutNode(board.items);
+  const aiNotes = withoutNode(board.aiNotes);
+  const judgmentNotes = withoutNode(board.judgmentNotes);
+  if (items === board.items && aiNotes === board.aiNotes && judgmentNotes === board.judgmentNotes) return board;
+  const connections = board.connections.filter(edge => edge.fromId !== nodeId && edge.toId !== nodeId);
   return detachNotesFromSources({
-    ...board,
-    items: board.items.filter(item => item.id !== nodeId),
-    aiNotes: board.aiNotes.filter(note => note.id !== nodeId),
-    judgmentNotes: board.judgmentNotes.filter(note => note.id !== nodeId),
-    connections: board.connections.filter(edge => edge.fromId !== nodeId && edge.toId !== nodeId),
+    ...board, items, aiNotes, judgmentNotes,
+    connections: connections.length === board.connections.length ? board.connections : connections,
   }, new Set([nodeId]));
 }
 
@@ -297,13 +309,14 @@ export function updateAINote(board: BoardDocument, noteId: string, patch: Patch<
 }
 
 export function promoteInboxItemToBoard(inbox: InboxItem[], board: BoardDocument, inboxItemId: string, pos: Position) {
-  const source = inbox.find(entry => entry.id === inboxItemId);
+  const index = inbox.findIndex(entry => entry.id === inboxItemId);
+  const source = inbox[index];
   if (!source || drawableIds(board).has(source.id) || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
     return { inbox, board };
   }
   const item: CanvasItem = { ...source, x: pos.x, y: pos.y, width: INBOX_CARD_WIDTH, verdict: 'none' };
   return {
-    inbox: inbox.filter(entry => entry.id !== source.id),
+    inbox: [...inbox.slice(0, index), ...inbox.slice(index + 1)],
     board: { ...board, items: [...board.items, item] },
   };
 }
@@ -391,8 +404,19 @@ export function demoteBoardItemToInbox(inbox: InboxItem[], board: BoardDocument,
   if (!source || source.vaultLink) return { inbox, board, returnedItem: null as InboxItem | null };
   const returnedItem = canvasItemToInboxItem(source);
   const nextBoard = deleteNode(board, itemId);
-  const nextInbox = [returnedItem, ...inbox.filter(entry => entry.id !== returnedItem.id)];
-  return { inbox: nextInbox, board: nextBoard, returnedItem };
+  const index = inbox.findIndex(entry => entry.id === itemId);
+  const existing = inbox[index];
+  if (existing) {
+    // A retry may already have persisted this exact copy. Never replace a different capture.
+    if (JSON.stringify(existing) === JSON.stringify(returnedItem)) {
+      const ordered = index === 0 ? inbox : [existing, ...inbox.slice(0, index), ...inbox.slice(index + 1)];
+      return { inbox: ordered, board: nextBoard, returnedItem: existing };
+    }
+    const taken = reservedCanvasIds(board);
+    for (const item of inbox) taken.add(item.id);
+    returnedItem.id = nextId('copy-', taken);
+  }
+  return { inbox: [returnedItem, ...inbox], board: nextBoard, returnedItem };
 }
 
 export interface StreamFilters {

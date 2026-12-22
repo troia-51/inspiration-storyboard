@@ -29,6 +29,7 @@ import {
 import { StoryboardView, VIEW_TYPE_STORYBOARD } from './StoryboardView';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
+  deepEqual,
   type ObsidianStoryboardSettings,
   type ObsidianVaultHost,
   type VaultFileLike,
@@ -126,6 +127,8 @@ export default class InspirationStoryboardPlugin extends Plugin {
   private readonly layoutCache = new BoardLayoutCache();
   private readonly boardCache = new StoryboardBoardCache(24, id => this.layoutCache.evict(id));
   private readonly internalWrites = new Map<string, { size: number; expiresAt: number }>();
+  private readonly pendingDrafts: NonNullable<ObsidianVaultHost['pendingDrafts']> = new Map();
+  private settingsQueue = Promise.resolve();
   private createStoryboardQueue: Promise<void> = Promise.resolve();
   private creationSequence = 0;
   private unloaded = false;
@@ -276,6 +279,12 @@ export default class InspirationStoryboardPlugin extends Plugin {
                 path === nextPath || path.startsWith(nextPath + '/')) this.internalWrites.delete(path);
           }
           for (const id of this.boardCache.renamePath(prevPath, nextPath)) this.layoutCache.evict(id);
+          for (const [path, draft] of [...this.pendingDrafts]) {
+            if (path === prevPath || path.startsWith(prevPath + '/')) {
+              this.pendingDrafts.delete(path);
+              this.pendingDrafts.set(nextPath + path.slice(prevPath.length), draft);
+            }
+          }
           this.app.workspace.iterateAllLeaves?.(leaf => {
             const override = this.markdownOverrideByLeaf.get(leaf);
             if (override === prevPath) {
@@ -386,14 +395,30 @@ export default class InspirationStoryboardPlugin extends Plugin {
     await this.maybeInterceptStoryboardFile(file, leaf);
   }
 
-  public async persistSettings(next: ObsidianStoryboardSettings): Promise<void> {
-    await this.saveData(next);
-    this.settings = next;
+  public updateSettings(
+    updater: (latest: ObsidianStoryboardSettings) => ObsidianStoryboardSettings,
+  ): Promise<void> {
+    const write = this.settingsQueue.then(async () => {
+      const merged = updater(structuredClone(this.settings));
+      await this.saveData(merged);
+      this.settings = merged;
+    });
+    this.settingsQueue = write.catch(() => {});
+    return write;
+  }
+
+  public persistSettings(next: ObsidianStoryboardSettings): Promise<void> {
+    const base = structuredClone(this.settings);
+    const changes = Object.fromEntries(Object.entries(structuredClone(next)).filter(
+      ([key, value]) => !deepEqual(base[key as keyof ObsidianStoryboardSettings], value),
+    ));
+    return this.updateSettings(latest => ({ ...latest, ...changes }));
   }
 
   private createVaultHost(): ObsidianVaultHost {
     const plugin = this;
     return {
+      pendingDrafts: this.pendingDrafts,
       // An in-flight read or create can finish after the plugin has unloaded.
       get boardCache() { return plugin.unloaded ? undefined : plugin.boardCache; },
       get layoutCache() { return plugin.unloaded ? undefined : plugin.layoutCache; },
@@ -577,9 +602,8 @@ export default class InspirationStoryboardPlugin extends Plugin {
         };
       },
       getSettings: () => this.settings,
-      saveSettings: async next => {
-        await this.persistSettings(next);
-      },
+      saveSettings: next => this.persistSettings(next),
+      updateSettings: updater => this.updateSettings(updater),
       onOpenAsMarkdown: (filePath: string) => {
         void this.openFileAsMarkdown(filePath);
       },
@@ -880,10 +904,10 @@ class InspirationStoryboardSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.boardsFolder)
           .onChange(async value => {
             const clean = value.trim() || 'Storyboard';
-            await this.plugin.persistSettings({
-              ...this.plugin.settings,
+            await this.plugin.updateSettings(latest => ({
+              ...latest,
               boardsFolder: normalizePath(clean),
-            });
+            }));
           }),
       );
 
@@ -896,10 +920,10 @@ class InspirationStoryboardSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.attachmentsFolder)
           .onChange(async value => {
             const clean = value.trim() || 'Attachment transfer🚒/Storyboard';
-            await this.plugin.persistSettings({
-              ...this.plugin.settings,
+            await this.plugin.updateSettings(latest => ({
+              ...latest,
               attachmentsFolder: normalizePath(clean),
-            });
+            }));
           }),
       );
 
@@ -910,10 +934,10 @@ class InspirationStoryboardSettingTab extends PluginSettingTab {
         toggle
           .setValue(this.plugin.settings.autoOpenStoryboardMarkdown)
           .onChange(async value => {
-            await this.plugin.persistSettings({
-              ...this.plugin.settings,
+            await this.plugin.updateSettings(latest => ({
+              ...latest,
               autoOpenStoryboardMarkdown: value,
-            });
+            }));
           }),
       );
   }

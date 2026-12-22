@@ -23,11 +23,20 @@ type CollectionDelta = {
 };
 export type BoardDelta = { scalars: FieldChange[]; collections: CollectionDelta[] };
 type DeltaEntry = { kind: 'board-delta'; boardId: string; label: string; delta: BoardDelta };
+export type InboxDemoteEntry = {
+  kind: 'inbox-demote';
+  boardId: string;
+  label: string;
+  before: BoardDocument;
+  itemId: string;
+  inboxItemId: string;
+};
 type ReplayResult = { board: BoardDocument; applied: boolean; conflicts: string[] };
 type Direction = 'undo' | 'redo';
 
 export type WorkspaceUndoEntry =
   | DeltaEntry
+  | InboxDemoteEntry
   | {
       kind: 'board-snapshot';
       boardId: string;
@@ -51,6 +60,7 @@ export type WorkspaceUndoEntry =
 
 export type BoardRedoEntry =
   | DeltaEntry
+  | InboxDemoteEntry
   | { kind: 'stroke-op'; boardId: string; label: string; op: StrokeUndoPayload }
   | { kind: 'board-snapshot'; boardId: string; label: string; after: BoardDocument; deleted?: DeletedTarget };
 
@@ -399,7 +409,7 @@ export function reconcileDeletedPositions(
 
 type HistoryEntry = WorkspaceUndoEntry | BoardRedoEntry;
 
-function snapshotOf(entry: Extract<HistoryEntry, { kind: 'board-snapshot' }>) {
+function snapshotOf(entry: Extract<HistoryEntry, { kind: 'board-snapshot' | 'inbox-demote' }>) {
   return 'before' in entry ? entry.before : entry.after;
 }
 
