@@ -1,3 +1,4 @@
+import { extractGranolaNote, isGranolaNoteUrl, MAX_RSC_PAYLOAD_CHARS } from './granolaExtractor.ts';
 import { isPublicHttpUrl } from './sourceUrlParsers.ts';
 import { isRecord } from './types.ts';
 
@@ -189,6 +190,8 @@ const closesParagraph = new Set([
 ]);
 const optionalEnds = new Set(['p', 'li', 'td', 'th', 'tr', 'dt', 'dd']);
 const ignoredTags = new Set('noscript template svg iframe nav footer aside form button dialog'.split(' '));
+const inertTags = new Set(['template', 'noscript']);
+const rawTextTags = new Set(['script', 'style', 'title', 'textarea']);
 const attributes = new Set('class id role hidden aria-hidden property name content type datetime src data-src data-original srcset width height'.split(' '));
 const noise = /(?:^|[^a-z])(?:nav(?:igation|bar)?|sidebar|footer|comments?|share|sharing|subscribe|related|cookie|banner|menu|toc)(?:[^a-z]|$)/i;
 const MAX_NODES = 40_000;
@@ -196,10 +199,11 @@ const MAX_DEPTH = 96;
 
 // Advance a single cursor through text, tag, attribute and raw-text states. Ignored
 // subtrees keep a stack frame so nested end tags cannot re-enable their contents.
-function readHtml(html: string) {
+function readHtml(html: string, scripts?: string[]) {
   const root: HtmlNode = { tag: '#root', attrs: {}, children: [] };
   const stack: { tag: string; node?: HtmlNode; inCode?: boolean }[] = [{ tag: root.tag, node: root }];
   const skipped: string[] = [];
+  let tailInertTags: string[] | undefined;
   const meta = new Map<string, string>();
   let title: string | undefined, time: string | undefined, linked: Metadata | undefined;
   let i = 0, count = 0;
@@ -224,7 +228,33 @@ function readHtml(html: string) {
       if (containers.includes(tag) || (!node && stack[j - 1].node && !optionalEnds.has(tag))) return;
     }
   }
-  while (i < html.length && count++ < MAX_NODES) {
+  function scriptsEnabled() {
+    if (tailInertTags) return tailInertTags.length === 0;
+    return !stack.some(frame => inertTags.has(frame.tag)) && !skipped.includes('template') && !skipped.includes('noscript');
+  }
+  function readRawText(tag: string, attrs: Record<string, string>, visible: boolean) {
+    const endTag = new RegExp('</' + tag + '\\s*>', 'ig');
+    endTag.lastIndex = i;
+    const end = endTag.exec(html);
+    if (visible && tag === 'title') title ||= decode(html.slice(i, end?.index)).trim();
+    if (tag === 'script') {
+      const type = attrs.type?.split(';', 1)[0].trim().toLowerCase();
+      if (visible && type === 'application/ld+json') linked ??= jsonArticle(html.slice(i, end?.index));
+      // Next can stream inline scripts in hidden containers.
+      if (scripts && end && attrs.src === undefined &&
+        (!type || type === 'module' || /^(?:text|application)\/(?:java|ecma)script$/.test(type)) && scriptsEnabled()) {
+        scripts.push(html.slice(i, end.index));
+      }
+    }
+    i = end ? endTag.lastIndex : html.length;
+  }
+  while (i < html.length) {
+    if (count++ === MAX_NODES) {
+      if (!scripts) break;
+      // Only size-bounded Granola pages request scripts. Keep tokenizing their
+      // tail without extending the article tree or losing inert ancestors.
+      tailInertTags = stack.map(frame => frame.tag).concat(skipped).filter(tag => inertTags.has(tag));
+    }
     if (html.startsWith('<!--', i)) {
       const end = html.indexOf('-->', i + 4);
       i = end < 0 ? html.length : end + 3;
@@ -240,7 +270,7 @@ function readHtml(html: string) {
     if (!match) {
       const next = html.indexOf('<', i + 1);
       const end = next < 0 ? html.length : next;
-      if (!skipped.length) stack[stack.length - 1].node?.children.push(decode(html.slice(i, end)));
+      if (!tailInertTags && !skipped.length) stack[stack.length - 1].node?.children.push(decode(html.slice(i, end)));
       i = end;
       continue;
     }
@@ -273,10 +303,20 @@ function readHtml(html: string) {
         }
         space();
       }
-      if (attributes.has(key)) attrs[key] ??= decode(value).trim();
+      if ((!tailInertTags || tag === 'script') && attributes.has(key)) attrs[key] ??= decode(value).trim();
     }
     const closed = html[i] === '/';
     i += closed ? 2 : 1;
+    if (tailInertTags) {
+      if (match[1]) {
+        if (tailInertTags.at(-1) === tag) tailInertTags.pop();
+      } else if (!closed && inertTags.has(tag)) {
+        tailInertTags.push(tag);
+      } else if (rawTextTags.has(tag)) {
+        readRawText(tag, attrs, false);
+      }
+      continue;
+    }
     if (match[1]) {
       // A skipped descendant takes precedence over an identically named ancestor.
       const index = skipped.lastIndexOf(tag);
@@ -310,15 +350,8 @@ function readHtml(html: string) {
     const inCode = frame.inCode || tag === 'pre' || tag === 'code';
     const visible = parent && !ignoredTags.has(tag) && attrs.hidden === undefined &&
       attrs['aria-hidden']?.toLowerCase() !== 'true' && (inCode || tag === 'body' || tag === 'html' || !noise.test(labels));
-    if (tag === 'script' || tag === 'style' || tag === 'title' || tag === 'textarea') {
-      const endTag = new RegExp('</' + tag + '\\s*>', 'ig');
-      endTag.lastIndex = i;
-      const end = endTag.exec(html);
-      if (visible && tag === 'title') title ||= decode(html.slice(i, end?.index)).trim();
-      if (visible && tag === 'script' && attrs.type?.split(';', 1)[0].trim().toLowerCase() === 'application/ld+json') {
-        linked ??= jsonArticle(html.slice(i, end?.index));
-      }
-      i = end ? endTag.lastIndex : html.length;
+    if (rawTextTags.has(tag)) {
+      readRawText(tag, attrs, !!visible);
       continue;
     }
     if (visible && tag === 'meta') {
@@ -333,7 +366,7 @@ function readHtml(html: string) {
       else stack.push({ tag, node, inCode });
     }
   }
-  return { root, meta, title, time, linked, limited: i < html.length || skipped.length > 0 };
+  return { root, meta, title, time, linked, limited: count > MAX_NODES || skipped.length > 0 };
 }
 
 function preview({ meta, title }: ReturnType<typeof readHtml>, twitter: boolean) {
@@ -438,12 +471,15 @@ function articleImages(root: HtmlNode, base: string, cover: string | undefined, 
   return [...urls];
 }
 
-function inlineCode(node: HtmlNode) {
-  const code = plainText(node).replace(/\s+/g, ' ').trim();
+function codeSpan(code: string) {
   if (!code) return '';
   const marker = ticks(code, 1);
   const padding = code.startsWith('`') || code.endsWith('`') ? ' ' : '';
   return marker + padding + code + padding + marker;
+}
+
+function inlineCode(node: HtmlNode) {
+  return codeSpan(plainText(node).replace(/\s+/g, ' ').trim());
 }
 
 function inlineText(node: HtmlNode): string {
@@ -453,14 +489,14 @@ function inlineText(node: HtmlNode): string {
   return blocks.has(node.tag) ? '\n' + value + '\n' : value;
 }
 
-function toMarkdown(root: HtmlNode, title: string | undefined, limit: number) {
+function toMarkdown(root: HtmlNode, title: string | undefined, limit: number, note = false) {
   const parts: string[] = [];
   const inline: string[] = [];
   let size = 0, substantive = 0, truncated = false, excerpt: string | undefined;
   function append(value: string, prose = false, itemCount = 1) {
     if (!value) return;
     if (value.length >= 8 && !value.startsWith('#')) substantive += itemCount;
-    if (prose && value.length >= 8) excerpt ||= conciseText(value);
+    if (prose && (note || value.length >= 8)) excerpt ||= conciseText(value);
     size += value.length + (parts.length ? 2 : 0);
     parts.push(value);
   }
@@ -503,6 +539,7 @@ function toMarkdown(root: HtmlNode, title: string | undefined, limit: number) {
       for (const child of children) {
         if (typeof child === 'string' || child.tag !== 'li') continue;
         const inner = inlineText(child).trim().replace(/\s+/g, ' ');
+        if (note && inner) excerpt ||= conciseText(inner);
         if (inner) lines.push((tag === 'ul' ? '- ' : '1. ') + inner);
       }
       // A short list can stand alone even though it is serialized as one block.
@@ -524,15 +561,16 @@ function toMarkdown(root: HtmlNode, title: string | undefined, limit: number) {
   return { content: body.text, excerpt, substantive, size, truncated: truncated || body.truncated };
 }
 
-export function extractArticleFromHtml(html: string, pageUrl: string,
-  options: { maxChars?: number; maxImages?: number } = {}): ExtractedArticle {
-  const page = readHtml(html);
+function extractHtmlArticle(html: string, pageUrl: string, { maxChars, maxImages, scripts, note }: {
+  maxChars: number; maxImages: number; scripts?: string[]; note?: Pick<ExtractedArticle, 'title' | 'coverImage'>;
+}): ExtractedArticle {
+  const page = readHtml(html, scripts);
   const { linked, meta, time } = page;
   const { best, heading } = contentRoot(page.root);
   const card = preview(page, true);
   const image = card.coverImage || linked?.coverImage;
   const article: ExtractedArticle = {
-    title: card.title || linked?.title || heading,
+    title: note?.title || card.title || linked?.title || heading,
     description: card.description || linked?.description,
     coverImage: image && (resolveImage(image, pageUrl)?.href ?? image),
     author: meta.get('author') || meta.get('article:author') || linked?.author,
@@ -540,13 +578,31 @@ export function extractArticleFromHtml(html: string, pageUrl: string,
     publishedAt: meta.get('article:published_time') || linked?.publishedAt || time,
     imageUrls: [],
   };
-  const maxChars = Math.min(MAX_EXTRACTED_CHARS, options.maxChars ?? MAX_EXTRACTED_CHARS);
-  if (!best || maxChars <= 0) return article;
-  const body = toMarkdown(best, article.title, maxChars);
-  if (!body.content || (body.size < 120 && body.substantive < 2)) return article;
+  // A short or link-only note can lack a scored content root.
+  const root = best ?? (note ? page.root : undefined);
+  if (!root || maxChars <= 0) return article;
+  const title = note ? article.title?.replace(/\s+/g, ' ').trim() : article.title;
+  const body = toMarkdown(root, title, maxChars, !!note);
+  if (!body.content || (!note && body.size < 120 && body.substantive < 2)) return article;
   article.content = body.content;
   article.excerpt = body.excerpt;
   if (body.truncated || page.limited) article.truncated = true;
-  article.imageUrls = articleImages(best, pageUrl, article.coverImage, options.maxImages ?? MAX_ARTICLE_IMAGES);
+  article.imageUrls = articleImages(root, pageUrl, note?.coverImage ?? article.coverImage, maxImages);
   return article;
+}
+
+export function extractArticleFromHtml(html: string, pageUrl: string,
+  options: { maxChars?: number; maxImages?: number; sourceUrl?: string } = {}): ExtractedArticle {
+  const maxChars = Math.min(MAX_EXTRACTED_CHARS, options.maxChars ?? MAX_EXTRACTED_CHARS);
+  const maxImages = options.maxImages ?? MAX_ARTICLE_IMAGES;
+  const scripts: string[] | undefined = maxChars > 0 && html.length <= MAX_RSC_PAYLOAD_CHARS &&
+    (isGranolaNoteUrl(pageUrl) || isGranolaNoteUrl(options.sourceUrl ?? '')) ? [] : undefined;
+  const base = extractHtmlArticle(html, pageUrl, { maxChars, maxImages, scripts });
+  if (!scripts?.length) return base;
+  return extractGranolaNote(scripts, base, {
+    pageUrl, maxChars, maxImages, codeSpan, fencedCode, conciseText, truncateBody,
+    extractHtml: (source, title) => extractHtmlArticle(source, pageUrl, {
+      maxChars, maxImages, note: { title, coverImage: base.coverImage },
+    }),
+  }) ?? base;
 }
