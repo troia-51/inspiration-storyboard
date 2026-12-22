@@ -28,11 +28,15 @@ export class StoryboardView extends FileView {
   private readonly resolveRubberHoseUrl?: (name: string) => string;
   private adapter: ReturnType<typeof createObsidianVaultAdapter> | null = null;
   private flushAll?: () => Promise<void>;
+  private refreshWorkspace?: () => void;
+  private unsubscribeVaultChange?: () => void;
   private readonly pendingFlushes = new Set<Promise<void>>();
   private readonly pendingFlushByPath = new Map<string, Promise<void>>();
   private initialLoad?: Promise<WorkspaceState>;
   private openingSize?: { width: number; height: number };
   private mountedKey: string | null = null;
+  private mountedFile: TFile | null = null;
+  private mountId = 0;
   private setStateGen = 0;
   private closed = false;
 
@@ -80,6 +84,7 @@ export class StoryboardView extends FileView {
   }
 
   async setState(state: StoryboardViewState, result: ViewStateResult): Promise<void> {
+    if (this.closed) return;
     const gen = ++this.setStateGen;
     const explicitFile =
       typeof state?.file === 'string' && state.file.trim()
@@ -109,7 +114,7 @@ export class StoryboardView extends FileView {
     // backlinks, history, and tab title.
     const normalizedState = nextFilePath ? { ...state, file: nextFilePath } : state;
     await super.setState(normalizedState, result);
-    if (this.closed || this.setStateGen !== gen) return;
+    if (this.closed || this.setStateGen !== gen || this.filePath !== nextFilePath) return;
 
     if (!nextFilePath) {
       this.file = null;
@@ -124,7 +129,10 @@ export class StoryboardView extends FileView {
   }
 
   async onLoadFile(file: TFile): Promise<void> {
-    const switchingFile = Boolean(this.filePath && this.filePath !== file.path);
+    if (this.closed) return;
+    const gen = this.setStateGen;
+    const replaced = this.mountedKey === file.path && this.mountedFile !== file;
+    const switchingFile = replaced || (this.filePath && this.filePath !== file.path);
     this.file = file;
     this.filePath = file.path;
     if (switchingFile) {
@@ -132,7 +140,13 @@ export class StoryboardView extends FileView {
     }
     const pending = this.pendingFlushByPath.get(file.path);
     if (pending) await pending;
-    if (this.closed || this.file !== file) return;
+    if (this.closed || this.setStateGen !== gen || this.file !== file) return;
+    // A replacement can inherit the previous file's exact stat before
+    // the Vault delivers its create/delete notifications.
+    if (replaced) {
+      const id = this.host.boardCache?.invalidatePath(file.path);
+      if (id) this.host.layoutCache?.evict(id);
+    }
     this.mountApp();
   }
 
@@ -159,9 +173,14 @@ export class StoryboardView extends FileView {
   }
 
   async onRename(file: TFile): Promise<void> {
+    const gen = this.setStateGen;
+    const previousFile = this.file;
+    const adapter = this.adapter;
     if (typeof super.onRename === 'function') {
       await super.onRename(file);
     }
+    if (this.closed || this.setStateGen !== gen || this.adapter !== adapter ||
+        (previousFile && previousFile !== file) || (this.file !== previousFile && this.file !== file)) return;
     this.file = file;
     this.filePath = file.path;
     this.adapter?.setSingleFilePath?.(file.path);
@@ -187,6 +206,10 @@ export class StoryboardView extends FileView {
 
   async onOpen(): Promise<void> {
     this.closed = false;
+    this.unsubscribeVaultChange?.();
+    this.unsubscribeVaultChange = this.host.subscribeVaultChange?.((path, kind) => {
+      if (kind === 'modify' && this.file && path === normalizePath(this.file.path)) this.refresh();
+    });
     this.contentEl.empty();
     this.contentEl.style.padding = '0';
     this.contentEl.style.overflow = 'hidden';
@@ -195,6 +218,9 @@ export class StoryboardView extends FileView {
   async onClose(): Promise<void> {
     this.closed = true;
     this.setStateGen += 1;
+    this.unsubscribeVaultChange?.();
+    this.unsubscribeVaultChange = undefined;
+    this.refreshWorkspace = undefined;
     this.startFlush(this.getCurrentFilePath());
     await Promise.allSettled([...this.pendingFlushes]);
     if (this.root) {
@@ -206,6 +232,7 @@ export class StoryboardView extends FileView {
     this.initialLoad = undefined;
     this.openingSize = undefined;
     this.mountedKey = null;
+    this.mountedFile = null;
     this.requestedFileCorrupt = null;
     this.corruptNotice = null;
     this.file = null;
@@ -217,8 +244,45 @@ export class StoryboardView extends FileView {
   }
 
   public refresh(): void {
-    if (!this.closed) this.mountApp();
+    if (this.closed) return;
+    const adapter = this.adapter;
+    const file = this.file;
+    if (!adapter || !file) {
+      this.mountApp();
+      return;
+    }
+    if (file !== this.mountedFile) return;
+    if (!this.requestedFileCorrupt) {
+      this.refreshWorkspace?.();
+      return;
+    }
+    // Recovery has no mounted App. When commit clears the notice, render
+    // from this verified read, never from the original broken preload.
+    const gen = this.setStateGen;
+    const current = () => {
+      if (this.closed || this.setStateGen !== gen || this.adapter !== adapter ||
+          this.file !== file || !this.requestedFileCorrupt) return false;
+      const found = this.host.getFileByPath(file.path);
+      return !!found && this.host.isSameFile?.(file, found) !== false;
+    };
+    if (!current()) return;
+    void adapter.revalidateWorkspace(current).then(fresh => {
+      if (!fresh || !current()) return;
+      this.initialLoad = Promise.resolve(fresh.workspace);
+      if (fresh.commit?.() === false) this.initialLoad = undefined;
+    }).catch(error => {
+      if (!current()) return;
+      this.corruptNotice = error instanceof Error ? error.message : 'Failed to refresh storyboard';
+      this.renderRoot();
+    });
   }
+
+  private subscribeRefresh = (refresh: () => void) => {
+    this.refreshWorkspace = refresh;
+    return () => {
+      if (this.refreshWorkspace === refresh) this.refreshWorkspace = undefined;
+    };
+  };
 
   private formatCorruptNotice(notices: CorruptBoardNotice[]): string | null {
     if (notices.length === 0) return null;
@@ -230,6 +294,7 @@ export class StoryboardView extends FileView {
   }
 
   private handleActiveBoardChange = (nextBoardId: string) => {
+    if (this.closed || this.file !== this.mountedFile) return;
     this.initialLoad = undefined;
     this.boardId = nextBoardId;
     const nextPath = this.adapter?.getBoardFilePath(nextBoardId);
@@ -244,18 +309,21 @@ export class StoryboardView extends FileView {
     const requestedPath = this.file?.path ?? this.filePath;
     const isSingleFile = Boolean(requestedPath);
     const mountKey = requestedPath || `\0${this.boardId ?? ''}`;
-    if (this.adapter && this.mountedKey === mountKey) {
+    if (this.adapter && this.mountedKey === mountKey && this.mountedFile === this.file) {
       this.renderRoot();
       return;
     }
     this.mountedKey = mountKey;
+    this.mountedFile = this.file;
+    this.mountId += 1;
+    this.refreshWorkspace = undefined;
     this.corruptNotice = null;
     this.requestedFileCorrupt = null;
 
     const adapter = createObsidianVaultAdapter(this.host, {
       ...(isSingleFile ? { singleFilePath: requestedPath } : {}),
       onCorruptBoards: notices => {
-        if (this.closed || this.adapter !== adapter) return;
+        if (this.closed || this.adapter !== adapter || this.file !== this.mountedFile) return;
         const currentPath = this.getCurrentFilePath();
         const matchedRequested = currentPath
           ? notices.find(n => n.filePath === currentPath) ?? null
@@ -341,7 +409,7 @@ export class StoryboardView extends FileView {
 
     this.root.render(
       <App
-        key={this.mountedKey ?? 'workspace'}
+        key={this.mountId}
         adapter={this.adapter}
         initialLoad={this.initialLoad}
         openingSize={this.openingSize}
@@ -350,6 +418,7 @@ export class StoryboardView extends FileView {
         resolveInitialBoardId={resolveInitialBoardId}
         onActiveBoardChange={this.handleActiveBoardChange}
         onRegisterFlush={flush => { this.flushAll = flush; }}
+        subscribeRefresh={this.subscribeRefresh}
         rubberHoseBasePath={this.rubberHoseBasePath}
         resolveRubberHoseUrl={this.resolveRubberHoseUrl}
         disableHashSync

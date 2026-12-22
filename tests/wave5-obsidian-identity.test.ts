@@ -348,3 +348,28 @@ describe('Wave 5 · Obsidian sync and rename events', () => {
     expect(f.disk().items[0]).toMatchObject({ x: 5, ...moved });
   });
 });
+
+it('P1-04 · keeps both caches through an async write echo, then invalidates an immediate same-size peer edit', async () => {
+  const f = await pluginVault();
+  const { adapter, cache } = await f.open();
+  const [loaded] = (await adapter.loadWorkspace()).boards;
+  const evict = vi.spyOn(adapter.getLayoutCache()!, 'evict');
+  f.vault.process = async (file, update) => {
+    const next = update(f.raw(file.path)!);
+    await Promise.resolve();
+    f.write(file, next);
+    f.vault.trigger('modify', file);
+    return next;
+  };
+
+  await adapter.saveBoard(updateJudgmentNote(loaded, 'n', 'self'));
+  expect(adapter.peekCachedWorkspace()?.boards[0].judgmentNotes[0].text).toBe('self');
+  expect(evict).not.toHaveBeenCalled();
+
+  const peer = f.raw()!.replaceAll('self', 'peer');
+  expect(bytes(peer)).toBe(f.original.stat.size);
+  f.write(f.original, peer, true);
+  f.vault.trigger('modify', f.original);
+  expect(cache.get(path, f.original.stat)).toBeNull();
+  expect(evict).toHaveBeenCalledWith('b');
+});

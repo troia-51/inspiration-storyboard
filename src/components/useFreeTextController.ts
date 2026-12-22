@@ -6,7 +6,7 @@ import {
 } from '../core/freeText';
 import { DEFAULT_FREE_TEXT_COLOR, DEFAULT_FREE_TEXT_FONT_SIZE, type CanvasTextItem } from '../core/types';
 import type { ToolMode } from '../core/workspaceOverlay';
-import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
+import { isEventOwnedByShell, isInteractiveKeyTarget } from './workspaceEvents';
 
 export interface FreeTextControllerHandle {
   beginCreateAt: (worldPt: readonly [number, number], color?: string) => void;
@@ -25,11 +25,12 @@ export interface FreeTextControllerOptions {
   overlayOpen: boolean;
   getShellElement: () => HTMLElement | null;
   clientToWorldExact: (clientX: number, clientY: number) => [number, number];
-  onAddText: (input: Omit<CanvasTextItem, 'id'>) => CanvasTextItem | null;
-  onUpdateText: (id: string, patch: { text?: string; color?: string }, label?: string) => void;
+  getLiveText?: (boardId: string, id: string) => CanvasTextItem | undefined;
+  onAddText: (input: Omit<CanvasTextItem, 'id'>, boardIdOverride?: string) => CanvasTextItem | null;
+  onUpdateText: (id: string, patch: { text?: string; color?: string }, label?: string, boardIdOverride?: string) => void;
   onMoveText: (id: string, x: number, y: number) => void;
   onResizeText: (id: string, next: Pick<CanvasTextItem, 'x' | 'y' | 'fontSize'>) => void;
-  onDeleteText: (id: string) => void;
+  onDeleteText: (id: string, boardIdOverride?: string) => void;
   onStartCreate?: () => void;
   onSelectFreeText?: () => void;
 }
@@ -39,10 +40,11 @@ const idle: FreeTextInteraction = { mode: 'idle' };
 
 export function useFreeTextController({
   boardId, texts, editable, effectiveTool, overlayOpen, getShellElement, clientToWorldExact,
-  onAddText, onUpdateText, onMoveText, onResizeText, onDeleteText, onStartCreate, onSelectFreeText,
+  getLiveText, onAddText, onUpdateText, onMoveText, onResizeText, onDeleteText, onStartCreate, onSelectFreeText,
 }: FreeTextControllerOptions) {
   const [interaction, renderInteraction] = useState<FreeTextInteraction>(idle);
   const interactionRef = useRef<FreeTextInteraction>(idle);
+  const boardTextsRef = useRef(texts);
   const effectiveToolRef = useRef(effectiveTool);
   effectiveToolRef.current = effectiveTool;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -83,14 +85,30 @@ export function useFreeTextController({
     const { id, x, y, fontSize, color, initialText, draft, isNew } = current;
     const text = normalizeFreeTextContent(latestRawValue ?? textareaRef.current?.value ?? draft);
     setInteraction(idle);
-    if (isNew) {
-      const created = text ? onAddText({ x, y, fontSize, color, text }) : null;
-      if (created && effectiveToolRef.current === 'select') setInteraction({ mode: 'selected', id: created.id });
-    } else if (!text) {
-      onDeleteText(id);
-    } else {
-      if (text !== initialText) onUpdateText(id, { text }, 'Edited canvas text');
-      if (effectiveToolRef.current === 'select') setInteraction({ mode: 'selected', id });
+    const switching = current.boardId !== boardId;
+    const live = isNew ? undefined : getLiveText
+      ? getLiveText(current.boardId, id)
+      : boardTextsRef.current.find(item => item.id === id);
+    const liveText = live && normalizeFreeTextContent(live.text);
+    let selectedId = live?.id;
+    if (text !== initialText && text !== liveText) {
+      if (isNew || liveText !== initialText) {
+        // A peer changed or removed the original. Keep an edited draft as a separate item.
+        if (text) {
+          const top = live ? roundCoordinate(live.y + estimateFreeTextBounds(live).height + 8) : y;
+          selectedId = onAddText({ x, y: top, fontSize, color, text }, current.boardId)?.id;
+        }
+      } else if (!text) {
+        onDeleteText(id, current.boardId);
+        selectedId = undefined;
+      } else if (switching) {
+        onUpdateText(id, { text }, 'Edited canvas text', current.boardId);
+      } else {
+        onUpdateText(id, { text }, 'Edited canvas text');
+      }
+    }
+    if (!switching && selectedId && effectiveToolRef.current === 'select') {
+      setInteraction({ mode: 'selected', id: selectedId });
     }
   }
 
@@ -123,7 +141,7 @@ export function useFreeTextController({
     onSelectFreeText?.();
     onStartCreate?.();
     setInteraction({
-      mode: 'editing', id: `__draft__-${++draftSeqRef.current}`, isNew: true,
+      mode: 'editing', boardId, id: `__draft__-${++draftSeqRef.current}`, isNew: true,
       x: roundCoordinate(x), y: roundCoordinate(y - (DEFAULT_FREE_TEXT_FONT_SIZE * FREE_TEXT_LINE_HEIGHT) / 2),
       fontSize: DEFAULT_FREE_TEXT_FONT_SIZE, color, initialText: '', draft: '',
     });
@@ -133,9 +151,10 @@ export function useFreeTextController({
     abortGesture();
     commitEdit();
     callbacksRef.current.onSelectFreeText?.();
+    const text = normalizeFreeTextContent(item.text);
     setInteraction({
-      mode: 'editing', id: item.id, isNew: false, x: item.x, y: item.y, fontSize: item.fontSize,
-      color: item.color ?? DEFAULT_FREE_TEXT_COLOR, initialText: item.text, draft: item.text,
+      mode: 'editing', boardId, id: item.id, isNew: false, x: item.x, y: item.y, fontSize: item.fontSize,
+      color: item.color ?? DEFAULT_FREE_TEXT_COLOR, initialText: text, draft: text,
     });
   }
 
@@ -208,6 +227,7 @@ export function useFreeTextController({
     };
     const onEnd = (event: globalThis.PointerEvent) => {
       if (event.pointerId !== pointerId) return;
+      onMove(event);
       const current = interactionRef.current;
       abortGesture();
       if (current.mode === 'dragging' && current.moved) {
@@ -300,9 +320,15 @@ export function useFreeTextController({
   }
 
   useLayoutEffect(() => {
+    const current = interactionRef.current;
+    if (current.mode === 'editing' && current.boardId !== boardId) commitEdit();
     setInteraction(idle);
     return () => cleanupGestureRef.current?.();
   }, [boardId, enabled]);
+
+  useLayoutEffect(() => {
+    boardTextsRef.current = texts;
+  }, [texts]);
 
   useLayoutEffect(() => {
     if (effectiveTool !== 'select' && interaction.mode !== 'editing' && interaction.mode !== 'idle') {
@@ -320,7 +346,7 @@ export function useFreeTextController({
     }
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       const shell = callbacksRef.current.getShellElement();
-      if (!isEventOwnedByShell(shell, e) || isEditingTarget(e.target) || shell?.querySelector('.sb-hose-ctx-menu') ||
+      if (!isEventOwnedByShell(shell, e) || isInteractiveKeyTarget(e.target, shell) || shell?.querySelector('.sb-hose-ctx-menu') ||
           e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault();

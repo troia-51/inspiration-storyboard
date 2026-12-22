@@ -134,12 +134,21 @@ function findRowStartX(parentId: string, children: readonly string[], boxes: Box
 }
 
 export function attachChildToParent(board: BoardDocument, parentId: string, childId: string,
-  boxes: Boxes): BoardDocument {
+  measurements: Boxes): BoardDocument {
+  // A peer save can update the board before React paints the new coordinates.
+  // Keep the measured heights and the dragged child's release point for row ordering.
+  const nodes = new Map([...board.items, ...board.aiNotes, ...board.judgmentNotes].map(node => [node.id, node]));
+  if (!nodes.has(parentId) || !nodes.has(childId)) return board;
+  const boxes: Record<string, EdgeNodeBox> = Object.assign(Object.create(null), measurements);
+  for (const [id, node] of nodes) {
+    const measured = boxFor(measurements, id);
+    if (!measured) continue;
+    const { x, y } = id === childId && !isNodePinned(node) ? measured : node;
+    boxes[id] = { ...measured, x, y, width: node.width };
+  }
   const parent = boxFor(boxes, parentId);
   const child = boxFor(boxes, childId);
   if (parentId === childId || !parent || !child) return board;
-  const nodes = new Map([...board.items, ...board.aiNotes, ...board.judgmentNotes].map(node => [node.id, node]));
-  if (!nodes.has(parentId) || !nodes.has(childId)) return board;
 
   const outgoing = outgoingEdges(board);
   if (reaches(outgoing, childId, parentId)) return board;

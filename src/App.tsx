@@ -35,7 +35,7 @@ import {
   type WorkspaceUndoEntry,
 } from './core/undoHistory';
 import { formatHoseToastMessage, loadAllRubberHoseControls } from './core/rubberHoseBridge';
-import { attachChildToParent, wouldCreateCycle } from './core/reparenting';
+import { attachChildToParent, isNodePinned, resolveNodeDragPolicy, wouldCreateCycle } from './core/reparenting';
 import {
   addAINote,
   addConnection,
@@ -87,7 +87,7 @@ import {
 } from './core/workspaceOverlay';
 import { StoryboardCanvas, type CanvasActions } from './components/StoryboardCanvas';
 import { fileToDataUrl, useCanvasPaste } from './components/useCanvasPaste';
-import { isEditingTarget, isEventOwnedByShell } from './components/workspaceEvents';
+import { isEditingTarget, isEventOwnedByShell, registerWorkspaceShell } from './components/workspaceEvents';
 import { EvidenceDrawer } from './components/EvidenceDrawer';
 import type { CopiedAINote } from './components/NoteContextMenu';
 import { NoteInspector } from './components/NoteInspector';
@@ -140,13 +140,10 @@ export function uniqueBoardSlug(input: string, existingIdsOrSlugs: Iterable<stri
   }
 }
 
-function boardHasNode(board: BoardDocument | null, nodeId: string): boolean {
-  if (!board) return false;
-  return (
-    board.items.some(i => i.id === nodeId) ||
-    board.aiNotes.some(n => n.id === nodeId) ||
-    board.judgmentNotes.some(n => n.id === nodeId)
-  );
+function findBoardNode(board: BoardDocument | null | undefined, nodeId: string) {
+  return board?.items.find(item => item.id === nodeId) ??
+    board?.aiNotes.find(note => note.id === nodeId) ??
+    board?.judgmentNotes.find(note => note.id === nodeId);
 }
 
 function findFreeNotePosition(
@@ -177,6 +174,7 @@ export interface AppProps {
   resolveInitialBoardId?: () => string | undefined;
   onActiveBoardChange?: (boardId: string) => void;
   onRegisterFlush?: (flush: () => Promise<void>) => void;
+  subscribeRefresh?: (refresh: () => void) => () => void;
   rubberHoseBasePath?: string;
   resolveRubberHoseUrl?: (name: string) => string;
   disableHashSync?: boolean;
@@ -199,6 +197,7 @@ export const App: React.FC<AppProps> = ({
   resolveInitialBoardId,
   onActiveBoardChange,
   onRegisterFlush,
+  subscribeRefresh,
   rubberHoseBasePath,
   resolveRubberHoseUrl,
   disableHashSync = false,
@@ -409,24 +408,37 @@ export const App: React.FC<AppProps> = ({
       setActiveBoardId(id);
       if (id && !disableHashSync) setMobileLinkedBoard(prev => ({ boardId: linkedId, seq: prev.seq + 1 }));
     };
+    let refreshGeneration = 0;
+    const refresh = () => {
+      const boardId = activeBoardIdRef.current;
+      if (!boardId || !adapter.revalidateWorkspace) return;
+      const revision = boardRevisionRef.current.get(boardId);
+      const generation = ++refreshGeneration;
+      // A completed save leaves a revision behind. Only pending work or a
+      // change during the read prevents this pane adopting the disk version.
+      const clean = () => alive && generation === refreshGeneration && adapterRef.current === adapter &&
+        activeBoardIdRef.current === boardId && boardRevisionRef.current.get(boardId) === revision &&
+        !pendingBoardRef.current.has(boardId) && !inFlightSaveRef.current.has(boardId) &&
+        !saveTimersRef.current.has(boardId) && !boardQueueRef.current.has(boardId) &&
+        !deletedBoardRef.current.has(boardId) &&
+        !appShellRef.current?.querySelector('[data-free-text-editor], .sb-edge-input');
+      if (!clean()) return;
+      cancel?.();
+      cancel = afterPaint(() => {
+        void adapter.revalidateWorkspace?.(clean).then(fresh => {
+          if (!fresh?.changed || !clean() || fresh.commit?.() === false) return;
+          canvasActionsRef.current?.evictBoardCache(boardId);
+          applyWorkspace(fresh.workspace);
+        }).catch(error => {
+          if (clean()) setStatusMsg(error instanceof Error ? error.message : 'Failed to refresh storyboard');
+        });
+      });
+    };
     if (cached) {
       applyWorkspace(cached);
-      const boardId = activeBoardIdRef.current;
       // If the native preload finished before React ran, the cache already
       // contains a fresh vault.read from this very open.
-      if (!initial?.initialLoad && adapter.revalidateWorkspace && boardId) {
-        const clean = () => alive && adapterRef.current === adapter && (boardRevisionRef.current.get(boardId) ?? 0) === 0 &&
-          !saveTimersRef.current.has(boardId);
-        cancel = afterPaint(() => {
-          void adapter.revalidateWorkspace?.(clean).then(fresh => {
-            if (!fresh?.changed || !clean() || fresh.commit?.() === false) return;
-            canvasActionsRef.current?.evictBoardCache(boardId);
-            applyWorkspace(fresh.workspace);
-          }).catch(error => {
-            if (alive) setStatusMsg(error instanceof Error ? error.message : 'Failed to refresh storyboard');
-          });
-        });
-      }
+      if (!initial?.initialLoad) refresh();
     } else {
       activeBoardIdRef.current = null;
       setWorkspace(null);
@@ -436,11 +448,13 @@ export const App: React.FC<AppProps> = ({
         setLoadError(err instanceof Error ? err.message : 'Failed to load workspace');
       });
     }
+    const unsubscribe = subscribeRefresh?.(refresh);
     return () => {
       alive = false;
       cancel?.();
+      unsubscribe?.();
     };
-  }, [adapter, disableHashSync]);
+  }, [adapter, disableHashSync, subscribeRefresh]);
 
   useEffect(() => {
     if (disableHashSync || typeof window === 'undefined') return;
@@ -458,6 +472,7 @@ export const App: React.FC<AppProps> = ({
 
       boardIntentSeqRef.current += 1;
       if (target.id === activeBoardIdRef.current) return;
+      canvasActionsRef.current?.flushFreeTextDraft();
       activeBoardIdRef.current = target.id;
       setDragPreview(null);
       setActiveBoardId(target.id);
@@ -899,7 +914,7 @@ export const App: React.FC<AppProps> = ({
   const interaction = useMemo(() => {
     if (!workspace) return rawInteraction;
     const base = reconcileInteractionState(rawInteraction, workspace.boards, editable);
-    if (base.connectFromId !== null && !boardHasNode(activeBoard, base.connectFromId)) {
+    if (base.connectFromId !== null && !findBoardNode(activeBoard, base.connectFromId)) {
       return { ...base, connectFromId: null };
     }
     return base;
@@ -1536,6 +1551,12 @@ export const App: React.FC<AppProps> = ({
     },
     [activeBoardId, editable, mutateBoardById],
   );
+
+  const shellMounted = !!workspace && !loadError;
+  useLayoutEffect(() => {
+    const shell = appShellRef.current;
+    if (shell) return registerWorkspaceShell(shell);
+  }, [shellMounted, isMobile]);
 
   // Global studio keyboard shortcuts (desktop + mobile Escape) driven by pure resolveCanvasShortcut
   useEffect(() => {
@@ -2244,6 +2265,10 @@ export const App: React.FC<AppProps> = ({
     );
   }
 
+  const clearDragPreview = (nodeId: string, boardId: string) => {
+    setDragPreview(prev => prev?.boardId === boardId && prev.nodeId === nodeId ? null : prev);
+  };
+
   const removeNode = (board: BoardDocument, id: string) => {
     if (!editable) return;
     const kind = board.items.some(item => item.id === id) ? 'card' : 'note';
@@ -2489,22 +2514,23 @@ export const App: React.FC<AppProps> = ({
               dispatchInteraction({ type: 'CLOSE_OVERLAY' });
             }
           }}
+          onClearDragPreview={clearDragPreview}
           onMoveNode={(nodeId, x, y, commit, boardIdOverride) => {
             const targetBoardId = boardIdOverride ?? displayedActiveBoard.id;
             if (!commit) {
               setDragPreview({ boardId: targetBoardId, nodeId, x, y });
               return;
             }
-            setDragPreview(prev => (prev && prev.boardId === targetBoardId && prev.nodeId === nodeId ? null : prev));
-            const committedBoard = workspaceRef.current?.boards.find(b => b.id === targetBoardId);
-            const committedNode = committedBoard
-              ? [...committedBoard.items, ...committedBoard.aiNotes, ...committedBoard.judgmentNotes].find(
-                  n => n.id === nodeId,
-                )
-              : null;
-            if (committedNode && committedNode.x === x && committedNode.y === y) {
-              return;
-            }
+            clearDragPreview(nodeId, targetBoardId);
+            const current = workspaceRef.current;
+            const live = findBoardNode(current?.boards.find(b => b.id === targetBoardId), nodeId);
+            if (!live || (live.x === x && live.y === y) || activeBoardIdRef.current !== targetBoardId) return;
+            // The pointerdown callback captures the board that admitted the gesture.
+            // A card already pinned then could only be dragged with Alt.
+            const start = findBoardNode(displayedActiveBoard, nodeId);
+            if (!start || resolveNodeDragPolicy(live, {
+              editable: current?.mode === 'local', altKey: isNodePinned(start),
+            }).mode === 'locked') return;
             mutateBoardById(targetBoardId, b => moveNode(b, nodeId, x, y), true, 'Moved card');
           }}
           onTranslateSelection={(target, dx, dy, boardIdOverride) => {
@@ -2515,8 +2541,12 @@ export const App: React.FC<AppProps> = ({
             const targetBoardId = boardIdOverride ?? displayedActiveBoard.id;
             const current = workspaceRef.current;
             const liveBoard = current?.boards.find(b => b.id === targetBoardId);
-            setDragPreview(null);
-            if (!liveBoard || wouldCreateCycle(liveBoard, parentId, childId)) {
+            clearDragPreview(childId, targetBoardId);
+            if (!liveBoard || activeBoardIdRef.current !== targetBoardId || !findBoardNode(liveBoard, parentId)) return false;
+            const child = findBoardNode(liveBoard, childId);
+            const policy = child && resolveNodeDragPolicy(child, { editable: current?.mode === 'local', altKey: false });
+            if (!policy || policy.mode === 'locked' || !policy.allowReparent) return false;
+            if (wouldCreateCycle(liveBoard, parentId, childId)) {
               popToast('Cannot create a loop!');
               return false;
             }
@@ -2533,12 +2563,14 @@ export const App: React.FC<AppProps> = ({
             mutateActiveBoard(b => addConnection(b, fromId, toId, label, 'curved'), true, 'Added connection');
             popToast('Connected with curve!');
           }}
-          onUpdateConnectionLabel={(connId, label) =>
-            mutateActiveBoard(b => updateConnectionLabel(b, connId, label), true, 'Edited link label')
-          }
-          onUpdateConnectionBend={(connId, bend) =>
-            mutateActiveBoard(b => updateConnectionBend(b, connId, bend), true, 'Adjusted arrow curve')
-          }
+          onUpdateConnectionLabel={(connId, label, boardId = displayedActiveBoard.id) => {
+            if (boardId !== activeBoardIdRef.current) return;
+            mutateBoardById(boardId, b => updateConnectionLabel(b, connId, label), true, 'Edited link label');
+          }}
+          onUpdateConnectionBend={(connId, bend, boardId = displayedActiveBoard.id) => {
+            if (boardId !== activeBoardIdRef.current) return;
+            mutateBoardById(boardId, b => updateConnectionBend(b, connId, bend), true, 'Adjusted arrow curve');
+          }}
           onDeleteConnection={connId => {
             appShellRef.current?.focus?.({ preventScroll: true });
             mutateBoardById(displayedActiveBoard.id, b => deleteConnection(b, connId), true,
@@ -2552,17 +2584,18 @@ export const App: React.FC<AppProps> = ({
           }
           onDeleteNode={nodeId => removeNode(displayedActiveBoard, nodeId)}
           onDemoteItem={itemId => returnCardToInbox(displayedActiveBoard, itemId)}
-          onAddFreeText={input => {
+          getLiveText={(boardId, id) => workspaceRef.current?.boards.find(b => b.id === boardId)?.texts?.find(t => t.id === id)}
+          onAddFreeText={(input, boardIdOverride = displayedActiveBoard.id) => {
             let created: CanvasTextItem | null = null;
-            mutateBoardById(displayedActiveBoard.id, b => {
+            mutateBoardById(boardIdOverride, b => {
               const result = addFreeText(b, input);
               created = result.item;
               return result.board;
             }, true, 'Added canvas text');
             return created;
           }}
-          onUpdateFreeText={(id, patch, label) =>
-            mutateBoardById(displayedActiveBoard.id, b => updateFreeText(b, id, patch), true, label ?? 'Edited canvas text')
+          onUpdateFreeText={(id, patch, label, boardIdOverride = displayedActiveBoard.id) =>
+            mutateBoardById(boardIdOverride, b => updateFreeText(b, id, patch), true, label ?? 'Edited canvas text')
           }
           onMoveFreeText={(id, x, y) =>
             mutateBoardById(displayedActiveBoard.id, b => moveFreeText(b, id, x, y), true, 'Moved canvas text')
@@ -2570,8 +2603,8 @@ export const App: React.FC<AppProps> = ({
           onResizeFreeText={(id, next) =>
             mutateBoardById(displayedActiveBoard.id, b => resizeFreeText(b, id, next), true, 'Resized canvas text')
           }
-          onDeleteFreeText={id => {
-            mutateBoardById(displayedActiveBoard.id, b => deleteFreeText(b, id), true, { kind: 'text', id });
+          onDeleteFreeText={(id, boardIdOverride = displayedActiveBoard.id) => {
+            mutateBoardById(boardIdOverride, b => deleteFreeText(b, id), true, { kind: 'text', id });
             popToast('Removed canvas text · ⌘Z to undo');
           }}
           onAddStroke={(points, opts) => {
