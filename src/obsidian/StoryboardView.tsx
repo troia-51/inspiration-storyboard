@@ -27,6 +27,9 @@ export class StoryboardView extends FileView {
   private readonly rubberHoseBasePath: string;
   private readonly resolveRubberHoseUrl?: (name: string) => string;
   private adapter: ReturnType<typeof createObsidianVaultAdapter> | null = null;
+  private flushAll?: () => Promise<void>;
+  private readonly pendingFlushes = new Set<Promise<void>>();
+  private readonly pendingFlushByPath = new Map<string, Promise<void>>();
   private initialLoad?: Promise<WorkspaceState>;
   private openingSize?: { width: number; height: number };
   private mountedKey: string | null = null;
@@ -127,12 +130,30 @@ export class StoryboardView extends FileView {
     if (switchingFile) {
       this.boardId = undefined;
     }
-    if (!this.closed) {
-      this.mountApp();
-    }
+    const pending = this.pendingFlushByPath.get(file.path);
+    if (pending) await pending;
+    if (this.closed || this.file !== file) return;
+    this.mountApp();
   }
 
-  async onUnloadFile(_file: TFile): Promise<void> {
+  // A different file can open immediately. Reopening this path and closing the leaf must wait.
+  private startFlush(path: string | undefined): void {
+    const flush = this.flushAll?.();
+    this.flushAll = undefined;
+    if (!flush) return;
+
+    this.pendingFlushes.add(flush);
+    if (path) this.pendingFlushByPath.set(path, flush);
+    void flush.finally(() => {
+      this.pendingFlushes.delete(flush);
+      if (path && this.pendingFlushByPath.get(path) === flush) {
+        this.pendingFlushByPath.delete(path);
+      }
+    }).catch(() => {});
+  }
+
+  async onUnloadFile(file: TFile): Promise<void> {
+    this.startFlush(file.path);
     this.requestedFileCorrupt = null;
     this.corruptNotice = null;
   }
@@ -174,10 +195,13 @@ export class StoryboardView extends FileView {
   async onClose(): Promise<void> {
     this.closed = true;
     this.setStateGen += 1;
+    this.startFlush(this.getCurrentFilePath());
+    await Promise.allSettled([...this.pendingFlushes]);
     if (this.root) {
       this.root.unmount();
       this.root = null;
     }
+    this.adapter?.dispose();
     this.adapter = null;
     this.initialLoad = undefined;
     this.openingSize = undefined;
@@ -244,6 +268,7 @@ export class StoryboardView extends FileView {
         }
       },
     });
+    this.adapter?.dispose();
     this.adapter = adapter;
     this.initialLoad = undefined;
     if (isSingleFile && !adapter.peekCachedWorkspace()) {
@@ -324,6 +349,7 @@ export class StoryboardView extends FileView {
         initialFilePath={requestedPath}
         resolveInitialBoardId={resolveInitialBoardId}
         onActiveBoardChange={this.handleActiveBoardChange}
+        onRegisterFlush={flush => { this.flushAll = flush; }}
         rubberHoseBasePath={this.rubberHoseBasePath}
         resolveRubberHoseUrl={this.resolveRubberHoseUrl}
         disableHashSync

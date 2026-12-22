@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import * as rubberHose from '../src/core/rubberHoseBridge';
 import {
-  addVaultLinkItem, demoteBoardItemToInbox, moveNode, promoteInboxItemToBoard, updateJudgmentNote,
+  addVaultLinkItem, deleteNode, demoteBoardItemToInbox, moveNode, promoteInboxItemToBoard, updateJudgmentNote,
 } from '../src/core/store';
 import { StoryboardBoardCache } from '../src/core/storyboardBoardCache';
 import { parseBoardFromMarkdown, serializeAndValidateBoardToMarkdown } from '../src/core/storyboardMarkdown';
@@ -250,6 +250,29 @@ describe('Wave 2 · board saves and Inbox actions in a pane', () => {
     expect(state(), 'after moving the caption').toEqual(expected);
   });
 
+  it.each(['pending', 'queued'])('P0-06 · Demote retries a superseded flush with a newer %s save', async newer => {
+    const vault = memoryVault(alphaPath, alpha());
+    const adapter = vault.pane();
+    const demote = vi.spyOn(adapter, 'demoteToInbox');
+    await mount(adapter);
+    const write = pauseNextWrite(vault.host);
+    await editNote('FIRST');
+    await advance(380);
+    await write.entered;
+    await editNote('SUPERSEDED');
+    await click('[data-source-peel="card"]');
+    await editNote('LATEST');
+    if (newer === 'queued') await advance(380);
+    expect(demote).not.toHaveBeenCalled();
+    await act(async () => write.release());
+
+    expect(demote).toHaveBeenCalledTimes(1);
+    expect(read(vault).board.judgmentNotes[0].text).toBe('LATEST');
+    expect(read(vault).board.items).toEqual([]);
+    expect(ids(vault.host.getSettings().inbox)).toEqual(['card']);
+    expect(hasCard()).toBe(false);
+  });
+
   it('P0-07 · rolls back a failed demotion including Undo and keeps the card on the next save', async () => {
     const vault = memoryVault(alphaPath, alpha());
     await mount(vault.pane());
@@ -304,15 +327,47 @@ describe('Wave 2 · board saves and Inbox actions in a pane', () => {
     expect(hasCard()).toBe(false);
   });
 
+  it.each([
+    { action: 'Promote', cards: ['c', 'pin'], inbox: [] },
+    { action: 'Demote', cards: [], inbox: ['c'] },
+    { action: 'Undo Demote', cards: ['c'], inbox: [] },
+  ])('P0-10 · $action keeps a peer note and a concurrent deletion without texts or strokes', async ({ action, cards, inbox }) => {
+    const seed = boardB();
+    seed.items.push({ ...boardWithIds('card').items[0], x: 360, vaultLink: { path: 'a.md' } });
+    const vault = memoryVault(bPath, seed, action === 'Promote' ? [pin()] : []);
+    await mount(vault.pane());
+    if (action === 'Undo Demote') await click('[data-source-peel="c"]');
+    const peer = updateJudgmentNote(read(vault, bPath).board, 'n', 'PEER_NOTE');
+    vault.files.set(bPath, serializeAndValidateBoardToMarkdown(peer));
+    expect(noteText()).toBe('zero');
+    const write = pauseNextWrite(vault.host);
+    if (action === 'Promote') await promotePin();
+    else if (action === 'Demote') await click('[data-source-peel="c"]');
+    else await undo();
+    await write.entered;
+    if (action === 'Promote') await key('Escape');
+    await click('[data-source-peel="card"]');
+    expect(hasCard()).toBe(false);
+    await act(async () => write.release());
+    await advance(440);
+
+    const { board } = read(vault, bPath);
+    expect(ids(board.items)).toEqual(cards);
+    expect(ids(vault.host.getSettings().inbox)).toEqual(inbox);
+    expect(board.judgmentNotes[0].text).toBe('PEER_NOTE');
+    expect(noteText()).toBe('PEER_NOTE');
+  });
+
   // Open the view registered by onload so each new pane gets a real adapter
   // backed by the same plugin-created Vault host.
   async function loadPlugin(vault: Vault, path: string) {
-    const file = Object.assign(new TFile(), { path, extension: 'md' });
+    const files = new Map([...vault.files.keys()].map(name =>
+      [name, Object.assign(new TFile(), { path: name, extension: 'md' })]));
     const app = {
       workspace: { on: vi.fn() },
       vault: {
         configDir: '.obsidian', adapter: { getResourcePath: (name: string) => name },
-        getAbstractFileByPath: (name: string) => name === path ? file : null,
+        getAbstractFileByPath: (name: string) => files.get(name) ?? null,
         read: (target: TFile) => vault.host.readFile(target),
         process: (target: TFile, update: (raw: string) => string) => vault.host.processFile(target, update),
       },
@@ -335,12 +390,12 @@ describe('Wave 2 · board saves and Inbox actions in a pane', () => {
       view = pane;
       await act(async () => {
         await pane.onOpen();
-        await pane.onLoadFile(file);
+        await pane.onLoadFile(files.get(path)!);
       });
       await advance(100);
       return pane;
     };
-    return { plugin, open };
+    return { plugin, open, files };
   }
 
   it('P0-11 · persists both a demotion and a folder change made during saveData', async () => {
@@ -418,6 +473,60 @@ describe('Wave 2 · board saves and Inbox actions in a pane', () => {
     });
     expect(read(vault).board.judgmentNotes[0].text, 'eventual write').toBe('UNSAVED_DRAFT');
     expect(await atClose, 'disk when onClose resolved').toBe('UNSAVED_DRAFT');
+  });
+
+  it.each(['close', 'reopen after EIO'])('P0-13 · switches to B immediately but waits for A on %s', async action => {
+    const vault = memoryVault(alphaPath, alpha('A'));
+    vault.files.set(bPath, serializeAndValidateBoardToMarkdown(boardB()));
+    const { open, files } = await loadPlugin(vault, alphaPath);
+    const pane = await open();
+    await editNote('UNSAVED_DRAFT');
+    const write = pauseNextWrite(vault.host, action === 'close' ? undefined : new Error('EIO'));
+    const fileA = files.get(alphaPath)!;
+    const fileB = files.get(bPath)!;
+    let switching!: Promise<void>;
+    await act(async () => {
+      switching = pane.onUnloadFile(fileA).then(() => pane.onLoadFile(fileB));
+    });
+    await write.entered;
+    await advance(100);
+    const diskNotes = () => [alphaPath, bPath].map(path => read(vault, path).board.judgmentNotes[0].text);
+    let finishing!: Promise<void>;
+    let diskAtFinish: string[] | undefined;
+    try {
+      expect(pane.getCurrentFilePath()).toBe(bPath);
+      expect(noteText()).toBe('zero');
+      expect(diskNotes()).toEqual(['A', 'zero']);
+      await switching;
+
+      if (action === 'close') await editNote('B_DRAFT');
+      await act(async () => {
+        if (action === 'close') {
+          finishing = pane.onClose();
+          view = undefined;
+        } else {
+          await pane.onUnloadFile(fileB);
+          finishing = pane.onLoadFile(fileA);
+        }
+        finishing = finishing.then(() => { diskAtFinish = diskNotes(); });
+      });
+      expect(diskAtFinish, 'A is still writing').toBeUndefined();
+    } finally {
+      await act(async () => {
+        write.release();
+        await switching;
+        await finishing;
+      });
+    }
+
+    if (action === 'close') {
+      expect(diskAtFinish).toEqual(['UNSAVED_DRAFT', 'B_DRAFT']);
+    } else {
+      expect(diskAtFinish).toEqual(['A', 'zero']);
+      await advance(100);
+      expect(pane.getCurrentFilePath()).toBe(alphaPath);
+      expect(noteText()).toBe('UNSAVED_DRAFT');
+    }
   });
 
   it('P0-13 · a new StoryboardView can recover the draft after a close-time write failure', async () => {
@@ -613,6 +722,43 @@ describe('Wave 2 · durable Inbox transfers', () => {
 });
 
 describe('Wave 2 · pane baselines and file paths', () => {
+  it('P0-23 · deleteNode retains each untouched collection for subsequent edits', () => {
+    const board = boardB();
+    const withoutCard = deleteNode(board, 'c');
+    expect(withoutCard.items).toEqual([]);
+    expect(withoutCard.aiNotes).toBe(board.aiNotes);
+    expect(withoutCard.judgmentNotes).toBe(board.judgmentNotes);
+    expect(withoutCard.connections).toBe(board.connections);
+    const withoutNote = deleteNode(board, 'n');
+    expect(withoutNote.items).toBe(board.items);
+    expect(withoutNote.judgmentNotes).toEqual([]);
+  });
+
+  it('P0-23 · a deletion that changes all four collections keeps its original baseline across reload', async () => {
+    const seed = boardB();
+    seed.aiNotes.push({
+      id: 'ai', sourceItemId: 'c', x: 100, y: 400, width: 300,
+      breakdown: { sourceKind: 'other', keyTakeaway: 'Idea', tradeoff: '', whenToUse: '' },
+    });
+    seed.judgmentNotes.push({ ...note, id: 'linked', sourceItemId: 'c' });
+    seed.connections.push({ id: 'edge', fromId: 'c', toId: 'ai' });
+    const vault = memoryVault(bPath, seed);
+    const adapter = singlePane(vault);
+    const [initial] = (await adapter.loadWorkspace()).boards;
+    const draft = deleteNode(initial, 'c');
+    expect(draft.judgmentNotes[0]).toBe(initial.judgmentNotes[0]);
+    const remote = updateJudgmentNote(read(vault, bPath).board, 'n', 'REMOTE_EDIT');
+    vault.files.set(bPath, serializeAndValidateBoardToMarkdown(remote));
+    await adapter.loadWorkspace();
+    await adapter.saveBoard(draft);
+    const { board } = read(vault, bPath);
+    expect(board.items).toEqual([]);
+    expect(board.connections).toEqual([]);
+    expect(board.aiNotes[0].sourceItemId).toBeUndefined();
+    expect(board.judgmentNotes[1].sourceItemId).toBeUndefined();
+    expect(board.judgmentNotes[0].text).toBe('REMOTE_EDIT');
+  });
+
   it('P0-23 · reloading cannot make a stale move overwrite a remote note', async () => {
     const vault = memoryVault(bPath, boardB());
     const adapter = singlePane(vault);
@@ -686,5 +832,30 @@ describe('Wave 2 · pane baselines and file paths', () => {
     await expect(adapter.saveBoard(moveNode(board, 'c', 33, 2))).resolves.toMatchObject({ id: 'b' });
     expect(read(vault, movedPath).board.items).toMatchObject([{ id: 'c', x: 33, y: 2 }]);
     expect(vault.files.has(bPath)).toBe(false);
+  });
+
+  it('P1-22 · the fresh listing keeps D at the path vacated by B in the first pass', async () => {
+    const vault = memoryVault(bPath, boardB());
+    const cPath = 'Storyboard/C.storyboard.md';
+    const dPath = 'Storyboard/D.storyboard.md';
+    vault.files.set(dPath, serializeAndValidateBoardToMarkdown({
+      ...boardWithIds('card'), id: 'd', slug: 'd', title: 'D',
+    }));
+    const adapter = vault.pane();
+    const readFile = vault.host.readFile;
+    vault.host.readFile = async file => {
+      const raw = await readFile(file);
+      if (file.path === dPath) {
+        await vault.host.renameFile!({ path: bPath }, cPath);
+        await vault.host.renameFile!({ path: dPath }, bPath);
+      }
+      return raw;
+    };
+    const { boards } = await adapter.loadWorkspace();
+    expect(adapter.getBoardFilePath('b')).toBe(cPath);
+    expect(adapter.getBoardFilePath('d')).toBe(bPath);
+    await adapter.saveBoard(moveNode(boards.find(board => board.id === 'd')!, 'card', 42, 3));
+    expect(read(vault, bPath).board.items).toMatchObject([{ id: 'card', x: 42, y: 3 }]);
+    expect(read(vault, cPath).board).toEqual(boardB());
   });
 });

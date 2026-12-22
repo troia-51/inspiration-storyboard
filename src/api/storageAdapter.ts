@@ -15,7 +15,14 @@ export interface PasteImageInput {
 export interface WorkspaceAdapter {
   loadWorkspace(): Promise<WorkspaceState>;
   peekCachedWorkspace?(): WorkspaceState | null;
-  revalidateWorkspace?(canApply?: () => boolean): Promise<{ changed: boolean; workspace: WorkspaceState } | null>;
+  revalidateWorkspace?(canApply?: () => boolean): Promise<{
+    changed: boolean;
+    workspace: WorkspaceState;
+    /** Adopt a verified disk baseline only when the pane adopts its workspace. */
+    commit?: () => boolean;
+  } | null>;
+  getPendingBoard?(board: BoardDocument): { board: BoardDocument; recovered: boolean } | undefined;
+  keepPendingDraft?(board: BoardDocument): void;
   preloadWorkspace?(): Promise<WorkspaceState>;
   getLayoutCache?(): BoardLayoutCache | null;
   saveBoard(board: BoardDocument): Promise<BoardDocument>;
@@ -35,8 +42,12 @@ export interface WorkspaceAdapter {
   captureUrl(url: string): Promise<InboxItem>;
   pasteImage(input: PasteImageInput): Promise<InboxItem>;
   deleteInboxItem(id: string): Promise<void>;
-  promoteInbox(id: string, boardId: string, x: number, y: number): Promise<{ board: BoardDocument; inbox: InboxItem[] }>;
-  demoteToInbox?(itemId: string, boardId: string): Promise<{ board: BoardDocument; inbox: InboxItem[] }>;
+  promoteInbox(id: string, boardId: string, x: number, y: number, restore?: {
+    before: BoardDocument; itemId: string; restored: BoardDocument; inbox: InboxItem[];
+  }): Promise<{ board: BoardDocument; inbox: InboxItem[]; inboxRetained?: boolean }>;
+  demoteToInbox?(itemId: string, boardId: string): Promise<{
+    board: BoardDocument; inbox: InboxItem[]; before?: BoardDocument; inboxItemId?: string;
+  }>;
   resolveAssetUrl?(assetPath: string): string;
   openAsMarkdown?(boardId: string): void;
   /** Whether to show public/draft publishing controls (web static export only; false in local Obsidian vaults). */
@@ -71,7 +82,23 @@ export const defaultWebAdapter: WorkspaceAdapter = {
   captureUrl: (...args) => client.captureUrlRemote(...args),
   pasteImage: (...args) => client.pasteImageRemote(...args),
   deleteInboxItem: (...args) => client.deleteInboxItemRemote(...args),
-  promoteInbox: (...args) => client.promoteInboxRemote(...args),
+  async promoteInbox(id, boardId, x, y, restore) {
+    if (!restore) return client.promoteInboxRemote(id, boardId, x, y);
+    // The web pin endpoint creates a new layout. Write the exact restoration
+    // first, then remove its source only when the Inbox ID is unambiguous.
+    const { inbox } = restore;
+    const index = inbox.findIndex(item => item.id === id);
+    if (index === -1 || inbox.some((item, i) => i !== index && item.id === id)) {
+      throw new Error('Cannot identify the Inbox item');
+    }
+    const board = await client.saveBoardRemote(restore.restored);
+    try {
+      await client.deleteInboxItemRemote(id);
+      return { board, inbox: [...inbox.slice(0, index), ...inbox.slice(index + 1)] };
+    } catch {
+      return { board, inbox, inboxRetained: true };
+    }
+  },
   demoteToInbox: (...args) => client.demoteToInboxRemote(...args),
   resolveAssetUrl: webAssetUrl,
 };

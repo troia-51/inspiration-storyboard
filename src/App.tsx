@@ -29,6 +29,7 @@ import {
   restoreSnapshotWithPins,
   type BoardRedoEntry,
   type DeletedTarget,
+  type InboxDemoteEntry,
   type RemovedStrokeSlot,
   type StrokeUndoPayload,
   type WorkspaceUndoEntry,
@@ -44,7 +45,6 @@ import {
   deleteConnection,
   deleteNode,
   deleteStrokes,
-  demoteBoardItemToInbox,
   moveNode,
   renameBoard,
   rewriteVaultLinkPath,
@@ -176,6 +176,7 @@ export interface AppProps {
   initialFilePath?: string;
   resolveInitialBoardId?: () => string | undefined;
   onActiveBoardChange?: (boardId: string) => void;
+  onRegisterFlush?: (flush: () => Promise<void>) => void;
   rubberHoseBasePath?: string;
   resolveRubberHoseUrl?: (name: string) => string;
   disableHashSync?: boolean;
@@ -197,6 +198,7 @@ export const App: React.FC<AppProps> = ({
   initialBoardId,
   resolveInitialBoardId,
   onActiveBoardChange,
+  onRegisterFlush,
   rubberHoseBasePath,
   resolveRubberHoseUrl,
   disableHashSync = false,
@@ -247,7 +249,7 @@ export const App: React.FC<AppProps> = ({
   const [newBoardTargetProject, setNewBoardTargetProject] = useState<ProjectKey>('.');
   const [projectRevision, setProjectRevision] = useState(0);
   const inFlightDeleteRef = useRef<
-    Map<string, { cancelledByUndo: boolean; succeeded: boolean | null; latestBoard: BoardDocument | null }>
+    Map<string, { cancelledByUndo: boolean; succeeded: boolean | null }>
   >(new Map());
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
@@ -278,9 +280,13 @@ export const App: React.FC<AppProps> = ({
   const workspaceRef = useRef<WorkspaceState | null>(workspace);
   const overlayKindRef = useRef(rawInteraction.overlay.kind);
   const saveTimersRef = useRef<Map<string, number>>(new Map());
-  const pendingBoardRef = useRef<Map<string, { board: BoardDocument; rev: number }>>(new Map());
+  const pendingBoardRef = useRef(new Map<string, {
+    board: BoardDocument; rev: number; error?: string; buffered?: boolean;
+  }>());
+  const inFlightSaveRef = useRef(new Map<string, Promise<boolean>>());
+  const deletedBoardRef = useRef(new Map<string, number>());
   const boardRevisionRef = useRef<Map<string, number>>(new Map());
-  const boardQueueRef = useRef<Map<string, Promise<void>>>(new Map());
+  const boardQueueRef = useRef(new Map<string, Promise<unknown>>());
   const siteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const titleRevisionRef = useRef(0);
   const orderRevisionRef = useRef(0);
@@ -361,7 +367,26 @@ export const App: React.FC<AppProps> = ({
     setLoadError(null);
     const applyWorkspace = (data: WorkspaceState) => {
       if (!alive) return;
-      const next = data.boards.length <= 1 ? data : { ...data, boards: orderBoards(data.boards, data.site.boardOrder) };
+      let next = data.boards.length <= 1 ? data : { ...data, boards: orderBoards(data.boards, data.site.boardOrder) };
+      const getPendingBoard = adapter.getPendingBoard;
+      if (data.mode === 'local' && getPendingBoard) {
+        const boards = next.boards.map(board => {
+          const pending = getPendingBoard(board);
+          if (!pending) return board;
+          if (pending.recovered) {
+            const error = 'Recovered an unsaved draft. Edit the board to retry saving.';
+            const rev = (boardRevisionRef.current.get(board.id) ?? 0) + 1;
+            boardRevisionRef.current.set(board.id, rev);
+            pendingBoardRef.current.set(board.id, { board: pending.board, rev, error, buffered: true });
+            setStatusMsg(error);
+          } else {
+            // The Vault renamed a link before the live subscription had a workspace.
+            scheduleBoardSave(pending.board, true);
+          }
+          return pending.board;
+        });
+        if (boards.some((board, index) => board !== next.boards[index])) next = { ...next, boards };
+      }
       undoStackRef.current = [];
       redoStackRef.current = [];
       // The local web editor supports undoing the last loaded sketch. Capture
@@ -394,7 +419,7 @@ export const App: React.FC<AppProps> = ({
           !saveTimersRef.current.has(boardId);
         cancel = afterPaint(() => {
           void adapter.revalidateWorkspace?.(clean).then(fresh => {
-            if (!fresh?.changed || !clean()) return;
+            if (!fresh?.changed || !clean() || fresh.commit?.() === false) return;
             canvasActionsRef.current?.evictBoardCache(boardId);
             applyWorkspace(fresh.workspace);
           }).catch(error => {
@@ -934,13 +959,14 @@ export const App: React.FC<AppProps> = ({
     return { board, item };
   }, [workspace, evidenceTarget]);
 
-  const enqueueBoardOp = useCallback((boardId: string, op: () => Promise<void>): Promise<void> => {
-    const prev = boardQueueRef.current.get(boardId) ?? Promise.resolve();
+  const enqueueBoardOp = useCallback(<T,>(boardId: string, op: () => Promise<T>): Promise<T> => {
+    const queue = boardQueueRef.current;
+    const prev = queue.get(boardId) ?? Promise.resolve();
     // Only in-flight work belongs in the queue. A rejected promotion must not poison the next flush.
     const next = prev.then(op, op).finally(() => {
-      if (boardQueueRef.current.get(boardId) === next) boardQueueRef.current.delete(boardId);
+      if (queue.get(boardId) === next) queue.delete(boardId);
     });
-    boardQueueRef.current.set(boardId, next);
+    queue.set(boardId, next);
     return next;
   }, []);
 
@@ -951,21 +977,28 @@ export const App: React.FC<AppProps> = ({
         window.clearTimeout(timer);
         saveTimersRef.current.delete(boardId);
       }
-      const pending = pendingBoardRef.current.get(boardId);
-      if (!pending) {
-        return (boardQueueRef.current.get(boardId) ?? Promise.resolve()).then(() => true);
+      const drafts = pendingBoardRef.current;
+      const saves = inFlightSaveRef.current;
+      const deleted = deletedBoardRef.current;
+      const pending = drafts.get(boardId);
+      if (deleted.has(boardId)) return Promise.resolve(false);
+      if (!pending) return saves.get(boardId) ?? Promise.resolve(true);
+      if (pending.error) {
+        setStatusMsg(pending.error);
+        return Promise.resolve(false);
       }
-      pendingBoardRef.current.delete(boardId);
+      drafts.delete(boardId);
       const { board: snapshot, rev } = pending;
       const revisions = boardRevisionRef.current;
       const currentPane = () => adapter === adapterRef.current && revisions === boardRevisionRef.current;
 
-      let succeeded = true;
-      return enqueueBoardOp(boardId, async () => {
+      const save = enqueueBoardOp(boardId, async () => {
+        // A transfer or restore ahead of this write may have rebased the edit.
+        if (deleted.has(boardId) || revisions.get(boardId) !== rev) return false;
         try {
           const saved = await adapter.saveBoard(snapshot);
           if (revisions.get(boardId) === rev) {
-            if (!currentPane()) return;
+            if (!currentPane()) return true;
             const applySaved = (prev: WorkspaceState | null) => prev && ({
               ...prev,
               boards: prev.boards.map(b => (b.id === saved.id ? saved : b)),
@@ -979,41 +1012,89 @@ export const App: React.FC<AppProps> = ({
           }
           // A background board save must not dismiss a newer Inbox error.
           if (currentPane() && overlayKindRef.current !== 'inbox') setStatusMsg(null);
+          return true;
         } catch (err) {
-          succeeded = false;
-          if (!currentPane()) return;
-          // Restore unsaved revision to pending map if no newer edit superseded it
-          if (!pendingBoardRef.current.has(boardId) && (boardRevisionRef.current.get(boardId) ?? 0) === rev) {
-            pendingBoardRef.current.set(boardId, { board: snapshot, rev });
-          }
-          setStatusMsg(err instanceof Error ? err.message : 'Failed to save board');
+          if (deleted.has(boardId) || revisions.get(boardId) !== rev) return false;
+          const error = (err instanceof Error && err.message) || 'Failed to save board';
+          drafts.set(boardId, { board: snapshot, rev, error });
+          if (currentPane()) setStatusMsg(error);
+          return false;
         }
-      }).then(() => succeeded);
+      }).finally(() => {
+        if (saves.get(boardId) === save) saves.delete(boardId);
+      });
+      saves.set(boardId, save);
+      return save;
     },
     [adapter, enqueueBoardOp],
   );
 
+  const flushAll = useCallback(async () => {
+    const drafts = pendingBoardRef.current;
+    const queue = boardQueueRef.current;
+    const saves = inFlightSaveRef.current;
+    // A transfer or an edit during a slow write can enqueue another revision.
+    do {
+      for (const [id, draft] of drafts) {
+        if (!draft.error) void flushBoardSave(id);
+      }
+      await Promise.allSettled([...queue.values(), ...saves.values()]);
+    } while (drafts === pendingBoardRef.current &&
+      (queue.size || saves.size || [...drafts.values()].some(draft => !draft.error)));
+    for (const draft of drafts.values()) {
+      if (draft.error && !draft.buffered) {
+        adapter.keepPendingDraft?.(draft.board);
+        draft.buffered = true;
+      }
+    }
+  }, [adapter, flushBoardSave]);
+
+  useLayoutEffect(() => { onRegisterFlush?.(flushAll); }, [onRegisterFlush, flushAll]);
+
   // The outgoing callback owns these edits, even when the next adapter has the same board ID.
   useEffect(() => {
     return () => {
-      for (const timer of saveTimersRef.current.values()) {
-        window.clearTimeout(timer);
-      }
-      saveTimersRef.current.clear();
-      const pendingIds = [...pendingBoardRef.current.keys()];
-      for (const boardId of pendingIds) {
-        void flushBoardSave(boardId);
-      }
+      void flushAll();
       if (adapterRef.current !== adapter) {
         boardRevisionRef.current = new Map();
+        pendingBoardRef.current = new Map();
+        inFlightSaveRef.current = new Map();
+        deletedBoardRef.current = new Map();
+        boardQueueRef.current = new Map();
         undoStackRef.current = [];
       }
     };
-  }, [adapter, flushBoardSave]);
+  }, [adapter, flushAll]);
+
+  // A newer edit can arrive while waiting for the previous save. Drain it
+  // outside the queue, then check again when the operation reaches the front.
+  const withSavedBoard = useCallback(async (
+    boardId: string, operation: (board: BoardDocument, revision: number) => Promise<void>,
+  ) => {
+    while (true) {
+      const flushed = await flushBoardSave(boardId);
+      if (adapter !== adapterRef.current || deletedBoardRef.current.has(boardId)) return false;
+      if (!flushed) {
+        // A newer revision can supersede this flush before it reaches the queue head.
+        const pending = pendingBoardRef.current.get(boardId);
+        if ((pending && !pending.error) || inFlightSaveRef.current.has(boardId)) continue;
+        return false;
+      }
+      const done = await enqueueBoardOp(boardId, async () => {
+        const board = workspaceRef.current?.boards.find(b => b.id === boardId);
+        if (!board || adapter !== adapterRef.current) return false;
+        if (pendingBoardRef.current.has(boardId) || inFlightSaveRef.current.has(boardId)) return;
+        await operation(board, boardRevisionRef.current.get(boardId) ?? 0);
+        return true;
+      });
+      if (done !== undefined) return done;
+    }
+  }, [adapter, enqueueBoardOp, flushBoardSave]);
 
   const scheduleBoardSave = useCallback(
     (nextBoard: BoardDocument, immediate = false) => {
       const boardId = nextBoard.id;
+      if (deletedBoardRef.current.has(boardId)) return;
       const rev = (boardRevisionRef.current.get(boardId) ?? 0) + 1;
       boardRevisionRef.current.set(boardId, rev);
       pendingBoardRef.current.set(boardId, { board: nextBoard, rev });
@@ -1036,6 +1117,40 @@ export const App: React.FC<AppProps> = ({
     },
     [flushBoardSave],
   );
+
+  const discardBoardSaves = useCallback((boardId: string) => {
+    const revision = (boardRevisionRef.current.get(boardId) ?? 0) + 1;
+    boardRevisionRef.current.set(boardId, revision);
+    deletedBoardRef.current.set(boardId, revision);
+    const timer = saveTimersRef.current.get(boardId);
+    if (timer !== undefined) window.clearTimeout(timer);
+    saveTimersRef.current.delete(boardId);
+    pendingBoardRef.current.delete(boardId);
+  }, []);
+
+  const adoptBoard = useCallback((
+    before: BoardDocument, saved: BoardDocument, startedAt: number,
+    onConflict: (live: BoardDocument) => BoardDocument = live => live, inbox?: InboxItem[],
+  ) => {
+    const live = workspaceRef.current?.boards.find(board => board.id === saved.id);
+    if (!live || deletedBoardRef.current.has(saved.id)) return;
+    const revision = boardRevisionRef.current.get(saved.id) ?? 0;
+    const changed = revision !== startedAt;
+    let board = saved;
+    if (changed) {
+      // The transaction may have picked up peer edits. Replay only our intervening changes.
+      const result = applyBoardDelta(saved, computeBoardDelta(before, live), 'redo');
+      board = result.applied ? result.board : onConflict(live);
+    }
+    const apply = (prev: WorkspaceState | null) => prev && ({
+      ...prev, inbox: inbox ?? prev.inbox,
+      boards: prev.boards.map(b => b.id === saved.id ? board : b),
+    });
+    workspaceRef.current = apply(workspaceRef.current);
+    setWorkspace(apply);
+    if (changed) scheduleBoardSave(board, true);
+    else boardRevisionRef.current.set(saved.id, revision + 1);
+  }, [scheduleBoardSave]);
 
   const mutateBoardById = useCallback(
     (
@@ -1150,6 +1265,62 @@ export const App: React.FC<AppProps> = ({
     siteQueueRef.current = siteQueueRef.current.then(op, op);
   }, []);
 
+  const demotingRef = useRef(new Map<string, { undoRequested: boolean }>());
+
+  const undoDemote = useCallback(async (entry: InboxDemoteEntry) => {
+    const { boardId, itemId, inboxItemId, before } = entry;
+    try {
+      await withSavedBoard(boardId, async (live, rev) => {
+        const current = workspaceRef.current;
+        const item = before.items.find(i => i.id === itemId);
+        if (!current || !item || !undoStackRef.current.includes(entry)) return;
+        const restored = restoreDeletionDetailed(live, before, { kind: 'card', id: itemId });
+        if (!restored.applied) throw new Error('Undo blocked · board changed');
+        const res = await adapter.promoteInbox(inboxItemId, boardId, item.x, item.y, {
+          before, itemId, restored: restored.board, inbox: current.inbox,
+        });
+        if (adapter !== adapterRef.current || deletedBoardRef.current.has(boardId)) return;
+        adoptBoard(live, res.board, rev, latest =>
+          restoreDeletionDetailed(latest, before, { kind: 'card', id: itemId }).board, res.inbox);
+        undoStackRef.current = undoStackRef.current.filter(e => e !== entry);
+        redoStackRef.current = pushRedoEntry(redoStackRef.current, entry);
+        setUndoVersion(v => v + 1);
+        popToast(res.inboxRetained ? 'Card restored · could not remove the Inbox copy' : 'Restored card');
+      });
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Could not restore card from Inbox');
+    }
+  }, [adapter, adoptBoard, popToast, withSavedBoard]);
+
+  const demoteCard = useCallback(async (boardId: string, itemId: string, redo?: InboxDemoteEntry) => {
+    if (!adapter.demoteToInbox || demotingRef.current.has(boardId)) return;
+    const transfer = { undoRequested: false };
+    demotingRef.current.set(boardId, transfer);
+    try {
+      await withSavedBoard(boardId, async (live, rev) => {
+        if (!live.items.some(item => item.id === itemId)) return;
+        const res = await adapter.demoteToInbox!(itemId, boardId);
+        if (adapter !== adapterRef.current || deletedBoardRef.current.has(boardId)) return;
+        // Commit both collections and history only after the storage transaction succeeds.
+        const entry: InboxDemoteEntry = {
+          kind: 'inbox-demote', boardId, itemId, label: 'Returned card to Inbox',
+          before: res.before ?? live, inboxItemId: res.inboxItemId ?? res.inbox[0].id,
+        };
+        adoptBoard(live, res.board, rev, latest => deleteNode(latest, itemId), res.inbox);
+        redoStackRef.current = redo ? redoStackRef.current.filter(e => e !== redo)
+          : clearRedoForBoard(redoStackRef.current, boardId);
+        undoStackRef.current = pushUndoEntry(undoStackRef.current, entry);
+        setUndoVersion(v => v + 1);
+        if (transfer.undoRequested) void undoDemote(entry);
+        else popToast('Peeled back to Inbox · ⌘Z to undo');
+      });
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Could not return card to Inbox');
+    } finally {
+      demotingRef.current.delete(boardId);
+    }
+  }, [adapter, adoptBoard, popToast, undoDemote, withSavedBoard]);
+
   const handleUndoStroke = useCallback(() => {
     const current = workspaceRef.current;
     if (!current || current.mode !== 'local') return;
@@ -1157,8 +1328,17 @@ export const App: React.FC<AppProps> = ({
 
     canvasActionsRef.current?.abortActiveGestures();
 
+    const transfer = target && demotingRef.current.get(target.id);
+    if (transfer) {
+      transfer.undoRequested = true;
+      return;
+    }
     const { entry, nextStack } = popUndoForBoard(undoStackRef.current, target?.id ?? null);
     if (entry) {
+      if (entry.kind === 'inbox-demote') {
+        void undoDemote(entry);
+        return;
+      }
       if (entry.kind !== 'board-delete') {
         if (!target) return;
         let board: BoardDocument;
@@ -1202,6 +1382,8 @@ export const App: React.FC<AppProps> = ({
           b => b.id === restoredBoard.id || b.slug === restoredBoard.slug,
         );
         if (!alreadyExists) {
+          deletedBoardRef.current.delete(restoredBoard.id);
+          const restoreRevision = boardRevisionRef.current.get(restoredBoard.id) ?? 0;
           const flight = inFlightDeleteRef.current.get(restoredBoard.id);
           if (flight) {
             flight.cancelledByUndo = true;
@@ -1249,25 +1431,17 @@ export const App: React.FC<AppProps> = ({
                   return;
                 }
               }
-              const boardToRestore =
-                delFlight?.latestBoard ?? adapterRef.current.getLastDeletedBoard?.(restoredBoard.id) ?? restoredBoard;
-              await adapterRef.current.restoreBoard(boardToRestore);
-              if (boardToRestore !== restoredBoard) {
-                setWorkspace(prev => {
-                  if (!prev) return prev;
-                  const updated = {
-                    ...prev,
-                    boards: prev.boards.map(b => (b.id === boardToRestore.id ? boardToRestore : b)),
-                  };
-                  workspaceRef.current = updated;
-                  return updated;
-                });
-              }
+              const restored = await adapter.restoreBoard(entry.board);
+              if (adapter !== adapterRef.current) return;
+              adoptBoard(restoredBoard, restored, restoreRevision);
               persistSiteBoardOrder(restoredOrder);
               setStatusMsg(null);
-              popToast(`Restored "${boardToRestore.title}"!`);
+              popToast(`Restored "${restored.title}"!`);
             } catch (err) {
               // Put the undo entry back so the user can retry Cmd+Z after transient failure!
+              const live = workspaceRef.current?.boards.find(b => b.id === restoredBoard.id);
+              if (live && boardRevisionRef.current.get(live.id) !== restoreRevision) entry.board = live;
+              discardBoardSaves(restoredBoard.id);
               undoStackRef.current = pushUndoEntry(undoStackRef.current, entry);
               setUndoVersion(v => v + 1);
               setWorkspace(prev => {
@@ -1290,11 +1464,15 @@ export const App: React.FC<AppProps> = ({
     }
   }, [
     activeBoardId,
+    adapter,
+    adoptBoard,
+    discardBoardSaves,
     disableHashSync,
     enqueueBoardOp,
     persistSiteBoardOrder,
     popToast,
     replayBoard,
+    undoDemote,
   ]);
 
   const handleRedoBoard = useCallback(() => {
@@ -1305,6 +1483,10 @@ export const App: React.FC<AppProps> = ({
     canvasActionsRef.current?.abortActiveGestures();
     const { entry, nextStack } = popRedoForBoard(redoStackRef.current, target.id);
     if (!entry) return;
+    if (entry.kind === 'inbox-demote') {
+      void demoteCard(target.id, entry.itemId, entry);
+      return;
+    }
     let board: BoardDocument;
     if (entry.kind === 'board-delta') {
       const result = applyBoardDelta(target, entry.delta, 'redo');
@@ -1323,7 +1505,7 @@ export const App: React.FC<AppProps> = ({
     setUndoVersion(v => v + 1);
     replayBoard(board);
     popToast(`Redid: ${entry.label}`);
-  }, [activeBoardId, popToast, replayBoard]);
+  }, [activeBoardId, demoteCard, popToast, replayBoard]);
 
   const addStaggeredPinkNote = useCallback(
     (baseX?: number, baseY?: number, initial?: { text?: string; verdict?: Verdict; width?: number }) => {
@@ -1544,62 +1726,18 @@ export const App: React.FC<AppProps> = ({
       const wasCapturedInSession = sessionCapturedIdsRef.current.has(inboxItemId);
       const boardId = activeBoard.id;
       const { x, y } = exactPos ?? computeSmartCenterPlacement(viewportCenterRef.current, activeBoard.items);
-      const flushed = await flushBoardSave(boardId);
-      if (!flushed) {
+      const promoted = await withSavedBoard(boardId, async (before, revBefore) => {
+        const res = await adapter.promoteInbox(inboxItemId, boardId, x, y);
+        if (adapter !== adapterRef.current) return;
+        adoptBoard(before, res.board, revBefore, live => {
+          const pin = res.board.items.find(item => item.id === inboxItemId);
+          return !pin || live.items.some(item => item.id === inboxItemId) ? live
+            : { ...live, items: [...live.items, pin], updatedAt: res.board.updatedAt };
+        }, res.inbox);
+      });
+      if (!promoted) {
         setNotice(null);
         return;
-      }
-
-      let boardToResave: BoardDocument | null = null;
-      await enqueueBoardOp(boardId, async () => {
-        const revBefore = boardRevisionRef.current.get(boardId) ?? 0;
-        const res = await adapterRef.current.promoteInbox(inboxItemId, boardId, x, y);
-        const revAfter = boardRevisionRef.current.get(boardId) ?? 0;
-
-        if (revAfter === revBefore) {
-          boardRevisionRef.current.set(boardId, revAfter + 1);
-          setWorkspace(prev => {
-            if (!prev) return prev;
-            const next = {
-              ...prev,
-              inbox: res.inbox,
-              boards: prev.boards.map(b => (b.id === res.board.id ? res.board : b)),
-            };
-            workspaceRef.current = next;
-            return next;
-          });
-        } else {
-          // Preserve concurrent local edits made while promotion was in flight by merging the promoted item
-          const current = workspaceRef.current;
-          const liveBoard = current?.boards.find(b => b.id === boardId);
-          const mergedBoard: BoardDocument = liveBoard
-            ? {
-                ...liveBoard,
-                items: [
-                  ...liveBoard.items,
-                  ...res.board.items.filter(
-                    promoted => !liveBoard.items.some(existing => existing.id === promoted.id),
-                  ),
-                ],
-                updatedAt: res.board.updatedAt,
-              }
-            : res.board;
-          boardToResave = mergedBoard;
-          setWorkspace(prev => {
-            if (!prev) return prev;
-            const next = {
-              ...prev,
-              inbox: res.inbox,
-              boards: prev.boards.map(b => (b.id === mergedBoard.id ? mergedBoard : b)),
-            };
-            workspaceRef.current = next;
-            return next;
-          });
-        }
-      });
-
-      if (boardToResave) {
-        scheduleBoardSave(boardToResave, true);
       }
       const shell = appShellRef.current;
       const focused = shell?.ownerDocument?.activeElement;
@@ -1741,6 +1879,7 @@ export const App: React.FC<AppProps> = ({
         ...(newBoardTargetProject !== '.' ? { projectKey: newBoardTargetProject } : {}),
       };
       const created = await adapterRef.current.createBoard(createPayload);
+      deletedBoardRef.current.delete(created.id);
       if (!confirmedBoardOrderRef.current.includes(created.slug)) {
         confirmedBoardOrderRef.current = [...confirmedBoardOrderRef.current, created.slug];
       }
@@ -1787,13 +1926,9 @@ export const App: React.FC<AppProps> = ({
       const deletedSnapshot = structuredClone(target);
       const prevOrder = current.boards.map(b => b.slug);
 
-      const hadPendingEdit = pendingBoardRef.current.get(boardId) ?? null;
-      const pendingTimer = saveTimersRef.current.get(boardId);
-      if (pendingTimer !== undefined && typeof window !== 'undefined') {
-        window.clearTimeout(pendingTimer);
-        saveTimersRef.current.delete(boardId);
-      }
-      pendingBoardRef.current.delete(boardId);
+      const hadPendingEdit = pendingBoardRef.current.has(boardId);
+      const saving = inFlightSaveRef.current.get(boardId);
+      discardBoardSaves(boardId);
 
       const deletingActive = activeBoardIdRef.current === boardId;
       const remaining = current.boards.filter(b => b.id !== boardId);
@@ -1838,18 +1973,15 @@ export const App: React.FC<AppProps> = ({
       const flight = {
         cancelledByUndo: false,
         succeeded: null as boolean | null,
-        latestBoard: null as BoardDocument | null,
       };
       inFlightDeleteRef.current.set(boardId, flight);
 
       await enqueueBoardOp(boardId, async () => {
         try {
-          const storage = adapterRef.current;
-          await storage.deleteBoard(boardId);
-          const latestDisk = storage.getLastDeletedBoard?.(boardId);
-          if (latestDisk) {
-            flight.latestBoard = latestDisk;
-            undoEntry.board = latestDisk;
+          await adapter.deleteBoard(boardId);
+          // Otherwise restoreBoard must merge the unsaved snapshot with the trashed file.
+          if (!hadPendingEdit && (!saving || await saving)) {
+            undoEntry.board = adapter.getLastDeletedBoard?.(boardId) ?? deletedSnapshot;
           }
           flight.succeeded = true;
           if (!flight.cancelledByUndo) {
@@ -1860,11 +1992,11 @@ export const App: React.FC<AppProps> = ({
           }
         } catch (err) {
           flight.succeeded = false;
+          deletedBoardRef.current.delete(boardId);
           if (flight.cancelledByUndo) {
             // Undo already optimistically restored the board while delete failed (file still on disk!)
-            if (hadPendingEdit) {
-              scheduleBoardSave(deletedSnapshot, false);
-            }
+            const live = workspaceRef.current?.boards.find(b => b.id === boardId);
+            if (live && (hadPendingEdit || saving)) scheduleBoardSave(live, false);
             return;
           }
           inFlightDeleteRef.current.delete(boardId);
@@ -1881,7 +2013,7 @@ export const App: React.FC<AppProps> = ({
             workspaceRef.current = restored;
             return restored;
           });
-          if (hadPendingEdit) {
+          if (hadPendingEdit || saving) {
             scheduleBoardSave(deletedSnapshot, false);
           }
           if (deletingActive && boardIntentSeqRef.current === deleteIntentSeq) {
@@ -1893,6 +2025,8 @@ export const App: React.FC<AppProps> = ({
       });
     },
     [
+      adapter,
+      discardBoardSaves,
       disableHashSync,
       enqueueBoardOp,
       persistSiteBoardOrder,
@@ -1984,41 +2118,37 @@ export const App: React.FC<AppProps> = ({
       const clean = nextTitle.trim();
       if (!clean || !editable) return;
       try {
+        const renamed = await withSavedBoard(boardId, async (before, rev) => {
+          if (adapter.renameBoardFile) {
+            const updated = await adapter.renameBoardFile(boardId, clean);
+            if (adapter !== adapterRef.current) return;
+            redoStackRef.current = clearRedoForBoard(redoStackRef.current, boardId);
+            adoptBoard(before, updated, rev, live => ({ ...live, title: updated.title, updatedAt: updated.updatedAt }));
+          } else {
+            mutateBoardById(boardId, b => renameBoard(b, clean), true, 'Renamed board');
+          }
+        });
+        if (!renamed) return;
         if (adapter.renameBoardFile) {
-          await flushBoardSave(boardId);
-          const updated = await adapter.renameBoardFile(boardId, clean);
-          redoStackRef.current = clearRedoForBoard(redoStackRef.current, boardId);
-          setWorkspace(prev => {
-            if (!prev) return prev;
-            const next = {
-              ...prev,
-              boards: prev.boards.map(b => (b.id === boardId ? { ...b, title: updated.title, updatedAt: updated.updatedAt } : b)),
-            };
-            workspaceRef.current = next;
-            return next;
-          });
           setProjectRevision(v => v + 1);
           if (activeBoardIdRef.current === boardId) {
             onActiveBoardChangeRef.current?.(boardId);
           }
-          popToast(`Renamed to ${clean}`);
-        } else {
-          mutateBoardById(boardId, b => renameBoard(b, clean), true, 'Renamed board');
-          popToast(`Renamed to ${clean}`);
         }
+        popToast(`Renamed to ${clean}`);
       } catch (err) {
         setStatusMsg(err instanceof Error ? err.message : 'Could not rename board');
       }
     },
-    [adapter, editable, flushBoardSave, mutateBoardById, popToast],
+    [adapter, adoptBoard, editable, mutateBoardById, popToast, withSavedBoard],
   );
 
   const handleMoveBoardToProject = useCallback(
     async (boardId: string, targetProject: ProjectKey) => {
       if (!adapter.moveBoardToProject) return;
       try {
-        await flushBoardSave(boardId);
-        await adapter.moveBoardToProject(boardId, targetProject);
+        const moved = await withSavedBoard(boardId, async () => { await adapter.moveBoardToProject!(boardId, targetProject); });
+        if (!moved) return;
         setProjectRevision(v => v + 1);
         setActiveProjectKey(targetProject);
         if (activeBoardIdRef.current === boardId) {
@@ -2030,7 +2160,7 @@ export const App: React.FC<AppProps> = ({
         setStatusMsg(err instanceof Error ? err.message : 'Could not move board');
       }
     },
-    [adapter, flushBoardSave, popToast],
+    [adapter, popToast, withSavedBoard],
   );
 
   const handleRevealBoard = useCallback(
@@ -2126,65 +2256,10 @@ export const App: React.FC<AppProps> = ({
 
   const returnCardToInbox = (board: BoardDocument, itemId: string) => {
     if (!editable) return;
-    const current = workspaceRef.current;
-    if (!current || current.mode !== 'local') return;
-    const liveBoard = current.boards.find(b => b.id === board.id) ?? board;
-    if (!liveBoard.items.some(i => i.id === itemId)) return;
-
-    const demoteFn = adapterRef.current.demoteToInbox?.bind(adapterRef.current);
-    if (!demoteFn) {
-      removeNode(liveBoard, itemId);
-      return;
-    }
-
+    if (!adapter.demoteToInbox) return removeNode(board, itemId);
     appShellRef.current?.focus?.({ preventScroll: true });
-    dispatchInteraction({ type: 'DELETE_NODE', boardId: liveBoard.id, nodeId: itemId });
-    const demoted = demoteBoardItemToInbox(current.inbox, liveBoard, itemId);
-    if (!demoted.returnedItem) return;
-
-    redoStackRef.current = clearRedoForBoard(redoStackRef.current, liveBoard.id);
-    undoStackRef.current = pushUndoEntry(undoStackRef.current, {
-      kind: 'board-snapshot',
-      boardId: liveBoard.id,
-      label: 'Returned card to Inbox',
-      deleted: { kind: 'card', id: itemId },
-      before: structuredClone(liveBoard),
-    });
-    setUndoVersion(v => v + 1);
-
-    const rev = (boardRevisionRef.current.get(liveBoard.id) ?? 0) + 1;
-    boardRevisionRef.current.set(liveBoard.id, rev);
-    setWorkspace(prev => {
-      if (!prev) return prev;
-      const next: WorkspaceState = {
-        ...prev,
-        inbox: demoted.inbox,
-        boards: prev.boards.map(b => (b.id === liveBoard.id ? demoted.board : b)),
-      };
-      workspaceRef.current = next;
-      return next;
-    });
-    popToast('Peeled back to Inbox · ⌘Z to undo');
-
-    void enqueueBoardOp(liveBoard.id, async () => {
-      try {
-        const res = await demoteFn(itemId, liveBoard.id);
-        if ((boardRevisionRef.current.get(liveBoard.id) ?? 0) === rev) {
-          setWorkspace(prev => {
-            if (!prev) return prev;
-            const next: WorkspaceState = {
-              ...prev,
-              inbox: res.inbox,
-              boards: prev.boards.map(b => (b.id === res.board.id ? res.board : b)),
-            };
-            workspaceRef.current = next;
-            return next;
-          });
-        }
-      } catch (err) {
-        setStatusMsg(err instanceof Error ? err.message : 'Could not return card to Inbox');
-      }
-    });
+    dispatchInteraction({ type: 'DELETE_NODE', boardId: board.id, nodeId: itemId });
+    void demoteCard(board.id, itemId);
   };
 
   const openNote = (boardId: string, noteKind: NoteTarget['noteKind'], noteId: string) => {
@@ -2282,7 +2357,8 @@ export const App: React.FC<AppProps> = ({
   const latestUndo = latestUndoForBoard(undoStackRef.current, displayedActiveBoard?.id ?? null);
   // The canvas already enables Undo for loaded ink. Only report session edits here.
   const nextUndo = latestUndo?.kind === 'stroke-op' && latestUndo.loaded ? null : latestUndo;
-  const undoLabel = nextUndo?.kind === 'board-snapshot' && nextUndo.deleted
+  const undoLabel = nextUndo?.kind === 'inbox-demote' ? 'Undo card removal'
+    : nextUndo?.kind === 'board-snapshot' && nextUndo.deleted
     ? `Undo ${nextUndo.deleted.kind} removal`
     : nextUndo && nextUndo.kind !== 'stroke-op' ? 'Undo last action' : 'Undo sketch';
 
