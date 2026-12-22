@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   STORYBOARD_MD_SUFFIX, STORYBOARD_SCHEMA_VERSION, extractBoardAssetPaths, hasStoryboardFrontmatter,
   isStoryboardMarkdownPath, parseBoardFromMarkdown, rewriteBoardAssetPaths, serializeBoardToMarkdown,
-  type ParseStoryboardResult,
+  serializeAndValidateBoardToMarkdown, type ParseStoryboardResult,
 } from '../src/core/storyboardMarkdown';
-import { validateBoardDocument, type BoardDocument } from '../src/core/types';
+import { canvasItemToInboxItem, filterItemsForStream } from '../src/core/store';
+import { isCanvasItem, isInboxItem, validateBoardDocument, type BoardDocument, type GitHubData } from '../src/core/types';
 
 const date = '2026-12-19T10:30:45.000Z';
 const notice = '==Switch to Storyboard View using the top-right toggle or ribbon icon.==';
@@ -127,6 +128,68 @@ describe('Storyboard Markdown detection', () => {
 });
 
 describe('readable Markdown and lossless board data', () => {
+  it('keeps article prose and all four GitHub bodies in Board Data, and recovers renamed inline images', () => {
+    const board = sample();
+    const body = '````ts\n  const inner = "```";\n````\n\n%%\n=======\n## Board Data\n末段 🚀\r\n';
+    const article = board.items[4];
+    const media = 'Attachments/圖 1.png';
+    article.articleData = {
+      content: 'Full article\n' + body, author: 'Ada Lovelace', siteName: 'Byte Weekly', excerpt: 'An excerpt',
+      mediaAssets: [media, 'photo.webp', media], truncated: false, publishedAt: date,
+    };
+    const repo = board.items[2];
+    const github: GitHubData = { ...repo.githubData!, entityKind: 'repo', body: 'Full README\n' + body };
+    repo.githubData = github;
+    board.items.push(
+      { ...repo, id: 'blob', githubData: { ...github, entityKind: 'blob', ref: 'main', filePath: 'src/demo.ts', body } },
+      { ...repo, id: 'issue', githubData: { ...github, entityKind: 'issue', number: 17, state: 'open',
+        author: 'octocat', body: 'Reproduction\n' + body } },
+      { ...repo, id: 'pr', githubData: { ...github, entityKind: 'pr', number: 18, state: 'merged',
+        author: 'mona', truncated: true, body: 'Fix details\n' + body } },
+    );
+    const md = serializeAndValidateBoardToMarkdown(board);
+    const summary = md.split(dataStart)[0];
+    expect(summary).toContain('Ada Lovelace · Byte Weekly');
+    expect(summary).toContain('src/demo.ts');
+    expect(summary).toContain('#17 · open');
+    expect(summary).toContain('#18 · merged');
+    expect(summary).not.toMatch(/Full article|Full README|Reproduction|Fix details|末段/);
+    expect(embeddedSection(md)).toContain('asset-link-article-0: ![[' + media + ']]');
+    expect(md.split(dataStart)[1]).toContain('storyboard-vault-asset-link-article-0.png');
+    expect(extractBoardAssetPaths(board)).toContain(media);
+    expect(parse(md).board).toStrictEqual(board);
+    expect(serializeAndValidateBoardToMarkdown(parse(md).board, { sourceMarkdown: md })).toBe(md);
+    const renamed = 'Edited/圖 2.png';
+    const moved = parse(md.replace(media, renamed)).board;
+    expect(moved).toEqual(rewriteBoardAssetPaths(board, path => path === media ? renamed : path));
+    expect(moved.items[4].articleData?.mediaAssets).toEqual([renamed, 'photo.webp', renamed]);
+    expect(canvasItemToInboxItem(article).articleData).toEqual(article.articleData);
+    expect(canvasItemToInboxItem(repo).githubData).toEqual(github);
+    for (const [query, id] of [['lovelace', 'link'], ['byte weekly', 'link'], ['full article', 'link'],
+      ['full readme', 'repo'], ['DEMO.ts', 'blob'], ['octocat', 'issue'], ['fix details', 'pr']]) {
+      expect(filterItemsForStream([moved], { query }).map(hit => hit.item.id)).toEqual([id]);
+    }
+  });
+
+  it('checks nested rich fields and distinguishes stored images from resolved vault attachments', () => {
+    const card = sample().items[4];
+    const articleData = { content: 'Essay', mediaAssets: ['Attachments/Book cover.jpg'] };
+    expect(isCanvasItem({ ...card, articleData })).toBe(true);
+    expect(isInboxItem({ ...card, articleData })).toBe(false);
+    const link = { ...card, thumbnailAsset: undefined, vaultLink: { path: 'Note.md' } };
+    expect(isCanvasItem(link)).toBe(true);
+    expect(isCanvasItem({ ...link, articleData })).toBe(false);
+    for (const bad of [{ mediaAssets: ['../a.png'] }, { mediaAssets: [undefined] }, { content: 42 },
+      { mediaAssets: new Array(2) }, { truncated: 1 }, { author: [] }, { publishedAt: null }]) {
+      expect(isCanvasItem({ ...card, articleData: { ...articleData, ...bad } })).toBe(false);
+    }
+    const repo = sample().items[2];
+    for (const bad of [{ state: 'done' }, { entityKind: 'file' }, { body: 0 }, { truncated: 'yes' },
+      { ref: null }, { filePath: [] }, { author: false }, ...[0, -1, 1.5, 2 ** 53, '12'].map(number => ({ number }))]) {
+      expect(isInboxItem({ ...repo, githubData: { ...repo.githubData, ...bad } })).toBe(false);
+    }
+  });
+
   it('writes the exact header, notice, empty sections and a real, valid empty board', () => {
     const board = emptyBoard();
     const md = serializeBoardToMarkdown(board);

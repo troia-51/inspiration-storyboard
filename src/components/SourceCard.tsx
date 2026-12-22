@@ -46,6 +46,15 @@ function InitialAvatar({ name }: { name: string }) {
   return <div className="x-avatar x-avatar-fallback" aria-hidden="true">{letter}</div>;
 }
 
+function domainFromUrl(raw?: string): string {
+  if (!raw) return '';
+  try {
+    return new URL(raw).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
 function captionFor(item: CanvasItem, shortDate: string): string {
   if (item.vaultLink) {
     return item.vaultLink.path;
@@ -57,7 +66,15 @@ function captionFor(item: CanvasItem, shortDate: string): string {
     return `@${item.xData.handle} · ${shortDate || 'X Post'}`;
   }
   if (item.githubData) {
-    return `${item.githubData.owner}/${item.githubData.repo}`;
+    const { owner, repo, entityKind, filePath, number } = item.githubData;
+    if (entityKind === 'blob' && filePath) return `${filePath} (${owner}/${repo})`;
+    if ((entityKind === 'issue' || entityKind === 'pr') && number !== undefined) {
+      return `${owner}/${repo}#${number}`;
+    }
+    return `${owner}/${repo}`;
+  }
+  if (item.articleData?.siteName) {
+    return `${item.title} · ${item.articleData.siteName}`;
   }
   return item.screenshotData?.caption || item.title;
 }
@@ -195,22 +212,69 @@ export const SourceCard: React.FC<SourceCardProps> = ({
             </footer>
           </div>
         ) : item.sourceKind === 'github' && item.githubData ? (
-          <div className="gh-card-shell">
-            {assetSrc(item.githubData.ogAsset) && (
-              <img className="gh-og-img" src={assetSrc(item.githubData.ogAsset)} alt={item.title} decoding="async" loading="lazy" draggable={false} />
-            )}
-            <div className="gh-card-body">
-              <div className="gh-card-kicker">GITHUB · {item.githubData.language || 'REPO'}</div>
-              <h3 className="gh-card-title">{item.githubData.owner}/{item.githubData.repo}</h3>
-              {item.githubData.description && <p className="gh-card-desc">{item.githubData.description}</p>}
-              <div className="gh-card-foot">
-                <span>★ {formatCompactCount(item.githubData.stars)}</span>
-                {item.githubData.topics?.slice(0, 3).map(t => (
-                  <span key={t} className="gh-topic">{t}</span>
-                ))}
+          (() => {
+            const gh = item.githubData;
+            const entityKind = gh.entityKind ?? 'repo';
+            const summary = item.description || gh.description;
+            const fileExt = gh.filePath ? /\.([\w+-]+)$/.exec(gh.filePath)?.[1]?.toUpperCase() : undefined;
+            const kickerText =
+              entityKind === 'blob'
+                ? `GITHUB · FILE${fileExt ? ` · ${fileExt}` : ''}`
+                : entityKind === 'pr'
+                  ? `GITHUB · PR${gh.number !== undefined ? ` #${gh.number}` : ''}`
+                  : entityKind === 'issue'
+                    ? `GITHUB · ISSUE${gh.number !== undefined ? ` #${gh.number}` : ''}`
+                    : `GITHUB · ${gh.language || 'REPO'}`;
+            return (
+              <div className={`gh-card-shell is-${entityKind}`}>
+                {assetSrc(gh.ogAsset) && (
+                  <img className="gh-og-img" src={assetSrc(gh.ogAsset)} alt={item.title} decoding="async" loading="lazy" draggable={false} />
+                )}
+                <div className="gh-card-body">
+                  <div className="gh-card-kicker-row">
+                    <span className="gh-card-kicker">{kickerText}</span>
+                    {gh.state && (
+                      <span className={`gh-state-pill is-${gh.state}`}>{gh.state.toUpperCase()}</span>
+                    )}
+                  </div>
+                  <h3 className="gh-card-title">
+                    {entityKind === 'repo' ? `${gh.owner}/${gh.repo}` : item.title}
+                  </h3>
+                  {entityKind === 'blob' && gh.filePath && (
+                    <p className="gh-card-path">{gh.owner}/{gh.repo} · {gh.filePath}</p>
+                  )}
+                  {summary && <p className="gh-card-desc sb-card-clamp-3">{summary}</p>}
+                  <div className="gh-card-foot">
+                    {entityKind === 'repo' && (
+                      <>
+                        <span>★ {formatCompactCount(gh.stars)}</span>
+                        {gh.body && <span className="gh-topic is-doc">README</span>}
+                        {gh.topics?.slice(0, 3).map(t => (
+                          <span key={t} className="gh-topic">{t}</span>
+                        ))}
+                      </>
+                    )}
+                    {entityKind === 'blob' && (
+                      <>
+                        {gh.ref && <span className="gh-topic is-doc">@{gh.ref}</span>}
+                        {gh.stars > 0 && <span>★ {formatCompactCount(gh.stars)}</span>}
+                        {gh.language && <span className="gh-topic">{gh.language}</span>}
+                      </>
+                    )}
+                    {(entityKind === 'issue' || entityKind === 'pr') && (
+                      <>
+                        <span>{gh.owner}/{gh.repo}</span>
+                        {gh.author && <span>@{gh.author}</span>}
+                        {item.tags.slice(0, 2).map(t => (
+                          <span key={t} className="gh-topic">{t}</span>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
+            );
+          })()
         ) : item.sourceKind === 'pinterest' || item.sourceKind === 'screenshot' ? (
           <div className="visual-card-shell">
             {assetSrc(item.thumbnailAsset || item.pinterestData?.imageAsset || item.screenshotData?.imageAsset) ? (
@@ -268,17 +332,35 @@ export const SourceCard: React.FC<SourceCardProps> = ({
             {item.notes && <p className="generic-card-note">{item.notes}</p>}
           </div>
         ) : (
-          <div className="generic-card-shell">
-            {assetSrc(item.thumbnailAsset) && (
-              <img className="generic-card-img" src={assetSrc(item.thumbnailAsset)} alt={item.title} decoding="async" loading="lazy" draggable={false} />
-            )}
-            <div className="generic-card-body">
-              <div className="gh-card-kicker">{item.sourceKind.toUpperCase()}</div>
-              <h3 className="gh-card-title">{item.title}</h3>
-              {item.description && <p className="gh-card-desc">{item.description}</p>}
-              {item.notes && <p className="generic-card-note">{item.notes}</p>}
-            </div>
-          </div>
+          (() => {
+            const article = item.articleData;
+            const siteLabel = article?.siteName || domainFromUrl(item.url);
+            const preview = item.description || article?.excerpt;
+            const pubDate = article?.publishedAt ? formatShortDate(article.publishedAt) : '';
+            return (
+              <div className={`generic-card-shell${article ? ' is-article' : ''}`}>
+                {assetSrc(item.thumbnailAsset) && (
+                  <img className="generic-card-img" src={assetSrc(item.thumbnailAsset)} alt={item.title} decoding="async" loading="lazy" draggable={false} />
+                )}
+                <div className="generic-card-body">
+                  <div className="gh-card-kicker-row">
+                    <span className="gh-card-kicker">{(siteLabel || item.sourceKind).toUpperCase()}</span>
+                    {article && <span className="gh-topic is-doc">ARTICLE</span>}
+                  </div>
+                  <h3 className="gh-card-title">{item.title}</h3>
+                  {preview && <p className="gh-card-desc sb-card-clamp-3">{preview}</p>}
+                  {article && (article.author || pubDate) && (
+                    <div className="generic-card-meta">
+                      {article.author && <span>{article.author}</span>}
+                      {article.author && pubDate && <span aria-hidden="true">·</span>}
+                      {pubDate && <span>{pubDate}</span>}
+                    </div>
+                  )}
+                  {item.notes && <p className="generic-card-note">{item.notes}</p>}
+                </div>
+              </div>
+            );
+          })()
         )}
       </>
     ),

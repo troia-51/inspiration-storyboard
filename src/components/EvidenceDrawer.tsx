@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { parseReadableBlocks, type ArticleBlock } from '../core/articleExtractor';
 import { DEFAULT_INSPECTOR_ZOOM } from '../core/noteInspector';
 import {
   INITIAL_DECK_ORDER,
@@ -49,6 +50,26 @@ interface ActiveInkBurst {
   x: number;
   y: number;
   seed: number;
+}
+
+function domainFromUrl(raw?: string): string {
+  if (!raw) return '';
+  try {
+    return new URL(raw).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+function blockClipText(block: ArticleBlock): string {
+  switch (block.kind) {
+    case 'list':
+      return block.items.map((entry, idx) => (block.ordered ? `${idx + 1}. ${entry}` : `- ${entry}`)).join('\n');
+    case 'code':
+      return block.code;
+    default:
+      return block.text;
+  }
 }
 
 function parseStampedNote(text: string) {
@@ -222,9 +243,10 @@ const SourceGallery = React.memo(function SourceGallery({ children }: { children
   return <div className={`sb-tear-gallery count-${Math.min(children.length, 2)}`}>{children}</div>;
 });
 
-const SourceProse = React.memo(function SourceProse({ item, rawBody, children }: {
+const SourceProse = React.memo(function SourceProse({ item, rawBody, truncated = false, children }: {
   item: CanvasItem;
   rawBody: string;
+  truncated?: boolean;
   children: React.ReactElement[];
 }) {
   const screenshotCaption =
@@ -239,6 +261,11 @@ const SourceProse = React.memo(function SourceProse({ item, rawBody, children }:
     <>
       {screenshotCaption && <p className="sb-tear-caption">{screenshotCaption}</p>}
       {children.length > 0 && <div className="sb-drawer-fulltext sb-tear-prose">{children}</div>}
+      {truncated && (
+        <p className="sb-doc-truncated-note">
+          Showing the first 120,000 characters. Open Original ↗ to read the rest.
+        </p>
+      )}
     </>
   );
 });
@@ -513,18 +540,29 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     const firstNonBlank = (...vals: Array<string | undefined>) =>
       vals.find(v => typeof v === 'string' && v.trim().length > 0) ?? '';
     if (item.xData) return firstNonBlank(item.xData.text, item.xData.article?.previewText, item.description);
-    if (item.githubData) return firstNonBlank(item.githubData.description, item.description);
+    if (item.githubData) return firstNonBlank(item.githubData.body, item.githubData.description, item.description);
+    if (item.articleData) return firstNonBlank(item.articleData.content, item.articleData.excerpt, item.description);
     return firstNonBlank(item.description, item.pinterestData?.description);
   }, [item]);
 
+  const useStructuredBlocks = Boolean(item?.articleData?.content || item?.githubData?.body);
+
+  const structuredBlocks = useMemo(() => {
+    if (!useStructuredBlocks || !rawBody) return null;
+    return parseReadableBlocks(rawBody);
+  }, [useStructuredBlocks, rawBody]);
+
   const paragraphs = useMemo(() => {
-    if (!rawBody) return [];
+    if (useStructuredBlocks || !rawBody) return [];
     const chunks = rawBody
       .split(/\r?\n[ \t]*\r?\n/)
       .map(s => s.replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, ''))
       .filter(s => s.trim().length > 0);
     return chunks.length > 0 ? chunks : [rawBody];
-  }, [rawBody]);
+  }, [useStructuredBlocks, rawBody]);
+
+  const hasClippableProse = structuredBlocks ? structuredBlocks.length > 0 : paragraphs.length > 0;
+  const isTruncatedBody = Boolean(item?.articleData?.truncated || item?.githubData?.truncated);
 
   const sourceGeom = useMemo(
     () => (item ? buildCardPaperGeometry(item.id, 'source', 780, 590) : null),
@@ -583,16 +621,26 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       ...(item.githubData?.ogAsset ? [item.githubData.ogAsset] : []),
       ...(item.screenshotData?.imageAsset ? [item.screenshotData.imageAsset] : []),
       ...(item.thumbnailAsset ? [item.thumbnailAsset] : []),
+      ...(item.articleData?.mediaAssets ?? []),
     ]
       .map(src => resolveAsset(src) ?? src)
       .filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
   }, [item, resolveAsset]);
 
-  const whoLabel = !item ? '' : item.vaultLink ? 'VAULT NOTE' : item.xData
-    ? `@${item.xData.handle}`
-    : item.githubData
-      ? `${item.githubData.owner}/${item.githubData.repo}`
-      : item.sourceKind.toUpperCase();
+  const whoLabel = !item
+    ? ''
+    : item.vaultLink
+      ? 'VAULT NOTE'
+      : item.xData
+        ? `@${item.xData.handle}`
+        : item.githubData
+          ? (item.githubData.entityKind === 'issue' || item.githubData.entityKind === 'pr') &&
+            item.githubData.number !== undefined
+            ? `${item.githubData.owner}/${item.githubData.repo}#${item.githubData.number}`
+            : `${item.githubData.owner}/${item.githubData.repo}`
+          : item.articleData
+            ? item.articleData.siteName || domainFromUrl(item.url) || 'ARTICLE'
+            : item.sourceKind.toUpperCase();
 
   const handleClipParagraph = useCallback((
     text: string,
@@ -647,9 +695,46 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
         )}
         {item.githubData && (
           <div className="sb-fan-metrics">
-            <span>★ {formatCompactCount(item.githubData.stars)}</span>
+            {item.githubData.entityKind === 'issue' && (
+              <span className="sb-doc-meta-pill">ISSUE #{item.githubData.number}</span>
+            )}
+            {item.githubData.entityKind === 'pr' && (
+              <span className="sb-doc-meta-pill">PR #{item.githubData.number}</span>
+            )}
+            {item.githubData.state && (
+              <span className={`gh-state-pill is-${item.githubData.state}`}>
+                {item.githubData.state.toUpperCase()}
+              </span>
+            )}
+            {item.githubData.entityKind === 'blob' && (
+              <>
+                <span className="sb-doc-meta-pill">FILE</span>
+                {item.githubData.filePath && <span className="sb-doc-meta-path">{item.githubData.filePath}</span>}
+                {item.githubData.ref && <span>@{item.githubData.ref}</span>}
+              </>
+            )}
+            {item.githubData.author && <span>@{item.githubData.author}</span>}
+            {(item.githubData.entityKind === undefined ||
+              item.githubData.entityKind === 'repo' ||
+              item.githubData.stars > 0) && (
+              <span>★ {formatCompactCount(item.githubData.stars)}</span>
+            )}
             {item.githubData.language && <span>{item.githubData.language}</span>}
-            {item.githubData.forks !== undefined && <span>Forks {item.githubData.forks}</span>}
+            {item.githubData.forks !== undefined && item.githubData.forks > 0 && (
+              <span>Forks {formatCompactCount(item.githubData.forks)}</span>
+            )}
+            {(!item.githubData.entityKind || item.githubData.entityKind === 'repo') && item.githubData.body && (
+              <span className="sb-doc-meta-pill">README</span>
+            )}
+          </div>
+        )}
+        {item.articleData && (item.articleData.author || item.articleData.publishedAt || item.articleData.siteName) && (
+          <div className="sb-fan-metrics">
+            {item.articleData.author && <span>By {item.articleData.author}</span>}
+            {item.articleData.siteName && item.articleData.siteName !== whoLabel && (
+              <span>{item.articleData.siteName}</span>
+            )}
+            {item.articleData.publishedAt && <span>{formatShortDate(item.articleData.publishedAt)}</span>}
           </div>
         )}
       </div>
@@ -680,36 +765,134 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     });
   }, [images, item, tooltipMode]);
 
-  const paragraphNodes = useMemo(() => paragraphs.map((para, idx) => {
-    const isClipped = clippedTexts.has(para);
-    return (
-      <div
-        key={idx}
-        className="sb-clip-para"
-        data-clipped={isClipped ? 'true' : undefined}
-        onClick={e => {
+  const paragraphNodes = useMemo(() => {
+    if (structuredBlocks) {
+      return structuredBlocks.map((block, idx) => {
+        const clipText = blockClipText(block);
+        const isClipped = clippedTexts.has(clipText);
+        if (block.kind === 'code') {
+          return (
+            <div
+              key={idx}
+              className="sb-doc-code-wrap"
+              data-doc-block="code"
+              data-clipped={isClipped ? 'true' : undefined}
+            >
+              <div className="sb-doc-code-head">
+                <span className="sb-doc-code-lang">{block.language || 'code'}</span>
+                <button
+                  type="button"
+                  className="sb-snip-btn is-inline"
+                  data-clip-para={idx}
+                  {...buildTooltipProps(tooltipMode, { ariaLabel: 'Clip code snippet', title: 'Clip code snippet' })}
+                  onClick={e => handleClipParagraph(clipText, idx, false, { x: e?.clientX, y: e?.clientY })}
+                >
+                  CLIP ✂
+                </button>
+              </div>
+              <pre className="sb-doc-code" data-scroll-x-contain="true" tabIndex={0}>
+                <code>{block.code}</code>
+              </pre>
+              {snipFlash && !snipFlash.dock && snipFlash.idx === idx && (
+                <span key={`snip-${snipFlash.seq}`} className="sb-sfx-pop" aria-hidden="true">SNIP!</span>
+              )}
+            </div>
+          );
+        }
+
+        const onBlockClick = (e: React.MouseEvent<HTMLDivElement>) => {
           const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
           if (sel && sel.length > 0) return;
           if ((e?.target as HTMLElement | null)?.closest?.('button, a')) return;
-          handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY });
-        }}
-      >
-        <p className="sb-riso-highlight">{para}</p>
-        <button
-          type="button"
-          className="sb-snip-btn"
-          data-clip-para={idx}
-          {...buildTooltipProps(tooltipMode, { ariaLabel: 'Clip verbatim quote', title: 'Clip verbatim quote' })}
-          onClick={e => handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY })}
+          handleClipParagraph(clipText, idx, false, { x: e?.clientX, y: e?.clientY });
+        };
+
+        let bodyNode: React.ReactNode;
+        let blockClass = 'sb-clip-para';
+        if (block.kind === 'heading') {
+          blockClass = `sb-clip-para sb-doc-block-heading is-h${block.level}`;
+          const HeadingTag = block.level <= 2 ? 'h3' : 'h4';
+          bodyNode = <HeadingTag className="sb-doc-heading sb-riso-highlight">{block.text}</HeadingTag>;
+        } else if (block.kind === 'quote') {
+          blockClass = 'sb-clip-para sb-doc-block-quote';
+          bodyNode = (
+            <blockquote className="sb-doc-quote">
+              <span className="sb-riso-highlight">{block.text}</span>
+            </blockquote>
+          );
+        } else if (block.kind === 'list') {
+          blockClass = 'sb-clip-para sb-doc-block-list';
+          const ListTag = block.ordered ? 'ol' : 'ul';
+          bodyNode = (
+            <ListTag className="sb-doc-list">
+              {block.items.map((entry, itemIdx) => (
+                <li key={itemIdx}>
+                  <span className="sb-riso-highlight">{entry}</span>
+                </li>
+              ))}
+            </ListTag>
+          );
+        } else {
+          bodyNode = <p className="sb-riso-highlight">{block.text}</p>;
+        }
+
+        return (
+          <div
+            key={idx}
+            className={blockClass}
+            data-doc-block={block.kind}
+            data-clipped={isClipped ? 'true' : undefined}
+            onClick={onBlockClick}
+          >
+            {bodyNode}
+            <button
+              type="button"
+              className="sb-snip-btn"
+              data-clip-para={idx}
+              {...buildTooltipProps(tooltipMode, { ariaLabel: 'Clip verbatim quote', title: 'Clip verbatim quote' })}
+              onClick={e => handleClipParagraph(clipText, idx, false, { x: e?.clientX, y: e?.clientY })}
+            >
+              CLIP ✂
+            </button>
+            {snipFlash && !snipFlash.dock && snipFlash.idx === idx && (
+              <span key={`snip-${snipFlash.seq}`} className="sb-sfx-pop" aria-hidden="true">SNIP!</span>
+            )}
+          </div>
+        );
+      });
+    }
+
+    return paragraphs.map((para, idx) => {
+      const isClipped = clippedTexts.has(para);
+      return (
+        <div
+          key={idx}
+          className="sb-clip-para"
+          data-clipped={isClipped ? 'true' : undefined}
+          onClick={e => {
+            const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+            if (sel && sel.length > 0) return;
+            if ((e?.target as HTMLElement | null)?.closest?.('button, a')) return;
+            handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY });
+          }}
         >
-          CLIP ✂
-        </button>
-        {snipFlash && !snipFlash.dock && snipFlash.idx === idx && (
-          <span key={`snip-${snipFlash.seq}`} className="sb-sfx-pop" aria-hidden="true">SNIP!</span>
-        )}
-      </div>
-    );
-  }), [paragraphs, clippedTexts, snipFlash, handleClipParagraph, tooltipMode]);
+          <p className="sb-riso-highlight">{para}</p>
+          <button
+            type="button"
+            className="sb-snip-btn"
+            data-clip-para={idx}
+            {...buildTooltipProps(tooltipMode, { ariaLabel: 'Clip verbatim quote', title: 'Clip verbatim quote' })}
+            onClick={e => handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY })}
+          >
+            CLIP ✂
+          </button>
+          {snipFlash && !snipFlash.dock && snipFlash.idx === idx && (
+            <span key={`snip-${snipFlash.seq}`} className="sb-sfx-pop" aria-hidden="true">SNIP!</span>
+          )}
+        </div>
+      );
+    });
+  }, [structuredBlocks, paragraphs, clippedTexts, snipFlash, handleClipParagraph, tooltipMode]);
 
   const cutouts = useMemo(() => {
     if (!cutsGeom || !totalClips) return null;
@@ -983,6 +1166,9 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
               {item.xData?.createdAt && (
                 <span className="sb-fan-meta">· {formatShortDate(item.xData.createdAt)}</span>
               )}
+              {!item.xData && item.articleData?.publishedAt && (
+                <span className="sb-fan-meta">· {formatShortDate(item.articleData.publishedAt)}</span>
+              )}
               {item.verdict === 'keep' && (
                 <span
                   className="sb-tear-verdict sb-diecut-tag is-keep"
@@ -1048,7 +1234,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
             </div>
 
             <SourceGallery>{gallery}</SourceGallery>
-            <SourceProse item={item} rawBody={rawBody}>{paragraphNodes}</SourceProse>
+            <SourceProse item={item} rawBody={rawBody} truncated={isTruncatedBody}>{paragraphNodes}</SourceProse>
           </div>
         </section>
 
@@ -1106,7 +1292,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
             inert={cutsPos !== 0 || undefined}
             aria-hidden={cutsPos !== 0 || undefined}
           >
-            <Cutouts editable={editable} hasParagraphs={paragraphs.length > 0}>{cutouts}</Cutouts>
+            <Cutouts editable={editable} hasParagraphs={hasClippableProse}>{cutouts}</Cutouts>
 
             {/* Live Animated Rubber Hose Star Chorus dancing directly on the ruled butter-yellow pad */}
             {cutsPos === 0 && (

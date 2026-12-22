@@ -78,14 +78,16 @@ function bullet(...parts: Array<string | undefined>): string {
 }
 
 function cardBullet(item: CanvasItem): string {
-  const { xData: post, githubData: repo } = item;
+  const { xData: post, githubData: repo, articleData } = item;
   return bullet(
     item.title, post?.authorName, post?.handle && '@' + post.handle,
-    repo && `${repo.owner}/${repo.repo}`, item.url,
+    articleData?.author, articleData?.siteName,
+    repo && `${repo.owner}/${repo.repo}`, repo?.filePath, repo?.number ? '#' + repo.number : undefined, repo?.state, item.url,
     item.verdict !== 'none' ? item.verdict : undefined,
     item.rating === undefined ? undefined : `${item.rating}/5`,
     item.description, post?.text, post?.article?.title, post?.article?.previewText,
-    item.pinterestData?.description, repo?.description, item.screenshotData?.caption, item.notes,
+    item.pinterestData?.description, repo?.description !== item.description ? repo?.description : undefined,
+    item.screenshotData?.caption, item.notes,
   );
 }
 
@@ -111,7 +113,7 @@ function vaultPath(path: string): string | undefined {
 // Enumeration borrows each existing field. Only rewriting supplies a destination card.
 function visitItemAssets(item: CanvasItem, visit: (path: string, id: string, slot: string, index?: number) => string,
   dest?: CanvasItem) {
-  const { id, thumbnailAsset, xData, pinterestData, githubData, screenshotData } = item;
+  const { id, thumbnailAsset, xData, articleData, pinterestData, githubData, screenshotData } = item;
   if (thumbnailAsset !== undefined) {
     const path = visit(thumbnailAsset, id, 'thumbnail');
     if (dest) dest.thumbnailAsset = path;
@@ -131,6 +133,14 @@ function visitItemAssets(item: CanvasItem, visit: (path: string, id: string, slo
       if (copy) copy.article = { ...xData.article, coverAsset: path };
     }
     if (dest && copy) dest.xData = copy;
+  }
+  if (articleData) {
+    const copy = dest && { ...articleData, mediaAssets: new Array<string>(articleData.mediaAssets.length) };
+    for (let i = 0; i < articleData.mediaAssets.length; i++) {
+      const path = visit(articleData.mediaAssets[i], id, 'article', i);
+      if (copy) copy.mediaAssets[i] = path;
+    }
+    if (dest && copy) dest.articleData = copy;
   }
   if (pinterestData?.imageAsset !== undefined) {
     const path = visit(pinterestData.imageAsset, id, 'pin');

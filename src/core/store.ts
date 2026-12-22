@@ -324,7 +324,7 @@ export function promoteInboxItemToBoard(inbox: InboxItem[], board: BoardDocument
 export function canvasItemToInboxItem(item: CanvasItem): InboxItem {
   const {
     id, sourceKind, title, url, description, notes, tags, createdAt,
-    thumbnailAsset, xData, pinterestData, githubData, screenshotData,
+    thumbnailAsset, xData, articleData, pinterestData, githubData, screenshotData,
   } = item;
   return {
     id,
@@ -337,6 +337,7 @@ export function canvasItemToInboxItem(item: CanvasItem): InboxItem {
     createdAt,
     ...(thumbnailAsset !== undefined ? { thumbnailAsset } : {}),
     ...(xData !== undefined ? { xData } : {}),
+    ...(articleData !== undefined ? { articleData } : {}),
     ...(pinterestData !== undefined ? { pinterestData } : {}),
     ...(githubData !== undefined ? { githubData } : {}),
     ...(screenshotData !== undefined ? { screenshotData } : {}),
@@ -457,13 +458,15 @@ export function filterItemsForStream(boards: BoardDocument[], filters: StreamFil
       if (sourceKind && sourceKind !== 'all' && item.sourceKind !== sourceKind) continue;
       if (verdict && verdict !== 'all' && item.verdict !== verdict) continue;
       if (query) {
-        const { xData, githubData } = item;
+        const { xData, articleData, githubData } = item;
         const hitsCard = contains(item.title) || contains(item.description) || contains(item.notes) ||
           item.tags.some(contains) || contains(item.screenshotData?.caption) || contains(xData?.text) ||
           contains(xData?.authorName) || (xData && contains('@' + xData.handle)) || contains(xData?.article?.title) ||
           contains(xData?.article?.previewText) || contains(githubData?.description) || contains(githubData?.owner) ||
           contains(githubData?.repo) || contains(githubData?.language) || githubData?.topics?.some(contains) ||
-          contains(item.pinterestData?.description);
+          contains(item.pinterestData?.description) || contains(articleData?.author) || contains(articleData?.siteName) ||
+          contains(githubData?.filePath) || contains(githubData?.author) ||
+          contains(articleData?.content) || contains(githubData?.body);
         if (!hitsCard) {
           linked ??= matchingNotes(board, query);
           if (!linked.has(item.id)) continue;
