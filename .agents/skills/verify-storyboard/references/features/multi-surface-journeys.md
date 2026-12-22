@@ -17,7 +17,7 @@ Work normally across surfaces: open Inbox (`I`), pin an item, open its `Evidence
 
 ```bash
 npm test                                  # full 27-file Vitest regression suite
-npm run build && npm run verify           # full local desktop + public desktop + public mobile Chrome sweep
+npm run build && npm run preview   # check the public desktop and mobile views separately
 npm run build:obsidian                    # verify Obsidian offline CJS bundle & CSS scope build cleanly
 ```
 
@@ -27,7 +27,7 @@ npm run build:obsidian                    # verify Obsidian offline CJS bundle &
 
 ## Gotchas
 
-- `npm run verify` only drives the Web App (`vite dev` and `vite preview`); it does NOT launch Obsidian Electron. Report live Obsidian desktop checks separately when plugin code changes.
+- Run `node scripts/prove-it-ui.mjs` against the local web editor. Check public preview and the Obsidian desktop host separately.
 - Manual / unreachable gaps to name explicitly when relevant: live Obsidian desktop host clicks/ribbon/commands, real OS native file drops onto the window, and live third-party X/Pinterest/GitHub network scraping.
 - Switching boards while an overlay is open closes `evidence`/`note`/`new-board` and clears `connectFromId`; only `inbox` can opt into `keepDrawer: true`.
 - After deleting a node or connection, focus is explicitly moved to `.sb-app-shell` so an immediate `⌘Z` works; if a change removes that focus handoff, keyboard undo silently stops working.

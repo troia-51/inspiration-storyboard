@@ -20,7 +20,7 @@ Always visible at desktop (`>=768px`) in `.sb-topbar`. Click the title to rename
 
 ```bash
 npm test -- tests/boardOrder.test.ts tests/round12-blindspots.test.ts tests/undoAndDelete.test.ts
-npm run verify   # exercises workspace rename, tab drag reorder, reload persistence, PUBLIC isolation
+node scripts/prove-it-ui.mjs http://127.0.0.1:5174/   # local nav and note layout, requires vite dev
 ```
 
 - Rename: click `button[aria-label="Rename workspace"]`, fill `textbox[aria-label="Workspace title"]`, press `Enter`, await `PUT /__local/site` (200), reload and assert `.sb-ws-title` + `document.title`.

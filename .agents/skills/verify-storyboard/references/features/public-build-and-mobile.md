@@ -19,7 +19,7 @@ Build with `npm run build`, serve with `npm run preview` (`http://127.0.0.1:4173
 
 ```bash
 npm test -- tests/marginNoteParity.test.ts tests/publishFilter.test.ts tests/localApiPlugin.test.ts tests/store.test.ts
-npm run build && npm run verify   # verifies desktop 1440x900 PUBLIC isolation + mobile 390x844 MobileStream search & overflow
+npm run build && npm run preview   # check the public desktop and mobile views separately
 ```
 
 - Static isolation: inspect `dist/public-data.json` (`mode === 'public'`, `inbox.length === 0`, every board has `published: true`) and confirm draft board tabs (e.g., `Palette Studies`) have count `0` on `vite preview`.
