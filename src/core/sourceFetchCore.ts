@@ -192,7 +192,7 @@ async function capturePage(url: string, host: CaptureHost, io: CaptureIO, previe
   const page = await io.page(url);
   const extracted: ExtractedArticle = previewOnly
     ? { ...extractPagePreview(page.html, host === 'vault'), imageUrls: [] }
-    : extractArticleFromHtml(page.html, page.url);
+    : extractArticleFromHtml(page.html, page.url, { sourceUrl: url });
   const { title, description, coverImage, content, excerpt, author, siteName, publishedAt, truncated } = extracted;
   if (!title && !description && !coverImage && !content) {
     throw new Error('The page has no readable title, description or preview.');
