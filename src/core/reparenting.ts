@@ -1,6 +1,6 @@
 import type { EdgeNodeBox } from './edgeRouting.ts';
-import { addConnection, moveNode } from './store.ts';
-import type { BoardDocument, Verdict } from './types.ts';
+import { addConnection } from './store.ts';
+import type { BoardDocument, CanvasNode, Verdict } from './types.ts';
 
 type Boxes = Readonly<Record<string, EdgeNodeBox>>;
 
@@ -178,11 +178,31 @@ export function attachChildToParent(board: BoardDocument, parentId: string, chil
   if (movableChildren.length === 0) return result;
 
   let x = findRowStartX(parentId, movableChildren, boxes, rowY, nodes);
+  const moves = new Map<string, { x: number; y: number }>();
   for (const id of movableChildren) {
     if (!Number.isFinite(x) || !Number.isFinite(rowY)) return board;
     const node = nodes.get(id)!;
-    if (node.x !== x || node.y !== rowY) result = moveNode(result, id, x, rowY);
+    if (node.x !== x || node.y !== rowY) moves.set(id, { x, y: rowY });
     x += boxes[id].width + GAP_X;
   }
-  return result;
+  if (!moves.size) return result;
+
+  function applyMoves<T extends CanvasNode>(rows: T[]): T[] {
+    let next = rows;
+    for (let i = 0; i < rows.length && moves.size; i++) {
+      const node = rows[i];
+      const move = moves.get(node.id);
+      if (!move) continue;
+      // Like moveNode, update only the first match across collections.
+      moves.delete(node.id);
+      if (node.x === move.x && node.y === move.y) continue;
+      if (next === rows) next = rows.slice();
+      next[i] = { ...node, ...move };
+    }
+    return next;
+  }
+  const items = applyMoves(result.items);
+  const aiNotes = applyMoves(result.aiNotes);
+  const judgmentNotes = applyMoves(result.judgmentNotes);
+  return { ...result, items, aiNotes, judgmentNotes };
 }

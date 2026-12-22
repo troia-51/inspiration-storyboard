@@ -278,11 +278,11 @@ function insertInOriginalOrder<T extends { id: string }>(current: T[], originalI
       after.set(previous, group);
     }
   }
-  const result = after.get(null) ?? [];
+  const result: T[] = [];
+  for (const item of after.get(null) ?? []) result.push(item);
   for (const row of current) {
     result.push(row);
-    const group = after.get(row.id);
-    if (group) result.push(...group);
+    for (const item of after.get(row.id) ?? []) result.push(item);
   }
   return result;
 }

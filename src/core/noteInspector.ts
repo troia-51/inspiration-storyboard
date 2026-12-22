@@ -26,13 +26,19 @@ export function findLinkedSourceItem(
   const notes = noteKind === 'ai' ? board.aiNotes : board.judgmentNotes;
   const note = notes.find(n => n.id === noteId);
   if (!note) return null;
-  const source = board.items.find(item => item.id === note.sourceItemId);
-  if (source) return source;
+  if (note.sourceItemId !== undefined) {
+    const source = board.items.find(item => item.id === note.sourceItemId);
+    if (source) return source;
+  }
 
+  const itemsById = new Map<string, CanvasItem>();
+  for (const item of board.items) {
+    if (!itemsById.has(item.id)) itemsById.set(item.id, item);
+  }
   for (const { fromId, toId } of board.connections) {
     if (fromId !== noteId && toId !== noteId) continue;
     const otherId = fromId === noteId ? toId : fromId;
-    const linked = board.items.find(item => item.id === otherId);
+    const linked = itemsById.get(otherId);
     if (linked) return linked;
   }
   return null;

@@ -1,5 +1,5 @@
 import { roundCoordinate } from './canvasCoordinates.ts';
-import { nextId, reservedCanvasIds } from './store.ts';
+import { hasReservedCanvasId, nextId } from './store.ts';
 import {
   DEFAULT_FREE_TEXT_COLOR, DEFAULT_FREE_TEXT_FONT_SIZE, MAX_FREE_TEXT_FONT_SIZE, MIN_FREE_TEXT_FONT_SIZE,
   isCanvasTextItem, type BoardDocument, type CanvasTextItem,
@@ -104,10 +104,11 @@ export function estimateFreeTextBounds({ x, y, text, fontSize }: CanvasTextItem)
 export function addFreeText(
   board: BoardDocument, input: Omit<CanvasTextItem, 'id' | 'fontSize'> & { id?: string; fontSize?: number },
 ): { board: BoardDocument; item: CanvasTextItem | null } {
-  const ids = reservedCanvasIds(board);
-  const { id = nextId('text-', ids), x, y, text,
+  const { id: requestedId, x, y, text,
     fontSize = DEFAULT_FREE_TEXT_FONT_SIZE, color = DEFAULT_FREE_TEXT_COLOR } = input;
-  if (ids.has(id) || typeof text !== 'string' || !Number.isFinite(fontSize)) return { board, item: null };
+  if (requestedId !== undefined && hasReservedCanvasId(board, requestedId)) return { board, item: null };
+  const id = requestedId === undefined ? nextId('text-', candidate => hasReservedCanvasId(board, candidate)) : requestedId;
+  if (typeof text !== 'string' || !Number.isFinite(fontSize)) return { board, item: null };
   const item = { id, x, y, text: normalizeFreeTextContent(text), fontSize: clampFreeTextFontSize(fontSize), color };
   if (!isCanvasTextItem(item)) return { board, item: null };
   return { board: { ...board, texts: [...(board.texts ?? []), item] }, item };

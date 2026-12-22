@@ -41,15 +41,28 @@ export function reservedCanvasIds(board: BoardDocument) {
   return ids;
 }
 
+function containsId(rows: readonly { id: string }[] | undefined, id: string) {
+  if (!rows) return false;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].id === id) return true;
+  }
+  return false;
+}
+
+export function hasReservedCanvasId(board: BoardDocument, id: string) {
+  return containsId(board.items, id) || containsId(board.aiNotes, id) || containsId(board.judgmentNotes, id) ||
+    containsId(board.connections, id) || containsId(board.strokes, id) || containsId(board.texts, id);
+}
+
 let fallbackSequence = 0;
 
-export function nextId(prefix: string, ids: ReadonlySet<string>) {
+export function nextId(prefix: string, ids: ReadonlySet<string> | ((id: string) => boolean)) {
   let candidate: string;
   do {
     const suffix = globalThis.crypto?.randomUUID?.() ??
       `${Date.now().toString(36)}-${(++fallbackSequence).toString(36)}-${Math.random().toString(36).slice(2)}`;
     candidate = isValidId(prefix + suffix) ? prefix + suffix : suffix;
-  } while (ids.has(candidate));
+  } while (typeof ids === 'function' ? ids(candidate) : ids.has(candidate));
   return candidate;
 }
 
@@ -247,13 +260,31 @@ export function restoreStrokes(board: BoardDocument, strokesToRestore: readonly 
   return restored.length ? { ...board, strokes: [...(board.strokes ?? []), ...restored] } : board;
 }
 
-export function restoreStrokesAt(
-  board: BoardDocument,
-  entries: ReadonlyArray<{ index: number; stroke: RedlineStroke }>,
-): BoardDocument {
+type StrokeInsertion = { index: number; stroke: RedlineStroke };
+
+// A NaN compares equal during sort but splices at zero, so indices can go
+// backwards. Compose the two halves: each later insertion shifts the earlier
+// positions at or after it by one. Only the new strokes need reordering.
+function finalInsertionSlots(entries: StrokeInsertion[]): StrokeInsertion[] {
+  if (entries.length < 2) return entries;
+  const mid = Math.floor(entries.length / 2);
+  const earlier = finalInsertionSlots(entries.slice(0, mid));
+  const later = finalInsertionSlots(entries.slice(mid));
+  const slots: StrokeInsertion[] = [];
+  let j = 0;
+  for (const entry of earlier) {
+    while (j < later.length && later[j].index <= entry.index + j) slots.push(later[j++]);
+    entry.index += j;
+    slots.push(entry);
+  }
+  while (j < later.length) slots.push(later[j++]);
+  return slots;
+}
+
+export function restoreStrokesAt(board: BoardDocument, entries: readonly StrokeInsertion[]): BoardDocument {
   if (!entries.length) return board;
   const ids = reservedCanvasIds(board);
-  const valid: Array<{ index: number; stroke: RedlineStroke }> = [];
+  let valid: StrokeInsertion[] = [];
   for (const entry of entries) {
     if (!isRedlineStroke(entry.stroke) || ids.has(entry.stroke.id)) continue;
     ids.add(entry.stroke.id);
@@ -261,10 +292,26 @@ export function restoreStrokesAt(
   }
   if (!valid.length) return board;
   valid.sort((a, b) => a.index - b.index);
-  const next = [...(board.strokes ?? [])];
-  for (const { index, stroke } of valid) {
-    next.splice(Math.min(index, next.length), 0, stroke);
+  const current = board.strokes ?? [];
+  if (valid.some(entry => Number.isNaN(entry.index))) {
+    for (let i = 0; i < valid.length; i++) valid[i].index = Math.min(valid[i].index || 0, current.length + i);
+    valid = finalInsertionSlots(valid);
   }
+
+  const next: RedlineStroke[] = [];
+  const pending: RedlineStroke[] = [];
+  let cursor = 0;
+  // Only the prefix before the next index is final. Equal indices stack
+  // newest-first, while a gap past the end drains everything before appending.
+  function emitUntil(index: number) {
+    while (next.length < index && pending.length) next.push(pending.pop()!);
+    while (next.length < index && cursor < current.length) next.push(current[cursor++]);
+  }
+  for (const { index, stroke } of valid) {
+    emitUntil(index);
+    pending.push(stroke);
+  }
+  emitUntil(Infinity);
   return { ...board, strokes: next };
 }
 
