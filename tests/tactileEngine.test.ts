@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildTornEdgePath, buildWobblyFramePath, createInkBurst } from '../src/core/tactileEngine';
+import { buildTornEdgePath, buildWobblyFramePath } from '../src/core/tactileEngine';
 
 type Point = [number, number];
 
@@ -44,7 +44,7 @@ describe('seeded SVG geometry', () => {
     it(`${name} replays the same seed independently of call order`, () => {
       const paths = [0, 1, 2, -7, 4321].map(seed => draw(220, 94, seed));
       expect(new Set(paths).size).toBe(paths.length);
-      createInkBurst(8, 10, 999);
+      draw(8, 10, 999);
       expect(draw(220, 94, 1)).toBe(paths[1]);
       expect(draw(220, 94, -7.2)).toBe(paths[3]);
       expect(draw(220, 94, 2147483647)).toBe(paths[1]);
@@ -102,58 +102,13 @@ describe('seeded SVG geometry', () => {
     expect(new Set(paper.slice(2).map(p => p[1])).size).toBeGreaterThan(12);
   });
 
-  it('uses no ambient randomness across paths and ink bursts', () => {
+  it('uses no ambient randomness when drawing paths', () => {
     const random = vi.spyOn(Math, 'random');
     try {
       for (const draw of Object.values(drawings)) draw(160, 80, 7);
-      createInkBurst(0, 0, 7);
       expect(random).not.toHaveBeenCalled();
     } finally {
       random.mockRestore();
     }
-  });
-});
-
-describe('createInkBurst', () => {
-  it('matches the Park–Miller sequence after two warm-up draws', () => {
-    const [p] = createInkBurst(0, 0, 1, 1);
-    const turns = 1 + Math.atan2(p.vy, p.vx) / (2 * Math.PI);
-    expect(turns).toBeCloseTo((1622650073 - 1) / 2147483646, 14);
-    expect(Math.hypot(p.vx, p.vy)).toBeCloseTo(70 + 165 * (984943658 - 1) / 2147483646, 10);
-  });
-
-  it('replays a local burst and translates only its origins', () => {
-    const burst = createInkBurst(10, 20, 7);
-    expect(burst).toHaveLength(12);
-    expect(createInkBurst(10, 20, 8)).not.toEqual(burst);
-    expect(createInkBurst(10, 20, 7)).toEqual(burst);
-    expect(createInkBurst(-5, 40, 7)).toEqual(burst.map(p => ({ ...p, x: -5, y: 40 })));
-    expect(createInkBurst(NaN, Infinity, 7)).toEqual(createInkBurst(0, 0, 7));
-    expect(createInkBurst(0, 0, NaN)).toEqual(createInkBurst(0, 0, 0));
-  });
-
-  it('launches both ink and stars, one particle per angular sector with bounded motion', () => {
-    const burst = createInkBurst(42, 90, 27, 40);
-    expect(burst).toHaveLength(40);
-    expect(new Set(burst.map(p => p.type))).toEqual(new Set(['ink', 'star']));
-    for (const [i, p] of burst.entries()) {
-      const angle = Math.atan2(p.vy, p.vx) / (2 * Math.PI);
-      expect(Math.floor((angle < 0 ? angle + 1 : angle) * burst.length)).toBe(i);
-      expect([p.x, p.y]).toEqual([42, 90]);
-      expect(Math.hypot(p.vx, p.vy)).toBeGreaterThanOrEqual(70);
-      expect(Math.hypot(p.vx, p.vy)).toBeLessThan(235);
-      expect(p.radius).toBeGreaterThanOrEqual(p.type === 'star' ? 2.5 : 0.7);
-      expect(p.radius).toBeLessThan(p.type === 'star' ? 5 : 2.5);
-      expect(p.rotation).toBeGreaterThanOrEqual(0);
-      expect(p.rotation).toBeLessThan(2 * Math.PI);
-      expect(Math.abs(p.spin)).toBeLessThanOrEqual(8);
-      expect(p.lifetime).toBeGreaterThanOrEqual(0.22);
-      expect(p.lifetime).toBeLessThan(0.5);
-    }
-  });
-
-  it('takes only whole particles and ignores invalid counts', () => {
-    for (const n of [0, -1, Infinity, NaN, 100_001, Number.MAX_VALUE]) expect(createInkBurst(0, 0, 1, n)).toEqual([]);
-    expect(createInkBurst(0, 0, 1, 5.5)).toHaveLength(5);
   });
 });

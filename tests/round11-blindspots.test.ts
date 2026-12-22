@@ -409,7 +409,10 @@ describe('Round 11 · paragraph clicks and highlights', () => {
     expect(app.save.mock.calls[0][0].judgmentNotes).toMatchObject([
       { text: '[PRINCIPLE] “Second paragraph”', sourceItemId: 'first' },
     ]);
+    expect(container.one('.sb-cutout-text').text).toBe('“Second paragraph”');
     expect(highlights()).toEqual([null, 'true']);
+    expect(snip()).toHaveLength(0);
+    expect(burst()).toHaveLength(0);
     await click(container.one('.sb-fan-close-pin'));
     expect(paragraphs()).toHaveLength(0);
     await app.select(0);
@@ -514,44 +517,44 @@ describe('Round 11 · paragraph clicks and highlights', () => {
   });
 });
 
-describe('Round 11 · ink burst lifetime', () => {
-  it('T1 replaces both timers on rapid clicks and expires each effect from the last click', async () => {
-    await showDrawer(board());
-    const button = paragraphs()[0].one('button');
-    expect(vi.getTimerCount()).toBe(0);
-    await click(button);
-    const first = container.one('.sb-ink-burst-layer');
-    expect(first.children).toHaveLength(10);
-    expect(vi.getTimerCount()).toBe(2);
-    await advance(80);
-    await click(button);
-    const second = container.one('.sb-ink-burst-layer');
-    expect(second).not.toBe(first);
-    expect(second.children).toHaveLength(10);
-    expect(second.children[0].style).toMatchObject({ left: '112px', top: '87px' });
-    expect(vi.getTimerCount()).toBe(2);
-    await advance(619); // Both original deadlines have passed.
-    expect(container.one('.sb-ink-burst-layer')).toBe(second);
-    expect(snip()).toHaveLength(1);
-    await advance(1);
-    expect(burst()).toHaveLength(0);
-    expect(vi.getTimerCount()).toBe(1);
-    await advance(29);
-    expect(snip()).toHaveLength(1);
-    await advance(1);
+describe('Round 11 · clipping without pop-ups or particles', () => {
+  function expectNoClipEffects() {
     expect(snip()).toHaveLength(0);
+    expect(burst()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  }
+
+  it('T1 highlights a paragraph and adds a cutout on each click without starting timers', async () => {
+    await showDrawer(board());
+    await click(paragraphs()[0].one('button'));
+    expect(highlights()).toEqual(['true', null]);
+    expect(container.one('.sb-cutout-text').text).toBe('“First paragraph”');
+    expectNoClipEffects();
+    await click(paragraphs()[0].one('p'));
+    expect(container.all('.sb-cutout')).toHaveLength(2);
+    expectNoClipEffects();
+    await render(null);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('T2 cancels the replacement burst and flash on unmount before either deadline', async () => {
-    await showDrawer(board());
-    await click(paragraphs()[0].one('button'));
-    await click(paragraphs()[1].one('button'));
-    expect(vi.getTimerCount()).toBe(2);
-    await render(null);
-    expect(vi.getTimerCount()).toBe(0);
-    await advance(1000);
-    expect(vi.getTimerCount()).toBe(0);
+  it.each(['article', 'GitHub'])('T2 clips %s quotes and code blocks verbatim', async kind => {
+    const data = board();
+    const body = '> Check first.\n\n```ts\nconst ready = true;\n```';
+    if (kind === 'article') {
+      data.items[0].articleData = { content: body, mediaAssets: [] };
+    } else {
+      data.items[0].sourceKind = 'github';
+      data.items[0].githubData = { owner: 'org', repo: 'project', description: '', stars: 0, body };
+    }
+    await showDrawer(data);
+    await click(container.one('.sb-doc-block-quote').one('.sb-riso-highlight'));
+    expect(highlights()).toEqual(['true']);
+    expect(container.one('.sb-cutout-text').text).toBe('“Check first.”');
+    expectNoClipEffects();
+    await click(container.one('.sb-doc-code-wrap').one('button'));
+    expect(container.one('.sb-doc-code-wrap').getAttribute('data-clipped')).toBe('true');
+    expect(container.all('.sb-cutout-text').map(c => c.text)).toEqual(['“const ready = true;”', '“Check first.”']);
+    expectNoClipEffects();
   });
 });
 

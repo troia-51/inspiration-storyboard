@@ -1,15 +1,5 @@
-const TAU = 2 * Math.PI;
-
 function finite(value: number): number {
   return Number.isFinite(value) ? value : 0;
-}
-
-// Guard against accidental multi-million-object allocations from corrupt counts.
-const MAX_ITEMS = 100_000;
-
-function itemCount(count: number): number {
-  const size = Math.trunc(count);
-  return size > 0 && size <= MAX_ITEMS ? size : 0;
 }
 
 // Park–Miller minimal standard. The product stays below 2^53 at every step.
@@ -97,37 +87,4 @@ export function buildTornEdgePath(width: number, height: number, seed = 1): stri
   }
   path.push('L', point(0, height), 'Z');
   return path.join(' ');
-}
-
-interface InkParticle {
-  type: 'star' | 'ink';
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  radius: number;
-  rotation: number;
-  spin: number;
-  lifetime: number;
-}
-
-/** Initial conditions in px, seconds and radians. Each particle has its own angular sector. */
-export function createInkBurst(originX: number, originY: number, seed = 1, count = 12): InkParticle[] {
-  const random = parkMiller(seed);
-  const size = itemCount(count);
-  const x = finite(originX), y = finite(originY);
-  return Array.from({ length: size }, (_, i) => {
-    const angle = TAU * (i + random()) / size;
-    const speed = 70 + random() * 165;
-    const star = random() < 0.2;
-    return {
-      type: star ? 'star' : 'ink',
-      x, y,
-      vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
-      radius: star ? 2.5 + random() * 2.5 : 0.7 + random() * 1.8,
-      rotation: random() * TAU,
-      spin: (random() - 0.5) * 16,
-      lifetime: 0.22 + random() * 0.28,
-    };
-  });
 }

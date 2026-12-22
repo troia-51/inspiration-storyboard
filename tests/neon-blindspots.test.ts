@@ -1223,7 +1223,7 @@ describe('evidence quick clips and filing', () => {
     expect(drawer.all('article')).toHaveLength(0);
   });
 
-  it('does not show the previous card’s SNIP animation on a freshly opened card', async () => {
+  it('keeps saved cutouts on their source when reopening the drawer on another card', async () => {
     const local = board('alpha');
     local.items[0].description = 'Clip me';
     local.items.push({ ...local.items[0], id: 'other', description: 'Never clipped' });
@@ -1231,12 +1231,14 @@ describe('evidence quick clips and filing', () => {
     await act(async () => app.canvas().onSelectItem(local.items[0]));
     const drawer = await mount(EvidenceDrawer, () => app.one(EvidenceDrawer));
     await click(drawer.one('button', b => b.className === 'sb-snip-btn'));
+    await drawer.refresh();
+    expect(drawer.one('p', p => p.className === 'sb-cutout-text').children).toBe('“Clip me”');
     await act(async () => app.one(EvidenceDrawer).onClose());
     await drawer.refresh();
     await act(async () => app.canvas().onSelectItem(local.items[1]));
     await drawer.refresh();
     expect(drawer.one('p').children).toBe('Never clipped');
-    expect(drawer.all('span').map(s => s.children)).not.toContain('SNIP!');
+    expect(drawer.all('article')).toHaveLength(0);
   });
 });
 
@@ -1892,26 +1894,6 @@ describe('Sprint 2 Reading Sheet', () => {
     expect(drawer.all('article')).toHaveLength(2);
     await click(drawer.all('button').filter(b => b['aria-label'] === 'Remove clipped note')[0]);
     expect(drawer.all('article')).toHaveLength(1);
-  });
-
-  it('does not let an earlier card cut short the next SNIP flash', async () => {
-    const local = board('alpha');
-    local.items[0].description = 'First';
-    local.items.push({ ...local.items[0], id: 'other', description: 'Second' });
-    const app = await editor([local]);
-    const drawer = await mount(EvidenceDrawer, () => app.one(EvidenceDrawer));
-    async function clip(index: number) {
-      await act(async () => app.canvas().onSelectItem(local.items[index]));
-      await drawer.refresh();
-      await click(drawer.one('button', b => b.className === 'sb-snip-btn'));
-    }
-    await clip(0);
-    await advance(400);
-    await act(async () => app.one(EvidenceDrawer).onClose());
-    await drawer.refresh();
-    await clip(1);
-    await advance(250); // First flash expires, second still has 400 ms left.
-    expect(drawer.all('span').map(s => s.children)).toContain('SNIP!');
   });
 });
 
@@ -2858,7 +2840,7 @@ describe('03 Index Fan navigation', () => {
     expectFront(drawer, 'source');
     expect(drawer.one('p').children).toBe(item.description);
     expect(drawer.all('article')).toHaveLength(0);
-    expect(drawer.all('span').map(s => s.children)).not.toContain('SNIP!');
+    expect(drawer.one('div', d => d.className === 'sb-clip-para')).not.toHaveProperty('data-clipped', 'true');
   });
 });
 
@@ -2982,56 +2964,20 @@ describe('03 Index Fan clipping and filing', () => {
     expect(drawer.one('p', p => p.className === 'sb-cutout-text').children).toBe(`“${lead}”`);
   });
 
-  it('keeps Source in front across consecutive paragraph clips and moves the 650 ms flash', async () => {
+  it('keeps Source in front and highlights both paragraphs across consecutive clips', async () => {
     const { app, drawer, snip } = await sheet({ description: '  First\n\nSecond  ' });
-    const flashing = () => drawer.all('div').filter(d => d.className === 'sb-clip-para')
-      .flatMap((p, i) => renderToStaticMarkup(createElement('div', p)).includes('SNIP!') ? [i] : []);
+    const highlighted = () => drawer.all('div').filter(d => d.className === 'sb-clip-para')
+      .map(p => 'data-clipped' in p && p['data-clipped'] === 'true');
     await snip(1);
     await drawer.refresh();
     expectFront(drawer, 'source');
-    expect(flashing()).toEqual([1]);
-    await advance(400);
+    expect(highlighted()).toEqual([false, true]);
     await snip(0);
     await drawer.refresh();
     expectFront(drawer, 'source');
+    expect(highlighted()).toEqual([true, true]);
     expect(app.canvas().board.judgmentNotes.filter(n => n.sourceItemId === 'post').map(n => n.text))
       .toEqual(['[PRINCIPLE] “Second  ”', '[PRINCIPLE] “  First”']);
-    await advance(649);
-    expect(flashing()).toEqual([0]);
-    await advance(1);
-    expect(flashing()).toEqual([]);
-  });
-
-  it('restarts the one-shot SNIP animation on a second clip of the same paragraph', async () => {
-    const { drawer, snip } = await sheet({ description: 'Repeat me' }, 'public');
-    const css = await appDeclarations();
-    // React reuses a node at the same keyed path. Extending the removal
-    // timer alone cannot restart the same CSS animation on that node.
-    function flash(node: ReactNode): string | undefined {
-      for (const child of Children.toArray(node)) {
-        if (!isValidElement<ComponentProps<'span'>>(child)) continue;
-        const { children, className, style } = child.props;
-        const position = String(child.type) + child.key;
-        if (children === 'SNIP!') {
-          const animation = style?.animation ?? css('.' + className).match(/animation:\s*([^;]+)/)?.[1];
-          return `${position}.${className} ${animation}`;
-        }
-        const nested = flash(children);
-        if (nested) return position + ' > ' + nested;
-      }
-    }
-    const sourceFlash = () => flash(drawer.one('aside').children);
-    await snip();
-    const first = sourceFlash();
-    expect(first).toBeDefined();
-    await advance(400);
-    await snip();
-    expect(drawer.all('article')).toHaveLength(2);
-    const second = sourceFlash();
-    expect(second).toBeDefined();
-    await advance(250);
-    expect(sourceFlash()).toBeDefined();
-    expect(second, 'The second clip reused the running animation').not.toBe(first);
   });
 
   it('keeps public quick clips removable only in this session and protects the saved cut', async () => {

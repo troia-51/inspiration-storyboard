@@ -29,7 +29,7 @@ This file records every explicit aesthetic rule and user correction so future ch
 - **Physical Shadows (Direction 04 Stepped Contact + Soft Ambient Depth)**: Every paper sheet (canvas cards, Manila Folder Inbox, opened Riso tear-sheet, lavender AI read, butter-yellow legal pad, bottom studio dock) uses a warm umber stepped contact shadow (`3px 4px 0` to `5px 6px 0 rgba(37, 29, 22, 0.09-0.16)`) layered over soft warm ambient diffusion and a top-edge paper specular highlight (`inset 0 1px 0 rgba(255, 255, 255, 0.86)`), never cold pure-black drop shadows.
 - **Excalidraw Riso Zine Inbox & Opened Card**:
   - Inbox is an organic PaperCSS Manila Folder (`#f9f3e4`, `2px solid #251d16`, tilted mustard `Desk Folder` tab) with compact waiting paper slips and tactile press-in buttons.
-  - Card 01 (`Source`) uses a deterministic Park-Miller SVG torn-bottom tear-sheet (`buildCardPaperGeometry`) whose hand-torn edge casts real multi-layer drop-shadow onto the desk, with mustard highlighter sweeps on paragraph hover/clip (`sb-riso-highlight`) and deterministic ink-burst particles (`createInkBurst`).
+  - Card 01 (`Source`) uses a deterministic Park-Miller SVG torn-bottom tear-sheet (`buildCardPaperGeometry`) whose hand-torn edge casts real multi-layer drop-shadow onto the desk, with mustard highlighter sweeps on paragraph hover/clip (`sb-riso-highlight`).
   - Card 03 (`Margin cuts`) is a flat, unboxed butter-yellow ruled legal pad (`#faf4c6`) with borderless paper inputs and a live animated Rubber Hose 5-star chorus (`<hose-rating>`) persisted as `item.rating` (`0..5`).
 
 ## 3. Interaction & Shortcuts
