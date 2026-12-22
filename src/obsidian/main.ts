@@ -1,17 +1,12 @@
 import {
-  FileView,
-  FuzzySuggestModal,
   MarkdownView,
   Notice,
   Plugin,
-  PluginSettingTab,
-  Setting,
   TFile,
   TFolder,
   type ViewState,
   WorkspaceLeaf,
   normalizePath,
-  requestUrl,
 } from 'obsidian';
 import {
   allocateUniqueStoryboardPath,
@@ -27,108 +22,27 @@ import {
   serializeBoardToMarkdown,
 } from '../core/storyboardMarkdown';
 import { StoryboardView, VIEW_TYPE_STORYBOARD } from './StoryboardView';
+import { InspirationStoryboardSettingTab, mergeSettings } from './settingsTab';
 import {
   DEFAULT_OBSIDIAN_SETTINGS,
   deepEqual,
   type ObsidianStoryboardSettings,
   type ObsidianVaultHost,
   type VaultChangeListener,
-  type VaultFileLike,
 } from './vaultAdapter';
-import { resolveDroppedVaultFilesFromObsidian } from './vaultDrop';
-import { captureVaultNoteSnapshotFromObsidian } from './vaultNoteCapture';
-
-function normalizeVaultFilePath(raw: string): string {
-  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
-  if (!cleaned) return '';
-  const path = normalizePath(cleaned);
-  return !path || path === '.' ? '' : path;
-}
-
-function openVaultFilePicker(app: Plugin['app']): Promise<string | null> {
-  if (typeof FuzzySuggestModal !== 'function') return Promise.resolve(null);
-  return new Promise(resolve => {
-    class VaultFilePickerModal extends FuzzySuggestModal<TFile> {
-      private readonly files: TFile[];
-      private resolved = false;
-
-      constructor() {
-        super(app);
-        const configPrefix = normalizePath(app.vault.configDir || '.obsidian') + '/';
-        this.files = app.vault
-          .getFiles()
-          .filter(file => !file.path.startsWith(configPrefix) && !isStoryboardMarkdownPath(file.path))
-          .sort((a, b) => (b.stat?.mtime ?? 0) - (a.stat?.mtime ?? 0));
-        this.setPlaceholder('Link a local Vault note or file (.md, .pdf, image)…');
-      }
-
-      getItems(): TFile[] {
-        return this.files;
-      }
-
-      getItemText(file: TFile): string {
-        return file.path;
-      }
-
-      renderSuggestion(match: { item: TFile }, el: HTMLElement): void {
-        const file = match.item;
-        el.createDiv({ text: file.basename + (file.extension === 'md' ? '' : `.${file.extension}`) });
-        el.createEl('small', { text: file.path, cls: 'sb-picker-subpath' });
-      }
-
-      onChooseItem(file: TFile): void {
-        this.resolved = true;
-        resolve(normalizePath(file.path));
-      }
-
-      onClose(): void {
-        super.onClose();
-        window.setTimeout(() => {
-          if (!this.resolved) resolve(null);
-        }, 0);
-      }
-    }
-
-    new VaultFilePickerModal().open();
-  });
-}
-
-function mergeSettings(raw: unknown): ObsidianStoryboardSettings {
-  if (!raw || typeof raw !== 'object') {
-    return structuredClone(DEFAULT_OBSIDIAN_SETTINGS);
-  }
-  const obj = raw as Partial<ObsidianStoryboardSettings>;
-  return {
-    boardsFolder:
-      typeof obj.boardsFolder === 'string' && obj.boardsFolder.trim()
-        ? normalizePath(obj.boardsFolder.trim())
-        : DEFAULT_OBSIDIAN_SETTINGS.boardsFolder,
-    attachmentsFolder:
-      typeof obj.attachmentsFolder === 'string' && obj.attachmentsFolder.trim()
-        ? normalizePath(obj.attachmentsFolder.trim())
-        : DEFAULT_OBSIDIAN_SETTINGS.attachmentsFolder,
-    autoOpenStoryboardMarkdown:
-      typeof obj.autoOpenStoryboardMarkdown === 'boolean'
-        ? obj.autoOpenStoryboardMarkdown
-        : DEFAULT_OBSIDIAN_SETTINGS.autoOpenStoryboardMarkdown,
-    site: {
-      ...DEFAULT_OBSIDIAN_SETTINGS.site,
-      ...(obj.site && typeof obj.site === 'object' ? obj.site : {}),
-    },
-    inbox: Array.isArray(obj.inbox) ? obj.inbox : [],
-  };
-}
+import { normalizeVaultFilePath } from './vaultFilePicker';
+import { createVaultHost, type VaultHostBridgeContext } from './vaultHostBridge';
 
 export default class InspirationStoryboardPlugin extends Plugin {
   public settings: ObsidianStoryboardSettings = structuredClone(DEFAULT_OBSIDIAN_SETTINGS);
   private readonly markdownOverrideByLeaf = new WeakMap<WorkspaceLeaf, string>();
   private readonly interceptions = new WeakMap<WorkspaceLeaf, { file: TFile }>();
   private readonly pendingOpens = new Map<TFile | null, Promise<void>>();
-  private readonly vaultRenameListeners = new Set<(oldPath: string, newPath: string) => void>();
+  private readonly vaultRenameListeners: VaultHostBridgeContext['vaultRenameListeners'] = new Set();
   private readonly vaultChangeListeners = new Set<VaultChangeListener>();
   private readonly layoutCache = new BoardLayoutCache();
   private readonly boardCache = new StoryboardBoardCache(24, id => this.layoutCache.evict(id));
-  private readonly internalWrites = new Map<string, { file: TFile; size: number }>();
+  private readonly internalWrites: VaultHostBridgeContext['internalWrites'] = new Map();
   private readonly pendingDrafts: NonNullable<ObsidianVaultHost['pendingDrafts']> = new Map();
   private settingsQueue = Promise.resolve();
   private createStoryboardQueue: Promise<void> = Promise.resolve();
@@ -429,215 +343,20 @@ export default class InspirationStoryboardPlugin extends Plugin {
 
   private createVaultHost(): ObsidianVaultHost {
     const plugin = this;
-    const requireCurrentFile = (file: VaultFileLike) => {
-      const found = this.app.vault.getAbstractFileByPath(normalizePath(file.path));
-      if (!(found instanceof TFile)) throw new Error(`File not found: ${file.path}`);
-      if (file instanceof TFile && found !== file) throw new Error(`File was replaced: ${file.path}`);
-      return found;
-    };
-    type ProcessUpdate = { file: TFile; release?: () => void };
-    let updating: ProcessUpdate | undefined;
-    return {
+    return createVaultHost({
+      get app() { return plugin.app; },
+      isUnloaded: () => this.unloaded,
+      boardCache: this.boardCache,
+      layoutCache: this.layoutCache,
       pendingDrafts: this.pendingDrafts,
-      isSameFile: (a, b) => a === b,
-      // An in-flight read or create can finish after the plugin has unloaded.
-      get boardCache() { return plugin.unloaded ? undefined : plugin.boardCache; },
-      get layoutCache() { return plugin.unloaded ? undefined : plugin.layoutCache; },
-      markInternalWrite: (filePath, raw, expectedSize) => {
-        if (this.unloaded || !updating || updating.file.path !== filePath) return;
-        const path = normalizePath(filePath);
-        const token = { file: updating.file, size: expectedSize ?? new TextEncoder().encode(raw).byteLength };
-        this.internalWrites.set(path, token);
-        // The echo can arrive after asynchronous I/O, but never suppress a peer edit after process settles.
-        updating.release = () => {
-          if (this.internalWrites.get(path) === token) this.internalWrites.delete(path);
-        };
-      },
-      getMarkdownFiles: () => this.app.vault.getMarkdownFiles(),
-      getFileByPath: (path: string): VaultFileLike | null => {
-        const clean = normalizePath(path);
-        const found = this.app.vault.getAbstractFileByPath(clean);
-        return found instanceof TFile ? found : null;
-      },
-      readFile: async file => this.app.vault.read(requireCurrentFile(file)),
-      createFile: async (path: string, content: string): Promise<VaultFileLike> => {
-        const clean = normalizePath(path);
-        return this.app.vault.create(clean, content);
-      },
-      processFile: async (
-        file: VaultFileLike,
-        updater: (current: string) => string,
-      ): Promise<string> => {
-        const found = requireCurrentFile(file);
-        const active: ProcessUpdate = { file: found };
-        try {
-          return await this.app.vault.process(found, raw => {
-            requireCurrentFile(found);
-            const previous = updating;
-            updating = active;
-            try {
-              return updater(raw);
-            } finally {
-              updating = previous;
-            }
-          });
-        } finally {
-          active.release?.();
-        }
-      },
-      trashFile: async (file: VaultFileLike): Promise<void> => {
-        const found = requireCurrentFile(file);
-        const fm = this.app.fileManager as unknown as { trashFile?: (f: TFile) => Promise<void> };
-        if (typeof fm.trashFile === 'function') {
-          await fm.trashFile(found);
-        } else {
-          await this.app.vault.trash(found, false);
-        }
-      },
-      renameFile: async (file: VaultFileLike, newPath: string): Promise<VaultFileLike> => {
-        const found = requireCurrentFile(file);
-        const cleanDest = normalizePath(newPath);
-        await this.app.fileManager.renameFile(found, cleanDest);
-        return found;
-      },
-      listProjectFolders: (boardsFolder: string): string[] => {
-        const clean = normalizePath(boardsFolder || 'Storyboard');
-        const root = clean === '/' || clean === '.'
-          ? this.app.vault.getRoot()
-          : this.app.vault.getAbstractFileByPath(clean);
-        if (!(root instanceof TFolder)) return [];
-        const configDir = normalizePath(this.app.vault.configDir || '.obsidian');
-        return root.children
-          .filter((child): child is TFolder => child instanceof TFolder && !child.name.startsWith('.') && child.path !== configDir)
-          .map(child => child.name);
-      },
-      revealFile: async (filePath: string): Promise<boolean> => {
-        const found = this.app.vault.getAbstractFileByPath(normalizePath(filePath));
-        if (!(found instanceof TFile)) return false;
-        const leaves = this.app.workspace.getLeavesOfType('file-explorer');
-        const explorer = leaves[0]?.view as unknown as { revealInFolder?: (f: TFile) => void } | undefined;
-        if (explorer && typeof explorer.revealInFolder === 'function') {
-          this.app.workspace.revealLeaf(leaves[0]);
-          explorer.revealInFolder(found);
-          return true;
-        }
-        try {
-          await navigator.clipboard?.writeText?.(found.path);
-          new Notice(`Copied path: ${found.path}`);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      pickVaultFile: (): Promise<string | null> => openVaultFilePicker(this.app),
-      resolveDroppedVaultFiles: (dataTransfer, currentBoardPath) =>
-        resolveDroppedVaultFilesFromObsidian(this.app, dataTransfer, currentBoardPath),
-      resolveVaultNoteLink: (rawInput, currentBoardPath) =>
-        captureVaultNoteSnapshotFromObsidian(this.app, rawInput, currentBoardPath),
-      openVaultFile: async (vaultPath: string): Promise<void> => {
-        const clean = normalizePath(vaultPath);
-        const found = this.app.vault.getAbstractFileByPath(clean);
-        if (!(found instanceof TFile)) {
-          new Notice(`Linked Vault file not found: ${clean}`);
-          return;
-        }
-        // Reuse an already-open leaf showing this file if present (markdown, PDF, image, canvas)
-        let existingLeaf: WorkspaceLeaf | null = null;
-        this.app.workspace.iterateAllLeaves(leaf => {
-          if (existingLeaf) return;
-          if (leaf.view instanceof FileView && leaf.view.file?.path === found.path) {
-            existingLeaf = leaf;
-          }
-        });
-        if (existingLeaf) {
-          this.app.workspace.revealLeaf(existingLeaf);
-          this.app.workspace.setActiveLeaf(existingLeaf, { focus: true });
-          return;
-        }
-        const activeLeaf = this.app.workspace.getMostRecentLeaf();
-        const splitLeaf = activeLeaf
-          ? this.app.workspace.createLeafBySplit(activeLeaf, 'vertical')
-          : this.app.workspace.getLeaf('split');
-        await splitLeaf.openFile(found, { active: true });
-      },
-      subscribeVaultChange: listener => {
-        this.vaultChangeListeners.add(listener);
-        return () => { this.vaultChangeListeners.delete(listener); };
-      },
-      subscribeVaultRename: listener => {
-        this.vaultRenameListeners.add(listener);
-        return () => {
-          this.vaultRenameListeners.delete(listener);
-        };
-      },
-      ensureFolder: async (folderPath: string): Promise<void> => {
-        const clean = normalizePath(folderPath);
-        if (!clean || clean === '.') return;
-        const segments = clean.split('/').filter(Boolean);
-        let acc = '';
-        for (const seg of segments) {
-          acc = acc ? `${acc}/${seg}` : seg;
-          const existing = this.app.vault.getAbstractFileByPath(acc);
-          if (existing instanceof TFolder) continue;
-          if (!existing && !(await this.app.vault.adapter.exists(acc))) {
-            try {
-              await this.app.vault.createFolder(acc);
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              if (!/already exists/i.test(msg)) throw err;
-            }
-          }
-        }
-      },
-      exists: async (path: string): Promise<boolean> => {
-        return this.app.vault.adapter.exists(normalizePath(path));
-      },
-      createBinary: async (path: string, data: ArrayBuffer): Promise<VaultFileLike> => {
-        return this.app.vault.createBinary(normalizePath(path), data);
-      },
-      getResourcePath: (path: string): string => {
-        const clean = normalizePath(path);
-        const found = this.app.vault.getAbstractFileByPath(clean);
-        if (found instanceof TFile) {
-          return this.app.vault.getResourcePath(found);
-        }
-        return this.app.vault.adapter.getResourcePath(clean);
-      },
-      requestUrl: async req => {
-        const res = await requestUrl({
-          url: req.url,
-          method: req.method ?? 'GET',
-          headers: req.headers,
-          throw: req.throw ?? false,
-        });
-        return {
-          status: res.status,
-          headers: res.headers,
-          get text() {
-            return res.text;
-          },
-          get json() {
-            try {
-              return res.json;
-            } catch {
-              return undefined;
-            }
-          },
-          get arrayBuffer() {
-            return res.arrayBuffer;
-          },
-        };
-      },
+      internalWrites: this.internalWrites,
+      vaultChangeListeners: this.vaultChangeListeners,
+      vaultRenameListeners: this.vaultRenameListeners,
       getSettings: () => this.settings,
       saveSettings: next => this.persistSettings(next),
       updateSettings: updater => this.updateSettings(updater),
-      onOpenAsMarkdown: (filePath: string) => {
-        void this.openFileAsMarkdown(filePath);
-      },
-      onOpenLeafAsMarkdown: (filePath: string, leaf: unknown) => {
-        void this.openFileAsMarkdown(filePath, leaf as WorkspaceLeaf);
-      },
-    };
+      openFileAsMarkdown: (...args) => this.openFileAsMarkdown(...args),
+    });
   }
 
   private isStoryboardFileSync(target: string | TFile): boolean {
@@ -905,67 +624,5 @@ export default class InspirationStoryboardPlugin extends Plugin {
     const next = this.createStoryboardQueue.then(run, run);
     this.createStoryboardQueue = next.catch(() => {});
     return next;
-  }
-}
-
-class InspirationStoryboardSettingTab extends PluginSettingTab {
-  private readonly plugin: InspirationStoryboardPlugin;
-
-  constructor(app: Plugin['app'], plugin: InspirationStoryboardPlugin) {
-    super(app, plugin);
-    this.plugin = plugin;
-  }
-
-  display(): void {
-    const { containerEl } = this;
-    containerEl.empty();
-
-    containerEl.createEl('h2', { text: 'Inspiration Storyboard' });
-
-    new Setting(containerEl)
-      .setName('Storyboards folder')
-      .setDesc('Vault folder where .storyboard.md files are stored (Excalidraw-style 1 file per board).')
-      .addText(text =>
-        text
-          .setPlaceholder('Storyboard')
-          .setValue(this.plugin.settings.boardsFolder)
-          .onChange(async value => {
-            const clean = value.trim() || 'Storyboard';
-            await this.plugin.updateSettings(latest => ({
-              ...latest,
-              boardsFolder: normalizePath(clean),
-            }));
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName('Attachments subfolder')
-      .setDesc('Vault folder where clipped avatars, tweet photos, and pasted screenshots are cached locally.')
-      .addText(text =>
-        text
-          .setPlaceholder('Attachment transfer🚒/Storyboard')
-          .setValue(this.plugin.settings.attachmentsFolder)
-          .onChange(async value => {
-            const clean = value.trim() || 'Attachment transfer🚒/Storyboard';
-            await this.plugin.updateSettings(latest => ({
-              ...latest,
-              attachmentsFolder: normalizePath(clean),
-            }));
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName('Auto-open .storyboard.md files in Storyboard View')
-      .setDesc('Automatically render .storyboard.md notes as interactive canvases when opened (just like Excalidraw).')
-      .addToggle(toggle =>
-        toggle
-          .setValue(this.plugin.settings.autoOpenStoryboardMarkdown)
-          .onChange(async value => {
-            await this.plugin.updateSettings(latest => ({
-              ...latest,
-              autoOpenStoryboardMarkdown: value,
-            }));
-          }),
-      );
   }
 }
