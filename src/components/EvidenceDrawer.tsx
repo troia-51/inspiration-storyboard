@@ -18,7 +18,6 @@ import {
   seedFromItemId,
 } from '../core/risoPaper';
 import { paintPausedRating, pauseRubberHose, type HoseRatingElement } from '../core/rubberHoseBridge';
-import { createInkBurst } from '../core/tactileEngine';
 import { useAssetResolver } from '../api/AssetResolverContext';
 import { buildTooltipProps, useTooltipHostMode } from '../api/TooltipHostContext';
 import {
@@ -43,13 +42,6 @@ interface SessionClip {
   cat: ClipCategory;
   who: string;
   text: string;
-}
-
-interface ActiveInkBurst {
-  seq: number;
-  x: number;
-  y: number;
-  seed: number;
 }
 
 function domainFromUrl(raw?: string): string {
@@ -158,8 +150,6 @@ const StarChorusRating: React.FC<StarChorusRatingProps> = ({
     </div>
   );
 };
-
-const BURST_COLORS = ['#b8255f', '#f0b02c', '#251d16', '#24227a'] as const;
 
 function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
   const tooltipMode = useTooltipHostMode();
@@ -386,13 +376,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   const prevNoteIdsRef = useRef<Set<string>>(new Set());
   const focusNewestNoteRef = useRef(false);
   const [sessionClips, setSessionClips] = useState<SessionClip[]>([]);
-  const [snipFlash, setSnipFlash] = useState<{ idx: number; seq: number; dock: boolean } | null>(null);
-  const [inkBurst, setInkBurst] = useState<ActiveInkBurst | null>(null);
-  const snipTimerRef = useRef<number | null>(null);
-  const burstTimerRef = useRef<number | null>(null);
-  const snipSeqRef = useRef(0);
   const clipSeqRef = useRef(0);
-  const burstSeqRef = useRef(0);
   const tagsSyncKey = item ? `${board?.id ?? ''}:${item.id}:${item.tags.join('\u0000')}` : '';
 
   useEffect(() => {
@@ -434,30 +418,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     setLightbox(null);
     galleryTrigger.current = null;
     setSessionClips([]);
-    setSnipFlash(null);
-    setInkBurst(null);
-    if (snipTimerRef.current !== null) {
-      window.clearTimeout(snipTimerRef.current);
-      snipTimerRef.current = null;
-    }
-    if (burstTimerRef.current !== null) {
-      window.clearTimeout(burstTimerRef.current);
-      burstTimerRef.current = null;
-    }
   }, [board?.id, item?.id]);
-
-  useEffect(() => {
-    return () => {
-      if (snipTimerRef.current !== null) {
-        window.clearTimeout(snipTimerRef.current);
-        snipTimerRef.current = null;
-      }
-      if (burstTimerRef.current !== null) {
-        window.clearTimeout(burstTimerRef.current);
-        burstTimerRef.current = null;
-      }
-    };
-  }, []);
 
   // Keyboard riffle shortcuts (1 / 2 / 3 / [ / ]) while the Index Fan deck is open
   const isOpen = Boolean(item && board);
@@ -578,38 +539,6 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     };
   }, [item?.id]);
 
-  const burstParticles = useMemo(
-    () => (inkBurst ? createInkBurst(inkBurst.x, inkBurst.y, inkBurst.seed, 10) : []),
-    [inkBurst],
-  );
-
-  const triggerInkBurst = useCallback((clientX?: number, clientY?: number) => {
-    if (!sourceGeom) return;
-    if (burstTimerRef.current !== null) {
-      window.clearTimeout(burstTimerRef.current);
-      burstTimerRef.current = null;
-    }
-    burstSeqRef.current += 1;
-    const seq = burstSeqRef.current;
-    const x =
-      typeof clientX === 'number' && clientX > 0
-        ? clientX
-        : typeof window !== 'undefined'
-          ? window.innerWidth * 0.54
-          : 520;
-    const y =
-      typeof clientY === 'number' && clientY > 0
-        ? clientY
-        : typeof window !== 'undefined'
-          ? window.innerHeight * 0.45
-          : 320;
-    setInkBurst({ seq, x, y, seed: sourceGeom.seed + seq * 37 });
-    burstTimerRef.current = window.setTimeout(() => {
-      burstTimerRef.current = null;
-      setInkBurst(cur => (cur?.seq === seq ? null : cur));
-    }, 620);
-  }, [sourceGeom]);
-
   const totalClips = linkedJudgments.length + sessionClips.length;
 
   const images = useMemo(() => {
@@ -642,24 +571,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
             ? item.articleData.siteName || domainFromUrl(item.url) || 'ARTICLE'
             : item.sourceKind.toUpperCase();
 
-  const handleClipParagraph = useCallback((
-    text: string,
-    idx: number,
-    flipToCuts = false,
-    coords?: { x?: number; y?: number },
-  ) => {
-    if (snipTimerRef.current !== null) {
-      window.clearTimeout(snipTimerRef.current);
-      snipTimerRef.current = null;
-    }
-    snipSeqRef.current += 1;
-    const nextSeq = snipSeqRef.current;
-    setSnipFlash({ idx, seq: nextSeq, dock: flipToCuts });
-    triggerInkBurst(coords?.x, coords?.y);
-    snipTimerRef.current = window.setTimeout(() => {
-      snipTimerRef.current = null;
-      setSnipFlash(cur => (cur?.seq === nextSeq ? null : cur));
-    }, 650);
+  const handleClipParagraph = useCallback((text: string, idx: number, flipToCuts = false) => {
     if (editable && onClipQuote) {
       onClipQuote(text, 'PRINCIPLE');
     } else {
@@ -672,7 +584,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     if (flipToCuts) {
       flipDeck('cuts');
     }
-  }, [editable, onClipQuote, whoLabel, triggerInkBurst, flipDeck]);
+  }, [editable, onClipQuote, whoLabel, flipDeck]);
 
   const sourceTitle = useMemo(() => item && (
     <>
@@ -785,7 +697,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                   className="sb-snip-btn is-inline"
                   data-clip-para={idx}
                   {...buildTooltipProps(tooltipMode, { ariaLabel: 'Clip code snippet', title: 'Clip code snippet' })}
-                  onClick={e => handleClipParagraph(clipText, idx, false, { x: e?.clientX, y: e?.clientY })}
+                  onClick={() => handleClipParagraph(clipText, idx)}
                 >
                   CLIP ✂
                 </button>
@@ -793,9 +705,6 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
               <pre className="sb-doc-code" data-scroll-x-contain="true" tabIndex={0}>
                 <code>{block.code}</code>
               </pre>
-              {snipFlash && !snipFlash.dock && snipFlash.idx === idx && (
-                <span key={`snip-${snipFlash.seq}`} className="sb-sfx-pop" aria-hidden="true">SNIP!</span>
-              )}
             </div>
           );
         }
@@ -804,7 +713,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
           const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
           if (sel && sel.length > 0) return;
           if ((e?.target as HTMLElement | null)?.closest?.('button, a')) return;
-          handleClipParagraph(clipText, idx, false, { x: e?.clientX, y: e?.clientY });
+          handleClipParagraph(clipText, idx);
         };
 
         let bodyNode: React.ReactNode;
@@ -850,13 +759,10 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
               className="sb-snip-btn"
               data-clip-para={idx}
               {...buildTooltipProps(tooltipMode, { ariaLabel: 'Clip verbatim quote', title: 'Clip verbatim quote' })}
-              onClick={e => handleClipParagraph(clipText, idx, false, { x: e?.clientX, y: e?.clientY })}
+              onClick={() => handleClipParagraph(clipText, idx)}
             >
               CLIP ✂
             </button>
-            {snipFlash && !snipFlash.dock && snipFlash.idx === idx && (
-              <span key={`snip-${snipFlash.seq}`} className="sb-sfx-pop" aria-hidden="true">SNIP!</span>
-            )}
           </div>
         );
       });
@@ -873,7 +779,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
             const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
             if (sel && sel.length > 0) return;
             if ((e?.target as HTMLElement | null)?.closest?.('button, a')) return;
-            handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY });
+            handleClipParagraph(para, idx);
           }}
         >
           <p className="sb-riso-highlight">{para}</p>
@@ -882,17 +788,14 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
             className="sb-snip-btn"
             data-clip-para={idx}
             {...buildTooltipProps(tooltipMode, { ariaLabel: 'Clip verbatim quote', title: 'Clip verbatim quote' })}
-            onClick={e => handleClipParagraph(para, idx, false, { x: e?.clientX, y: e?.clientY })}
+            onClick={() => handleClipParagraph(para, idx)}
           >
             CLIP ✂
           </button>
-          {snipFlash && !snipFlash.dock && snipFlash.idx === idx && (
-            <span key={`snip-${snipFlash.seq}`} className="sb-sfx-pop" aria-hidden="true">SNIP!</span>
-          )}
         </div>
       );
     });
-  }, [structuredBlocks, paragraphs, clippedTexts, snipFlash, handleClipParagraph, tooltipMode]);
+  }, [structuredBlocks, paragraphs, clippedTexts, handleClipParagraph, tooltipMode]);
 
   const cutouts = useMemo(() => {
     if (!cutsGeom || !totalClips) return null;
@@ -1317,35 +1220,6 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       </div>
 
       {lightbox && <ImageLightbox {...lightbox} onClose={() => setLightbox(null)} />}
-
-      {/* Deterministic ink-burst particles when snipping verbatim quotes */}
-      {inkBurst && (
-        <div className="sb-ink-burst-layer" aria-hidden="true" key={inkBurst.seq}>
-          {burstParticles.map((p, i) => (
-            <span
-              key={i}
-              className={p.type === 'star' ? 'sb-burst-star' : 'sb-burst-dot'}
-              style={{
-                left: `${p.x}px`,
-                top: `${p.y}px`,
-                ['--bx' as string]: `${Math.round(p.vx * 0.22)}px`,
-                ['--by' as string]: `${Math.round(p.vy * 0.22)}px`,
-                ['--br' as string]: `${Math.round((p.rotation * 180) / Math.PI)}deg`,
-                ['--dur' as string]: `${Math.round(p.lifetime * 900)}ms`,
-                ...(p.type === 'star'
-                  ? { color: BURST_COLORS[i % BURST_COLORS.length] }
-                  : {
-                      width: `${Math.max(4, Math.round(p.radius * 2.4))}px`,
-                      height: `${Math.max(4, Math.round(p.radius * 2.4))}px`,
-                      backgroundColor: BURST_COLORS[i % BURST_COLORS.length],
-                    }),
-              }}
-            >
-              {p.type === 'star' ? '✦' : null}
-            </span>
-          ))}
-        </div>
-      )}
     </aside>
   );
 };

@@ -2893,39 +2893,6 @@ html, body, #root {
   justify-content: flex-start;
 }
 
-/* Ink Burst Particle Celebration */
-@keyframes sbBurstFly {
-  0% {
-    opacity: 1;
-    transform: translate(0, 0) scale(1) rotate(0deg);
-  }
-  100% {
-    opacity: 0;
-    transform: translate(var(--bx), var(--by)) scale(0.25) rotate(var(--br));
-  }
-}
-
-.sb-ink-burst-layer {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 95;
-  overflow: hidden;
-}
-
-.sb-burst-dot {
-  position: fixed;
-  border-radius: 999px;
-  animation: sbBurstFly var(--dur) cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-.sb-burst-star {
-  position: fixed;
-  font-size: 14px;
-  line-height: 1;
-  animation: sbBurstFly var(--dur) cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
 .sb-fan-empty {
   padding: 18px 0;
   font-family: var(--font-note);
@@ -3891,32 +3858,6 @@ html, body, #root {
 .sb-snip-btn:active {
   transform: translate(1px, 1px);
   box-shadow: 0 0 0 rgba(37, 29, 22, 0.22);
-}
-
-@keyframes sbSfxPop {
-  0% { opacity: 0; transform: translateY(6px) scale(0.6) rotate(-8deg); }
-  35% { opacity: 1; transform: translateY(-10px) scale(1.1) rotate(-5deg); }
-  75% { opacity: 1; transform: translateY(-14px) scale(1) rotate(-3deg); }
-  100% { opacity: 0; transform: translateY(-20px) scale(0.92) rotate(-3deg); }
-}
-
-.sb-sfx-pop {
-  position: absolute;
-  right: 8px;
-  top: -10px;
-  z-index: 12;
-  pointer-events: none;
-  font-family: var(--font-note);
-  font-style: italic;
-  font-weight: 600;
-  font-size: 14px;
-  color: #ffffff;
-  background: var(--crimson);
-  border: 1.5px solid var(--pink-ink);
-  border-radius: 8px;
-  padding: 1px 8px;
-  box-shadow: 0 3px 10px rgba(184, 37, 95, 0.28);
-  animation: sbSfxPop 0.65s var(--spring) forwards;
 }
 
 .sb-cutouts-stack {
@@ -4944,10 +4885,7 @@ html, body, #root {
   .sb-drawer.sb-index-fan,
   .sb-inbox-panel.sb-manila-folder,
   .sb-pocket-row.is-just-captured,
-  .sb-pocket-error,
-  .sb-sfx-pop,
-  .sb-burst-dot,
-  .sb-burst-star {
+  .sb-pocket-error {
     animation: none;
   }
   .sb-riso-highlight,

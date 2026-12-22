@@ -19,7 +19,7 @@ import * as rubberHose from '../src/core/rubberHoseBridge';
 import { parseGitHubUrl, parseXUrl } from '../src/core/sourceUrlParsers';
 import { addVaultLinkItem, filterItemsForStream, rewriteVaultLinkPath, updateConnectionBend } from '../src/core/store';
 import { parseBoardFromMarkdown, serializeBoardToMarkdown } from '../src/core/storyboardMarkdown';
-import { buildTornEdgePath, buildWobblyFramePath, createInkBurst } from '../src/core/tactileEngine';
+import { buildTornEdgePath, buildWobblyFramePath } from '../src/core/tactileEngine';
 import { isBoardOrder, isValidBoardSlug, validateBoardDocument, type BoardDocument, type RedlineStroke } from '../src/core/types';
 import { reconcileDeletedPositions, restoreDeletion } from '../src/core/undoHistory';
 import { INITIAL_INTERACTION_STATE, resolveCanvasShortcut, workspaceInteractionReducer } from '../src/core/workspaceOverlay';
@@ -593,7 +593,7 @@ it('C2 server and Vault retain the X post when its numeric timestamp is outside 
   }
 });
 
-property('D1 reader cards rotate as a permutation and ink is deterministic', 0xd3c, r => {
+property('D1 reader cards rotate as a permutation and paper paths are deterministic', 0xd3c, r => {
   let order = INITIAL_DECK_ORDER;
   for (let i = 0; i < 24; i++) {
     order = bringDeckCardToFront(order, r.pick(INITIAL_DECK_ORDER));
@@ -602,7 +602,7 @@ property('D1 reader cards rotate as a permutation and ink is deterministic', 0xd
   expect(resolveDeckShortcut({ key: r.pick(['1','2','3',']']), keyCode: 229 }, false)).toBeNull();
   expect(clampInspectorZoom(r.pos())).toBeGreaterThanOrEqual(0.75);
   const w = 75 + r.int(500), h = 60 + r.int(200), seed = 1 + r.int(2147483646);
-  const render = () => [buildWobblyFramePath(w,h,10,seed), buildTornEdgePath(w,h,seed), createInkBurst(w,h,seed)];
+  const render = () => [buildWobblyFramePath(w,h,10,seed), buildTornEdgePath(w,h,seed)];
   expect(render()).toStrictEqual(render());
   expect(JSON.stringify(render())).not.toMatch(/NaN|Infinity|null/);
 });
