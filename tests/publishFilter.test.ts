@@ -45,6 +45,32 @@ function sample(): BoardDocument {
 }
 
 describe('buildPublicSnapshot', () => {
+  it('preserves article and GitHub details while publishing only normalized referenced assets and known fields', () => {
+    const board = sample();
+    const article = { content: 'A long essay\n\n```md\n%%\n```', author: 'Ada', siteName: 'Blog',
+      excerpt: 'Essay', publishedAt: createdAt, truncated: false };
+    board.items[4].articleData = { ...article, mediaAssets: ['diagram.jpg', base + 'second.webp', 'Vault/SECRET.png'] };
+    const repo = board.items[2];
+    const github = [
+      { ...repo.githubData!, entityKind: 'repo', body: '# A README' },
+      { ...repo.githubData!, entityKind: 'blob', body: '```ts\nrun();\n```', ref: 'my-branch', filePath: 'src/main.ts' },
+      { ...repo.githubData!, entityKind: 'issue', body: 'Steps', number: 122, state: 'closed', author: 'mona' },
+      { ...repo.githubData!, entityKind: 'pr', body: 'Details\n\n=======', number: 123, state: 'merged', author: 'octo', truncated: true },
+    ] as const;
+    repo.githubData = { ...github[0] };
+    for (const details of github.slice(1)) board.items.push({ ...repo, id: details.entityKind, githubData: { ...details } });
+    Object.assign(board.items[4].articleData, { privateInfo: 'SECRET' });
+    Object.assign(repo.githubData, { localPath: 'SECRET' });
+    const result = buildPublicSnapshot(site, [board]);
+    const published = result.snapshot.boards[0];
+    expect(published.items[4].articleData).toEqual({ ...article, mediaAssets: [base + 'diagram.jpg', base + 'second.webp'] });
+    expect(published.items.map(item => item.githubData).filter(Boolean)).toEqual(github);
+    expect(result.referencedAssets).toContain(base + 'diagram.jpg');
+    expect(result.referencedAssets.filter(asset => asset === base + 'second.webp')).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain('SECRET');
+    expect(validateBoardDocument(published)).toBe(true);
+  });
+
   it.each([0, 1, 2, 3, 4, 5] as const)('publishes %i stars and leaves unrated cards untouched', rating => {
     const board = sample();
     board.items[0].rating = rating;

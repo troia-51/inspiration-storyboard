@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isInboxItem } from '../src/core/types';
 import { ContentRepository } from '../src/server/localApiPlugin';
 import {
-  detectSourceKind, fetchUrlToInboxItem, parseGitHubUrl, parseXUrl, saveBase64ImageAsset,
+  detectSourceKind, fetchUrlToInboxItem, parseGitHubTarget, parseGitHubUrl, parseXUrl, saveBase64ImageAsset,
 } from '../src/server/fetchers';
 
 const net = vi.hoisted(() => ({ lookup: vi.fn(), get: vi.fn() }));
@@ -26,6 +26,10 @@ const xUrl = 'https://x.com/trq212/status/2073100352921215386?s=20';
 const fx = 'https://api.fxtwitter.com/trq212/status/2073100352921215386';
 const avatar = 'https://cdn.test/avatar?size=128';
 const media = 'https://cdn.test/picture';
+const repo = 'https://github.com/a/b';
+const api = 'https://api.github.com/repos/a/b';
+const og = 'https://opengraph.githubassets.com/1/a/b';
+const raw = 'https://raw.githubusercontent.com/a/b';
 const author = { name: 'Thariq', screen_name: 'trq212', avatar_url: avatar, verified: true };
 const post = {
   id: '2073100352921215386', text: 'First line\nFull post', author, created_at: 'Fri Jul 03 17:43:00 +0000 2026',
@@ -78,10 +82,36 @@ describe('source parsers', () => {
     for (const suffix of ['.git', '/tree/main/src', '/?ref=me']) {
       const url = 'https://github.com/Foo-Bar/a.b_c' + suffix;
       expect(parseGitHubUrl(url)).toEqual({ owner: 'Foo-Bar', repo: 'a.b_c' });
+      expect(parseGitHubTarget(url)).toEqual({ kind: 'repo', owner: 'Foo-Bar', repo: 'a.b_c' });
       expect(detectSourceKind(url)).toBe('github');
     }
     expect(detectSourceKind('https://hk.pinterest.com/pin/123')).toBe('pinterest');
     expect(detectSourceKind('https://pin.it/123')).toBe('pinterest');
+  });
+
+  it('distinguishes file paths, issues and PR views while preserving the old repository result', () => {
+    const base = 'https://github.com/a/b';
+    const file = base + '/blob/v1.2/docs/a%20b.md?plain=1#L3';
+    expect(parseGitHubUrl(file)).toEqual({ owner: 'a', repo: 'b' });
+    expect(parseGitHubTarget(file)).toEqual({ kind: 'blob', owner: 'a', repo: 'b', ref: 'v1.2', path: 'docs/a%20b.md' });
+    expect(parseGitHubTarget(base + '/issues/9999999999/')).toEqual({ kind: 'issue', owner: 'a', repo: 'b', number: 9999999999 });
+    for (const view of ['', '/files', '/checks/', '/commits']) {
+      expect(parseGitHubTarget(base + '/pull/42' + view)).toEqual({ kind: 'pr', owner: 'a', repo: 'b', number: 42 });
+    }
+  });
+
+  it.each([
+    'blob', 'blob/main', 'blob//file', 'blob/main/', 'blob/main//file', 'blob/main/foo/', 'blob/../secret',
+    'blob/main/./secret', 'blob/main/../secret', 'blob/main/%2e./secret', 'blob/%2E%2e/file', 'blob/main/a%2Fb',
+    'blob/main/a%5cb', 'blob/main/a\\b', 'blob/main/a%00b', 'blob/main/a\nb', 'blob/main/%252e%252e/file',
+    'issues/0', 'issues/-1', 'issues/10000000000', 'issues/1/2', 'pull/4.2', 'pull/0', 'pull/2/other',
+  ])('rejects malformed GitHub target %s before making a request', async path => {
+    const url = 'https://github.com/a/b/' + path;
+    expect(parseGitHubTarget(url)).toBeNull();
+    const options = fixtures({});
+    const item = await fetchUrlToInboxItem(url, dir, options);
+    expect(item.githubData).toBeUndefined();
+    expect(options.calls).toEqual([]);
   });
 
   it.each(['bad url', 'ftp://x.com/a/status/1', 'https://x.com/name/status/abc', 'https://x.com/a/status/1bad',
@@ -285,21 +315,203 @@ describe('metadata captures', () => {
   });
 
   it('fetches GitHub API metadata and a local copy of the repository preview', async () => {
+    const readme = '# Title\r\n\r\nA README with a trailing newline. 🚀\r\n';
     const options = fixtures({
-      'https://api.github.com/repos/a/b': Response.json({
+      [api]: Response.json({
         full_name: 'a/b', stargazers_count: 120, forks_count: 8, topics: ['vite'], description: 'Plugin', language: 'TypeScript',
+        default_branch: 'trunk',
       }),
-      'https://opengraph.githubassets.com/1/a/b': image(png, 'image/png'),
+      [og]: image(png, 'image/png'),
+      [raw + '/trunk/README.md']: new Response(readme),
     });
-    const item = await fetchUrlToInboxItem('https://github.com/a/b/tree/main', dir, options);
+    const item = await fetchUrlToInboxItem(repo + '/tree/main', dir, options);
+    expect(options.calls).toEqual([api, og, raw + '/trunk/README.md']);
     expect(item).toMatchObject({
       title: 'a/b', sourceKind: 'github', tags: ['vite'], githubData: {
-        owner: 'a', repo: 'b', description: 'Plugin', language: 'TypeScript', stars: 120, forks: 8, topics: ['vite'],
+        entityKind: 'repo', body: readme, owner: 'a', repo: 'b', description: 'Plugin', language: 'TypeScript',
+        stars: 120, forks: 8, topics: ['vite'],
         ogAsset: item.thumbnailAsset,
       },
     });
     expect(await saved(item.thumbnailAsset)).toEqual(bytes(png));
     expect(isInboxItem(item)).toBe(true);
+  });
+
+  it('decodes a line-wrapped UTF-8 README via the API only on a raw 404', async () => {
+    const body = '# 用法\n\n你好，世界 🚀\n';
+    for (const status of [404, 503]) {
+      const options = fixtures({
+        [api]: Response.json({ name: 'b' }), [og]: image(png, 'image/png'),
+        [raw + '/HEAD/README.md']: new Response('', { status }),
+        [api + '/readme']: Response.json({
+          encoding: 'base64', content: Buffer.from(body).toString('base64').replace(/.{8}/g, '$&\n'),
+        }),
+      });
+      const item = await fetchUrlToInboxItem(repo, dir, options);
+      expect(item.githubData?.entityKind).toBe('repo');
+      expect(item.githubData?.body).toBe(status === 404 ? body : undefined);
+      expect(options.calls.includes(api + '/readme')).toBe(status === 404);
+    }
+  });
+
+  it('uses repository HTML and the raw HEAD README if the API rate-limits the server', async () => {
+    const options = fixtures({
+      [api]: new Response('', { status: 429 }),
+      [repo]: new Response('<title>Repository</title><article><p>README from HTML.</p>' +
+        '<p>Installation instructions.</p><img src="/inline.png"></article>'),
+      [raw + '/HEAD/README.md']: new Response('# Overview\n\n' + 'x'.repeat(120_000)),
+    });
+    const item = await fetchUrlToInboxItem(repo + '.git', dir, options);
+    expect(item).toMatchObject({ title: 'Repository', githubData: { entityKind: 'repo', truncated: true, stars: 0 } });
+    expect(item.articleData).toBeUndefined();
+    expect(item.githubData?.body).toHaveLength(120_000);
+    expect(options.calls).toEqual([api, repo, raw + '/HEAD/README.md']);
+  });
+
+  it('keeps the raw Markdown or MDX file and finds the first real heading and plain paragraph', async () => {
+    for (const ext of ['md', 'mdx']) {
+      const path = '/main/docs/a%20b.' + ext;
+      const body = '---\ntitle: Frontmatter\n---\n```md\n# In a fence\n```\n\n# Real title\n\n![badge](badge.svg)\n\nRead this\nfirst.\n\n## More\n';
+      const options = fixtures({
+        [raw + path]: new Response(body), [api]: new Response(null, { status: 403 }),
+        [og]: image(webp, 'image/webp'),
+      });
+      const item = await fetchUrlToInboxItem(repo + '/blob' + path + '?plain=1#L5', dir, options);
+      expect(item).toMatchObject({
+        title: 'Real title', description: 'Read this first.',
+        githubData: { entityKind: 'blob', body, ref: 'main', filePath: 'docs/a%20b.' + ext, ogAsset: item.thumbnailAsset },
+      });
+      expect(options.calls).toEqual([raw + path, api, og]);
+      expect(await saved(item.thumbnailAsset)).toEqual(bytes(webp));
+      expect(isInboxItem(item)).toBe(true);
+    }
+  });
+
+  it('uses a longer language fence for source code even when both optional requests fail', async () => {
+    const path = '/v1/src/parser.ts';
+    const code = '  const inner = "```";\n    return inner;';
+    const options = fixtures({
+      [raw + path]: new Response(code), [api]: new Response(null, { status: 404 }), [og]: new Response(null, { status: 404 }),
+    });
+    const item = await fetchUrlToInboxItem(repo + '/blob' + path, dir, options);
+    expect(item).toMatchObject({
+      title: 'parser.ts · a/b', githubData: { entityKind: 'blob', ref: 'v1', filePath: 'src/parser.ts',
+        body: '````ts\n' + code + '\n````', stars: 0 },
+    });
+    expect(item.description).not.toContain('\n');
+    expect(options.calls).toEqual([raw + path, api, og]);
+  });
+
+  it.each([['image/png', 'binary'], ['text/plain', 'a\0b'], ['application/octet-stream', 'bytes']])(
+    'refuses binary GitHub files with content type %s before requesting metadata', async (mime, body) => {
+      const options = fixtures({ [raw + '/main/file']: new Response(body, { headers: { 'content-type': mime } }) });
+      const item = await fetchUrlToInboxItem(repo + '/blob/main/file', dir, options);
+      expect(item.githubData).toBeUndefined();
+      expect(item.notes).toBeTruthy();
+      expect(options.calls).toEqual([raw + '/main/file']);
+    });
+
+  it.each([
+    ['issues', 'issues', 'issue', 'open'], ['issues', 'issues', 'issue', 'closed'],
+    ['pull', 'pulls', 'pr', 'merged'], ['pull', 'pulls', 'pr', 'draft'],
+  ])('captures %s/%s as %s with state %s and falls back to the repo preview', async (route, endpoint, kind, state) => {
+    const path = '/' + route + '/42';
+    const body = 'Short summary.\n\n' + 'x'.repeat(120_000);
+    const options = fixtures({
+      [api + '/' + endpoint + '/42']: Response.json({
+        title: 'Fix the parser', number: 42, user: { login: 'ada' }, labels: [{ name: 'bug' }, 'help wanted'], body,
+        state: state === 'closed' || state === 'merged' ? 'closed' : 'open', merged: state === 'merged', draft: state === 'draft',
+      }),
+      [og + path]: new Response(null, { status: 404 }), [og]: image(jpeg, 'image/jpeg'),
+    });
+    const item = await fetchUrlToInboxItem(repo + path + (kind === 'pr' ? '/files' : ''), dir, options);
+    expect(item).toMatchObject({
+      title: 'Fix the parser', description: 'Short summary.', tags: ['bug', 'help wanted'],
+      githubData: { entityKind: kind, number: 42, state, author: 'ada', truncated: true, ogAsset: item.thumbnailAsset },
+    });
+    expect(item.githubData?.body).toBe(body.slice(0, 120_000));
+    expect(await saved(item.thumbnailAsset)).toEqual(bytes(jpeg));
+    expect(item.notes).toBeUndefined();
+    expect(options.calls).toEqual([api + '/' + endpoint + '/42', og + path, og]);
+    expect(isInboxItem(item)).toBe(true);
+  });
+
+  it('warns about a missing GitHub preview when both candidates fail', async () => {
+    const item = await fetchUrlToInboxItem(repo + '/issues/9', dir, fixtures({
+      [api + '/issues/9']: Response.json({ title: 'Missing preview', state: 'open' }),
+      [og + '/issues/9']: new Response(null, { status: 404 }),
+      [og]: new Response(null, { status: 403 }),
+    }));
+    expect(item.githubData?.entityKind).toBe('issue');
+    expect(item.thumbnailAsset).toBeUndefined();
+    expect(item.notes).toMatch(/images failed/i);
+  });
+
+  it('keeps only the issue preview when GitHub rate-limits the server', async () => {
+    const url = repo + '/issues/9';
+    const options = fixtures({
+      [api + '/issues/9']: new Response(null, { status: 403 }),
+      [url]: new Response('<meta property="og:title" content="Issue preview">' +
+        '<article><p>Steps to reproduce.</p><p>Expected behaviour.</p><img src="/inline.png"></article>'),
+    });
+    const item = await fetchUrlToInboxItem(url, dir, options);
+    expect(item).toMatchObject({
+      sourceKind: 'github', title: 'Issue preview', githubData: { number: 9, entityKind: 'issue' },
+    });
+    expect(item.articleData).toBeUndefined();
+    expect(options.calls).toEqual([api + '/issues/9', url]);
+  });
+
+  it.each([403, 404, 500])('keeps an article without warning on inline HTTP %i and skips private addresses', async status => {
+    const url = 'https://blog.test/posts/essay';
+    const html = [
+      '<meta property="og:title" content="An essay"><meta property="og:description" content="Compact">',
+      '<meta property="og:image" content="/cover.png"><meta name=author content="Ada">',
+      '<article><p>Long introduction to our essay.</p><p>Here is a second paragraph.</p>',
+      '<img src="/cover.png#again"><img src="http://127.0.0.1/image"><img src="http://169.254.169.254/meta">',
+      '<img src="file:///private/file"><img src="./bad"><img src="./redirect"><img src="./good"><img src="good"></article>',
+    ].join('');
+    const options = fixtures({
+      [url]: new Response(html), 'https://blog.test/cover.png': image(png, 'image/png'),
+      'https://blog.test/posts/bad': new Response(null, { status }),
+      'https://blog.test/posts/redirect': Response.redirect('http://127.0.0.1/private'),
+      'https://blog.test/posts/good': image(webp, 'image/webp'),
+    });
+    const item = await fetchUrlToInboxItem(url, dir, options);
+    expect(options.calls).toEqual([
+      url, 'https://blog.test/cover.png', 'https://blog.test/posts/bad',
+      'https://blog.test/posts/redirect', 'https://blog.test/posts/good',
+    ]);
+    expect(item).toMatchObject({
+      title: 'An essay', description: 'Compact', sourceKind: 'other', articleData: {
+        content: 'Long introduction to our essay.\n\nHere is a second paragraph.',
+        excerpt: 'Long introduction to our essay.', author: 'Ada', mediaAssets: [expect.stringMatching(/\.webp$/)],
+      },
+    });
+    expect(await saved(item.articleData?.mediaAssets[0])).toEqual(bytes(webp));
+    expect(item.notes).toBeUndefined();
+    expect(isInboxItem(item)).toBe(true);
+  });
+
+  it('still warns when the article cover is unavailable', async () => {
+    const url = 'https://blog.test/story';
+    const item = await fetchUrlToInboxItem(url, dir, fixtures({
+      [url]: new Response('<meta property="og:image" content="/cover.png">' +
+        '<article><p>Introduction.</p><p>Closing thoughts.</p><img src="/inside.png"></article>'),
+      'https://blog.test/cover.png': new Response(null, { status: 404 }),
+      'https://blog.test/inside.png': image(png, 'image/png'),
+    }));
+    expect(item.articleData?.mediaAssets).toHaveLength(1);
+    expect(item.notes).toMatch(/images failed/i);
+  });
+
+  it('keeps a shell with only OG metadata as a preview', async () => {
+    const url = 'https://blog.test/app';
+    const item = await fetchUrlToInboxItem(url, dir, fixtures({
+      [url]: new Response('<meta property="og:title" content="App"><div id="root"></div>'),
+    }));
+    expect(item.title).toBe('App');
+    expect(item.articleData).toBeUndefined();
   });
 
   it('resolves relative Open Graph images against the final Pinterest page and decodes entities', async () => {

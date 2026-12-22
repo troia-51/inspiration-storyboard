@@ -48,7 +48,7 @@ export function buildPublicSnapshot(site: SiteConfig, boards: BoardDocument[]): 
 
   function publicItem(item: CanvasItem): CanvasItem {
     const { id, x, y, width, sourceKind, title, url, description, notes, createdAt, verdict,
-      xData, pinterestData, githubData, screenshotData } = item;
+      xData, articleData, pinterestData, githubData, screenshotData } = item;
     const result: CanvasItem = {
       id, x, y, width, sourceKind, title, url, description, notes, createdAt, verdict,
       tags: [...item.tags], thumbnailAsset: asset(item.thumbnailAsset),
@@ -67,12 +67,23 @@ export function buildPublicSnapshot(site: SiteConfig, boards: BoardDocument[]): 
         },
       };
     }
+    if (articleData) {
+      const { content, excerpt, author, siteName, publishedAt, truncated, mediaAssets } = articleData;
+      result.articleData = {
+        content, excerpt, author, siteName, publishedAt, truncated,
+        mediaAssets: mediaAssets.map(asset).filter(path => path !== undefined),
+      };
+    }
     if (pinterestData) {
       result.pinterestData = { description: pinterestData.description, imageAsset: asset(pinterestData.imageAsset) };
     }
     if (githubData) {
-      const { owner, repo, description, stars, forks, language, topics, ogAsset } = githubData;
-      result.githubData = { owner, repo, description, stars, forks, language, topics: topics?.slice(), ogAsset: asset(ogAsset) };
+      const { owner, repo, description, stars, forks, language, topics, ogAsset,
+        entityKind, body, ref, filePath, number, state, author, truncated } = githubData;
+      result.githubData = {
+        owner, repo, description, stars, forks, language, topics: topics?.slice(), ogAsset: asset(ogAsset),
+        entityKind, body, ref, filePath, number, state, author, truncated,
+      };
     }
     const imageAsset = asset(screenshotData?.imageAsset);
     if (imageAsset) result.screenshotData = { imageAsset, caption: screenshotData?.caption };

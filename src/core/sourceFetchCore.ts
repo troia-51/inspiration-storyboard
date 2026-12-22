@@ -1,5 +1,9 @@
-import { count, detectSourceKind, list, parseGitHubUrl, parseXUrl, text } from './sourceUrlParsers.ts';
-import { isHttpUrl, isRecord, type InboxItem, type SourceKind, type XPostData } from './types.ts';
+import {
+  conciseText, extractArticleFromHtml, extractPagePreview, fencedCode, MAX_ARTICLE_IMAGES,
+  MAX_EXTRACTED_CHARS, parseReadableBlocks, truncateBody, type ExtractedArticle,
+} from './articleExtractor.ts';
+import { count, detectSourceKind, isPublicHttpUrl, list, parseGitHubTarget, parseXUrl, text, type GitHubTarget } from './sourceUrlParsers.ts';
+import { isHttpUrl, isRecord, type GitHubData, type InboxItem, type SourceKind, type XPostData } from './types.ts';
 
 type CaptureHost = 'server' | 'vault';
 const imageFailureNote = 'Some images failed to download. Try pasting a screenshot.';
@@ -70,40 +74,6 @@ export function imageExtension(bytes: Uint8Array, mime: string | null | undefine
   return type === 'jpeg' ? 'jpg' : type;
 }
 
-const basicEntities = new Map(Object.entries({ amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ' }));
-const vaultEntities = new Map([...basicEntities, ...Object.entries({ ndash: '–', mdash: '—', hellip: '…',
-  lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', copy: '©' })]);
-
-function decodeEntities(value: string, host: CaptureHost) {
-  return value.replace(/&(#[0-9]+|#x[0-9a-f]+|\w+);/gi, (whole, key: string) => {
-    if (!key.startsWith('#')) return (host === 'vault' ? vaultEntities : basicEntities).get(key.toLowerCase()) ?? whole;
-    const n = key[1].toLowerCase() === 'x' ? parseInt(key.slice(2), 16) : Number(key.slice(1));
-    return n > 0 && n <= 0x10ffff && (host === 'server' || n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : whole;
-  }).trim();
-}
-
-// Read inert text only. Creating a live HTML document could trigger unguarded image requests.
-function openGraph(html: string, host: CaptureHost) {
-  const meta = new Map<string, string>();
-  const page = host === 'server' ? html : html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
-  for (const [tag] of page.matchAll(/<meta\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi)) {
-    const attrs = new Map<string, string>();
-    for (const [, key, double, single, bare] of tag.matchAll(/\s([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
-      attrs.set(key.toLowerCase(), double ?? single ?? bare);
-    }
-    const key = (attrs.get('property') || attrs.get('name'))?.toLowerCase();
-    const value = attrs.get('content');
-    if (key && value && !meta.has(key)) meta.set(key, decodeEntities(value, host));
-  }
-  const twitter = (key: string) => host === 'vault' ? meta.get('twitter:' + key) : undefined;
-  return {
-    title: meta.get('og:title') || twitter('title') ||
-      decodeEntities(/<title\b[^>]*>([^<]*)<\/title>/i.exec(page)?.[1] ?? '', host),
-    description: meta.get('og:description') || meta.get('description') || twitter('description'),
-    image: meta.get('og:image') || meta.get('og:image:secure_url') || twitter('image') || twitter('image:src'),
-  };
-}
-
 function imageUrl(value: unknown): string {
   while (isRecord(value)) {
     if (value.type === 'video' || value.type === 'gif') return text(value.thumbnail_url);
@@ -127,7 +97,6 @@ function postText(tweet: Record<string, unknown>, article: Record<string, unknow
 }
 
 type Post = NonNullable<ReturnType<typeof parseXUrl>>;
-type Repository = NonNullable<ReturnType<typeof parseGitHubUrl>>;
 
 function normalizePost(tweet: unknown, { handle, tweetId }: Post, host: CaptureHost) {
   if (!isRecord(tweet) || (tweet.id !== undefined && String(tweet.id) !== tweetId)) {
@@ -173,9 +142,10 @@ function normalizePost(tweet: unknown, { handle, tweetId }: Post, host: CaptureH
 
 interface CaptureIO {
   metadata(url: string): Promise<Record<string, unknown>>;
+  rawText?(url: string): Promise<{ text: string; url: string; contentType?: string }>;
   page(url: string): Promise<{ html: string; url: string }>;
   onPageMetadata?(fields: Pick<InboxItem, 'title' | 'description'>): void;
-  cacheImage(input: string, base?: string): Promise<string | undefined>;
+  cacheImage(input: string, base?: string, optional?: boolean): Promise<string | undefined>;
   checkImageUrl?(url: string): void;
   isRepositoryRateLimit?(error: unknown): boolean;
 }
@@ -196,39 +166,196 @@ async function capturePost(source: Post, host: CaptureHost, io: CaptureIO) {
     thumbnailAsset: xData.article?.coverAsset ?? xData.mediaAssets[0], xData };
 }
 
-async function capturePage(url: string, host: CaptureHost, io: CaptureIO) {
-  const page = await io.page(url);
-  const { title, description, image } = openGraph(page.html, host);
-  if (!title && !description && !image) throw new Error('The page has no readable title, description or preview.');
-  const fields = { title: title || url, description };
-  io.onPageMetadata?.(fields);
-  return { ...fields, thumbnailAsset: await io.cacheImage(image ?? '', page.url) };
+async function cacheArticleImages(
+  images: string[], base: string, coverAsset: string | undefined, host: CaptureHost, io: CaptureIO,
+) {
+  const limit = host === 'vault' ? 4 : MAX_ARTICLE_IMAGES;
+  const assets = new Set<string>();
+  const seen = new Set<string>();
+  for (const image of images) {
+    if (seen.size >= limit) break;
+    try {
+      const url = publicUrl(image, base);
+      url.hash = '';
+      if (seen.has(url.href)) continue;
+      seen.add(url.href);
+      const asset = await io.cacheImage(url.href, undefined, true);
+      if (asset && asset !== coverAsset) assets.add(asset);
+    } catch {
+      // An optional illustration may be private, unavailable or too large.
+    }
+  }
+  return [...assets];
 }
 
-async function captureRepository({ owner, repo }: Repository, host: CaptureHost, io: CaptureIO) {
+async function capturePage(url: string, host: CaptureHost, io: CaptureIO, previewOnly = false) {
+  const page = await io.page(url);
+  const extracted: ExtractedArticle = previewOnly
+    ? { ...extractPagePreview(page.html, host === 'vault'), imageUrls: [] }
+    : extractArticleFromHtml(page.html, page.url);
+  const { title, description, coverImage, content, excerpt, author, siteName, publishedAt, truncated } = extracted;
+  if (!title && !description && !coverImage && !content) {
+    throw new Error('The page has no readable title, description or preview.');
+  }
+  const fields = { title: title || url, description: description ? conciseText(description) : excerpt };
+  io.onPageMetadata?.(fields);
+  const thumbnailAsset = await io.cacheImage(coverImage ?? '', page.url);
+  if (!content) return { ...fields, thumbnailAsset };
+  const mediaAssets = await cacheArticleImages(extracted.imageUrls, page.url, thumbnailAsset, host, io);
+  return {
+    ...fields, thumbnailAsset,
+    articleData: { content, excerpt, author, siteName, publishedAt, truncated, mediaAssets },
+  };
+}
+
+const githubApi = 'https://api.github.com/repos/';
+const githubRaw = 'https://raw.githubusercontent.com/';
+const githubOg = 'https://opengraph.githubassets.com/1/';
+
+function repositoryStats(data: Record<string, unknown>) {
+  return {
+    stars: count(data.stargazers_count), forks: count(data.forks_count),
+    language: text(data.language) || undefined, topics: list(data.topics).map(text).filter(Boolean),
+  };
+}
+
+async function rawFile(path: string, io: CaptureIO) {
+  if (!io.rawText) throw new Error('Raw file downloads are unavailable.');
+  const file = await io.rawText(githubRaw + path);
+  const mime = file.contentType?.split(';')[0].toLowerCase().trim();
+  if (file.text.includes('\0') || (mime && !mime.startsWith('text/') &&
+    !/^application\/(?:[\w.-]+\+)?(?:json|xml|javascript|typescript|yaml|toml|x-yaml|x-sh)$/.test(mime))) {
+    throw new Error('Cannot capture a binary GitHub file.');
+  }
+  return file.text;
+}
+
+function markdownBody(raw: string) {
+  const { text: body, truncated } = truncateBody(raw, MAX_EXTRACTED_CHARS);
+  return { body, truncated };
+}
+
+async function readme(path: string, branch: string, io: CaptureIO) {
+  try {
+    const parts = branch.split('/');
+    const ref = parts.every(part => part && part !== '.' && part !== '..')
+      ? parts.map(encodeURIComponent).join('/') : 'HEAD';
+    return markdownBody(await rawFile(path + '/' + ref + '/README.md', io));
+  } catch (error) {
+    if (!(error instanceof HttpError && error.status === 404)) return;
+  }
+  try {
+    const data = await io.metadata(githubApi + path + '/readme');
+    if ((data.encoding !== undefined && data.encoding !== 'base64') || typeof data.content !== 'string') return;
+    const bytes = Uint8Array.from(atob(data.content), c => c.charCodeAt(0));
+    const body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (!body.includes('\0')) return markdownBody(body);
+  } catch {
+    // Missing, invalid and rate-limited READMEs leave the repository metadata intact.
+  }
+}
+
+async function githubPreview(io: CaptureIO, ...paths: string[]) {
+  for (const path of paths) {
+    try {
+      const asset = await io.cacheImage(githubOg + path, undefined, true);
+      if (asset) return { thumbnailAsset: asset };
+    } catch {
+      // An entity may have no preview. Try the repository preview if available.
+    }
+  }
+  return { notes: imageFailureNote };
+}
+
+async function captureBlob(target: Extract<GitHubTarget, { kind: 'blob' }>, io: CaptureIO): Promise<Partial<InboxItem>> {
+  const { owner, repo, ref, path: filePath } = target;
   const path = owner + '/' + repo;
+  const raw = await rawFile(path + '/' + ref + '/' + filePath, io);
+  const name = decodeURIComponent(filePath.split('/').at(-1)!);
+  const extension = /\.([\w+-]+)$/.exec(name)?.[1].toLowerCase();
+  let title, description, body, truncated;
+  if (extension === 'md' || extension === 'mdx') {
+    ({ body, truncated } = markdownBody(raw));
+    const markdown = body.replace(/^\uFEFF/, '').replace(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '');
+    const blocks = parseReadableBlocks(markdown);
+    const first = blocks.find(block => block.kind === 'heading' && block.level === 1);
+    title = first?.kind === 'heading' ? first.text : name;
+    description = firstParagraph(blocks) || conciseText(filePath);
+  } else {
+    title = name + ' · ' + path;
+    description = conciseText(filePath + ' · ' + ref);
+    ({ text: body, truncated } = fencedCode(raw, extension));
+  }
+  const data = await io.metadata(githubApi + path).catch(() => ({}));
+  const stats = repositoryStats(data);
+  const preview = await githubPreview(io, path);
+  return {
+    title, description, tags: stats.topics, ...preview,
+    githubData: { owner, repo, entityKind: 'blob', ref, filePath, body, truncated, description, ogAsset: preview.thumbnailAsset, ...stats },
+  };
+}
+
+function firstParagraph(blocks: ReturnType<typeof parseReadableBlocks>) {
+  for (const block of blocks) {
+    if (block.kind !== 'paragraph') continue;
+    const prose = block.text.split('\n').filter(line => !/^(?:<|!\[|\[!\[|\[[^\]]+\]:|---$)/.test(line));
+    const summary = conciseText(prose.join(' '));
+    if (summary) return summary;
+  }
+}
+
+async function captureGitHub(
+  url: string, target: GitHubTarget, host: CaptureHost, io: CaptureIO,
+): Promise<Partial<InboxItem>> {
+  if (target.kind === 'blob') return captureBlob(target, io);
+  const { owner, repo, kind } = target;
+  const path = owner + '/' + repo;
+  const endpoint = kind === 'repo' ? path : path + (kind === 'issue' ? '/issues/' : '/pulls/') + target.number;
   let data;
   try {
-    data = await io.metadata('https://api.github.com/repos/' + path);
+    data = await io.metadata(githubApi + endpoint);
   } catch (error) {
     if (!io.isRepositoryRateLimit?.(error)) throw error;
-    const page = await capturePage('https://github.com/' + path, host, io);
+    const page = await capturePage(kind === 'repo' ? 'https://github.com/' + path : url, host, io, true);
+    const githubData: GitHubData = {
+      owner, repo, entityKind: kind, description: page.description ?? '', stars: 0, ogAsset: page.thumbnailAsset,
+    };
+    if (kind === 'repo') Object.assign(githubData, await readme(path, 'HEAD', io));
+    else githubData.number = target.number;
     return {
-      ...page,
-      githubData: { owner, repo, description: page.description ?? '', stars: 0, ogAsset: page.thumbnailAsset },
-      notes: 'GitHub API access was limited. Repository statistics are unavailable.',
+      ...page, githubData, notes: kind === 'repo'
+        ? 'GitHub API access was limited. Repository statistics are unavailable.'
+        : 'GitHub API access was limited. Saved the page preview.',
     };
   }
-  if (!text(data.full_name) && !text(data.name)) throw new Error('Could not find the GitHub repository.');
-  const description = text(data.description);
-  const topics = list(data.topics).map(text).filter(Boolean);
-  const ogAsset = await io.cacheImage('https://opengraph.githubassets.com/1/' + path);
+  if (kind === 'repo') {
+    if (!text(data.full_name) && !text(data.name)) throw new Error('Could not find the GitHub repository.');
+    const description = text(data.description);
+    const stats = repositoryStats(data);
+    const ogAsset = await io.cacheImage(githubOg + path);
+    const content = await readme(path, text(data.default_branch) || 'HEAD', io);
+    return {
+      title: text(data.full_name) || path, thumbnailAsset: ogAsset, description, tags: stats.topics,
+      githubData: { owner, repo, entityKind: kind, description, ...stats, ogAsset, ...content },
+    };
+  }
+
+  const { number } = target;
+  const title = text(data.title);
+  if (!title || (data.number !== undefined && count(data.number) !== number)) {
+    throw new Error('Could not find the requested GitHub issue or pull request.');
+  }
+  const state = kind === 'pr' && (data.merged === true || text(data.merged_at)) ? 'merged'
+    : kind === 'pr' && data.state === 'open' && data.draft === true ? 'draft'
+    : data.state === 'open' || data.state === 'closed' ? data.state : undefined;
+  const author = isRecord(data.user) ? text(data.user.login) || undefined : undefined;
+  const tags = list(data.labels).map(label => text(isRecord(label) ? label.name : label)).filter(Boolean);
+  const content = markdownBody(typeof data.body === 'string' ? data.body : '');
+  const description = firstParagraph(parseReadableBlocks(content.body)) || conciseText(content.body);
+  const preview = await githubPreview(io, path + (kind === 'issue' ? '/issues/' : '/pull/') + number, path);
   return {
-    title: text(data.full_name) || path, thumbnailAsset: ogAsset, description, tags: topics,
-    githubData: {
-      owner, repo, description, topics, ogAsset, stars: count(data.stargazers_count),
-      forks: count(data.forks_count), language: text(data.language) || undefined,
-    },
+    title, description, tags, ...preview,
+    githubData: { owner, repo, entityKind: kind, description, number, state, author, stars: 0, ogAsset: preview.thumbnailAsset, ...content },
   };
 }
 
@@ -236,29 +363,11 @@ async function captureRepository({ owner, repo }: Repository, host: CaptureHost,
 export async function captureSource(url: string, kind: SourceKind, host: CaptureHost, io: CaptureIO): Promise<Partial<InboxItem>> {
   const post = parseXUrl(url);
   if (post) return capturePost(post, host, io);
-  const repo = parseGitHubUrl(url);
-  if (repo) return captureRepository(repo, host, io);
-  const page = await capturePage(url, host, io);
+  const target = parseGitHubTarget(url);
+  if (target) return captureGitHub(url, target, host, io);
+  if (kind === 'github') throw new TypeError('Invalid GitHub file, issue or pull request URL.');
+  const page = await capturePage(url, host, io, kind === 'pinterest');
   return kind === 'pinterest' ? { ...page, pinterestData: { description: page.description, imageAsset: page.thumbnailAsset } } : page;
-}
-
-function blockedHost(host: string) {
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
-  // URL canonicalizes shortened, octal and hexadecimal IPv4 addresses and compresses IPv6.
-  if (host.startsWith('[')) {
-    const ip = host.slice(1, -1);
-    if (ip === '::' || ip === '::1' || /^(?:f[cd][\da-f]{2}|fe[89ab][\da-f]|ff[\da-f]{2}):/.test(ip)) return true;
-    const mapped = /^::(?:ffff:)?([\da-f]{1,4}):([\da-f]{1,4})$/.exec(ip);
-    if (!mapped) return false;
-    const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
-    host = [high >> 8, high & 255, low >> 8, low & 255].join('.');
-  }
-  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
-  const [a, b] = host.split('.').map(Number);
-  return a === 0 || a === 10 || a === 127 || a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
-    (a === 198 && (b === 18 || b === 19));
 }
 
 export function publicUrl(input: string, base?: string) {
@@ -270,7 +379,7 @@ export function publicUrl(input: string, base?: string) {
   } catch {
     throw invalid;
   }
-  if (!isHttpUrl(url.href) || blockedHost(url.hostname.replace(/\.+$/, ''))) throw invalid;
+  if (!isPublicHttpUrl(url)) throw invalid;
   return url;
 }
 
@@ -322,7 +431,7 @@ export async function captureUrl(raw: string, id: string, host: CaptureHost, tra
     throw new Error('The site redirected too many times.');
   }
 
-  async function cacheImage(input: string, base?: string) {
+  async function cacheImage(input: string, base?: string, optional = false) {
     if (!input) return;
     let target: URL | undefined;
     try {
@@ -339,19 +448,24 @@ export async function captureUrl(raw: string, id: string, host: CaptureHost, tra
       if (vault && !(error instanceof HttpError && error.status === 404)) throw error;
       if (vault && target) byUrl.set(target.href, undefined);
     }
-    item.notes = imageFailureNote;
+    if (!optional) item.notes = imageFailureNote;
   }
 
   try {
     return Object.assign(item, await captureSource(url, sourceKind, host, {
       cacheImage,
       checkImageUrl: vault ? publicUrl : undefined,
-      isRepositoryRateLimit: error => vault && error instanceof HttpError && [403, 429].includes(error.status),
+      isRepositoryRateLimit: error => error instanceof HttpError && [403, 429].includes(error.status),
       // In server JSON, page metadata precedes any warning added while the preview downloads.
       onPageMetadata: fields => { if (!vault) Object.assign(item, fields); },
       async page(input) {
         const page = await download(publicUrl(input));
         return { html: page.response.text, url: page.url };
+      },
+      async rawText(input) {
+        const { response, url } = await download(publicUrl(input));
+        if (response.bytes.includes(0)) throw new Error('Cannot capture a binary GitHub file.');
+        return { text: response.text, url, contentType: response.headers.get('content-type') ?? undefined };
       },
       async metadata(input) {
         const { response } = await download(publicUrl(input));

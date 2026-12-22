@@ -9,6 +9,7 @@ import {
 } from '../src/core/deckSwipeGesture';
 import { INITIAL_DECK_ORDER, stepDeckCard } from '../src/core/indexDeck';
 import { createBoard } from '../src/core/store';
+import type { InboxItem } from '../src/core/types';
 
 const cycles = [
   { swipe: 'right to left', sign: 1, fronts: ['source', 'ai', 'cuts', 'source'] },
@@ -548,16 +549,19 @@ describe('EvidenceDrawer wheel gestures', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
+    await renderDrawer({ id: 'photo', title: 'Photo', sourceKind: 'other', thumbnailAsset: 'photo.png' });
+  });
+
+  async function renderDrawer(source: Omit<InboxItem, 'tags' | 'createdAt'>) {
     const board = createBoard({ slug: 'deck', title: 'Deck', updatedAt: '2026-12-21T00:00:00Z' });
     board.items.push({
-      id: 'photo', title: 'Photo', sourceKind: 'other', thumbnailAsset: 'photo.png', tags: [],
-      verdict: 'none', x: 0, y: 0, width: 320, createdAt: board.updatedAt,
+      ...source, tags: [], verdict: 'none', x: 0, y: 0, width: 320, createdAt: board.updatedAt,
     });
     await act(async () => root.render(createElement(EvidenceDrawer, {
       board, item: board.items[0], editable: false, onClose: vi.fn(),
     })));
     deck = host.querySelector<HTMLElement>('.sb-fan-deck')!;
-  });
+  }
 
   afterEach(async () => {
     await act(async () => root.unmount());
@@ -633,6 +637,61 @@ describe('EvidenceDrawer wheel gestures', () => {
     body.style.overflowX = 'hidden';
     Object.defineProperties(body, { scrollWidth: { value: 300 }, clientWidth: { value: 100 } });
     expect(await wheel(0, 60, 0, body)).toBe(true);
+    expect(front()).toBe('ai');
+  });
+
+  it.each(['articleData', 'githubData'])('renders %s blocks and contains horizontal wheels at both code edges', async field => {
+    const body = '##### Steps\n\n> Check first.\n\n- Read\n- Run\n\n```ts\nconst ready = true;\n```';
+    await renderDrawer({
+      id: 'guide', title: 'Guide',
+      ...(field === 'githubData'
+        ? { sourceKind: 'github', githubData: { owner: 'a', repo: 'b', description: 'Preview', stars: 0, body } }
+        : { sourceKind: 'other', articleData: { content: body, mediaAssets: [] } }),
+    });
+    const prose = deck.querySelector('[data-deck-card="source"] .sb-tear-prose')!;
+    const heading = prose.querySelector('h4')!;
+    expect(heading.textContent).toBe('Steps');
+    expect(prose.querySelector('blockquote')?.textContent).toBe('Check first.');
+    expect(Array.from(prose.querySelectorAll('ul > li'), li => li.textContent)).toEqual(['Read', 'Run']);
+    const pre = prose.querySelector('pre')!;
+    expect(pre.getAttribute('data-scroll-x-contain')).toBe('true');
+    const code = pre.querySelector('code')!;
+    expect(code.textContent).toBe('const ready = true;');
+    Object.defineProperties(pre, { clientWidth: { value: 100 }, scrollWidth: { value: 300 } });
+    pre.scrollLeft = 0;
+    expect(await wheel(0, -60, 0, code)).toBe(false);
+    expect(front()).toBe('source');
+    pre.scrollLeft = pre.scrollWidth - pre.clientWidth;
+    expect(await wheel(200, 60, 0, code)).toBe(false);
+    expect(front()).toBe('source');
+    expect(await wheel(400, 60, 0, heading)).toBe(true);
+    expect(front()).toBe('ai');
+  });
+
+  function codeBlock(range: number, position: number) {
+    const pre = document.createElement('pre');
+    pre.setAttribute('data-scroll-x-contain', '');
+    pre.style.overflowX = 'auto';
+    Object.defineProperties(pre, { clientWidth: { value: 100 }, scrollWidth: { value: 100 + range } });
+    deck.querySelector('.sb-fan-body')!.appendChild(pre);
+    pre.scrollLeft = position;
+    return pre.appendChild(document.createElement('code')).appendChild(document.createTextNode('let n = 1;'));
+  }
+
+  it.each([[-60, 0], [60, 200], [60, 100]])('contains code wheel %i at position %i and clears partial swipes', async (dx, position) => {
+    const code = codeBlock(200, position);
+    await wheel(0, 36);
+    expect(await wheel(8, dx, 0, code)).toBe(false);
+    expect(await wheel(16, dx, 0, code)).toBe(false);
+    expect(front()).toBe('source');
+    await wheel(24, 12);
+    expect(front()).toBe('source');
+    await wheel(32, 36);
+    expect(front()).toBe('ai');
+  });
+
+  it.each([0, 1])('allows a deck swipe over code with only %i px of overflow', async range => {
+    expect(await wheel(0, 60, 0, codeBlock(range, 0))).toBe(true);
     expect(front()).toBe('ai');
   });
 

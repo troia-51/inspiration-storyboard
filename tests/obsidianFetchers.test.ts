@@ -23,6 +23,8 @@ const blog = 'https://example.org/blog/post';
 const repo = 'https://github.com/Foo-Bar/a.b_c';
 const api = 'https://api.github.com/repos/Foo-Bar/a.b_c';
 const og = 'https://opengraph.githubassets.com/1/Foo-Bar/a.b_c';
+const raw = 'https://raw.githubusercontent.com/Foo-Bar/a.b_c';
+const headReadme = raw + '/HEAD/README.md';
 
 type Reply = Awaited<ReturnType<ObsidianFetcherDeps['requestUrl']>>;
 
@@ -229,6 +231,7 @@ describe('GitHub and Open Graph', () => {
         description: 'A plugin', topics: ['vite', 42, '  ', 'obsidian'],
       }),
       [og]: image(png, 'image/png; charset=binary'),
+      [headReadme]: reply('# Plugin\n\nA complete README.\n'),
     });
     const item = await captureUrlInObsidian(repo + suffix, deps);
     expect(item).toMatchObject({
@@ -236,10 +239,10 @@ describe('GitHub and Open Graph', () => {
       tags: ['vite', 'obsidian'], description: 'A plugin',
       githubData: {
         owner: 'Foo-Bar', repo: 'a.b_c', description: 'A plugin', stars: 120, forks: 8, language: 'TypeScript',
-        topics: ['vite', 'obsidian'], ogAsset: localPng,
+        topics: ['vite', 'obsidian'], ogAsset: localPng, entityKind: 'repo', body: '# Plugin\n\nA complete README.\n',
       },
     });
-    expect(deps.urls().sort()).toEqual([api, og].sort());
+    expect(deps.urls()).toEqual([api, og, headReadme]);
     expect(deps.saveBinaryAsset).toHaveBeenCalledWith(bytes(png), 'png', pngHash);
   });
 
@@ -247,16 +250,188 @@ describe('GitHub and Open Graph', () => {
     const deps = fixtures({
       [api]: reply('rate limit', status),
       [repo]: reply('<meta property="og:title" content="A &amp; B"><meta name=og:description content="Plugin">' +
-        '<meta property="og:image" content="/preview.png">'),
+        '<meta property="og:image" content="/preview.png">' +
+        '<article><p>README from HTML.</p><p>Installation instructions.</p><img src="/inline.png"></article>'),
       'https://github.com/preview.png': image(png, 'image/png'),
+      [headReadme]: reply('', 503),
     });
     const item = await captureUrlInObsidian(repo + '/tree/main', deps);
     expect(deps.requestUrl).toHaveBeenCalledWith(expect.objectContaining({ url: api, throw: false }));
     expect(item).toMatchObject({
       sourceKind: 'github', title: 'A & B', description: 'Plugin', thumbnailAsset: localPng,
-      githubData: { owner: 'Foo-Bar', repo: 'a.b_c', ogAsset: localPng, description: 'Plugin' },
+      githubData: { entityKind: 'repo', owner: 'Foo-Bar', repo: 'a.b_c', ogAsset: localPng, description: 'Plugin' },
       notes: expect.stringMatching(/statistics/i),
     });
+    expect(item.articleData).toBeUndefined();
+    expect(deps.urls()).toEqual([api, repo, 'https://github.com/preview.png', headReadme]);
+  });
+
+  it('decodes UTF-8 base64 on a raw README 404 and leaves an unavailable README out', async () => {
+    const body = '# 簡介\n\n保留換行 ✨\n';
+    const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(body)));
+    for (const [fallback, expected] of [
+      [json({ encoding: 'base64', content: encoded }), body],
+      [reply('', 404), undefined],
+      [json({ encoding: 'base64', content: '!' }), undefined],
+    ] as const) {
+      const deps = fixtures({
+        [api]: json({ name: 'a.b_c', default_branch: 'develop' }), [og]: image(png, 'image/png'),
+        [raw + '/develop/README.md']: reply('', 404), [api + '/readme']: fallback,
+      });
+      const item = await captureUrlInObsidian(repo, deps);
+      expect(item.githubData?.entityKind).toBe('repo');
+      expect(item.githubData?.body).toBe(expected);
+      expect(deps.urls()).toEqual([api, og, raw + '/develop/README.md', api + '/readme']);
+    }
+  });
+
+  it('reads a Markdown blob without relying on the metadata API or image host', async () => {
+    const body = '# Guide\n\nGetting started.\n\n## Step 1\n\nMore details.\n';
+    const path = '/release/docs/guide.md';
+    const deps = fixtures({
+      [raw + path]: reply(body, 200, { 'Content-Type': 'text/plain; charset=utf-8' }),
+      [api]: reply('', 429), [og]: reply('', 503),
+    });
+    const item = await captureUrlInObsidian(repo + '/blob' + path, deps);
+    expect(item).toMatchObject({
+      sourceKind: 'github', title: 'Guide', description: 'Getting started.',
+      githubData: { entityKind: 'blob', filePath: 'docs/guide.md', ref: 'release', body },
+    });
+    expect(deps.urls()).toEqual([raw + path, api, og]);
+  });
+
+  it('keeps an oversized TypeScript blob inside a balanced fence and attaches available repository details', async () => {
+    const path = '/main/src/app.ts';
+    const deps = fixtures({
+      [raw + path]: reply('  ```\n' + '  run();\n'.repeat(14_000)),
+      [api]: json({ full_name: 'Foo-Bar/a.b_c', stargazers_count: 50, topics: ['obsidian'] }),
+      [og]: image(png, 'image/png'),
+    });
+    const item = await captureUrlInObsidian(repo + '/blob' + path + '#L2', deps);
+    expect(item).toMatchObject({
+      title: 'app.ts · Foo-Bar/a.b_c', tags: ['obsidian'], thumbnailAsset: localPng,
+      githubData: { entityKind: 'blob', stars: 50, ogAsset: localPng, ref: 'main', filePath: 'src/app.ts', truncated: true },
+    });
+    expect(item.githubData?.body).toMatch(/^````ts\n  ```\n[\s\S]+run\(\);\n````$/);
+    expect(item.githubData!.body!.length).toBeLessThanOrEqual(120_000);
+  });
+
+  it('refuses traversal before the request, then rejects binary files and unsafe raw redirects', async () => {
+    const deps = fixtures({
+      [raw + '/main/binary.ts']: reply('a\0b'),
+      [raw + '/main/img.png']: image(png, 'image/png'),
+      [raw + '/main/bad.ts']: reply('', 302, { location: 'http://169.254.169.254/latest/' }),
+    });
+    for (const path of ['main/../file', 'main/%2e%2e/file', 'main/a%2fb', 'main/a\\b', 'main//b']) {
+      await expect(captureUrlInObsidian(repo + '/blob/' + path, deps)).rejects.toThrow(TypeError);
+    }
+    expect(deps.urls()).toEqual([]);
+    for (const name of ['binary.ts', 'img.png']) {
+      await expect(captureUrlInObsidian(repo + '/blob/main/' + name, deps)).rejects.toThrow(/binary/i);
+    }
+    await expect(captureUrlInObsidian(repo + '/blob/main/bad.ts', deps)).rejects.toThrow(TypeError);
+    expect(deps.urls()).toEqual([raw + '/main/binary.ts', raw + '/main/img.png', raw + '/main/bad.ts']);
+  });
+
+  it.each([
+    ['issues', 'issues', 'open'], ['issues', 'issues', 'closed'], ['pull', 'pulls', 'merged'], ['pull', 'pulls', 'draft'],
+  ])('captures the %s entity from %s with state %s and its own preview', async (route, endpoint, state) => {
+    const body = 'A clear description.\r\n\r\n```ts\r\n  test();\r\n```\r\n';
+    const deps = fixtures({
+      [api + '/' + endpoint + '/7']: json({
+        title: 'New idea', labels: [{ name: 'feature' }], body, user: { login: 'mona' },
+        state: state === 'merged' || state === 'closed' ? 'closed' : 'open',
+        merged_at: state === 'merged' ? '2026-12-20' : null, draft: state === 'draft',
+      }),
+      [og + '/' + route + '/7']: image(png, 'image/png'),
+    });
+    const item = await captureUrlInObsidian(repo + '/' + route + '/7', deps);
+    expect(item).toMatchObject({
+      title: 'New idea', description: 'A clear description.', thumbnailAsset: localPng, tags: ['feature'],
+      githubData: { entityKind: route === 'issues' ? 'issue' : 'pr', number: 7, author: 'mona', state, body, ogAsset: localPng },
+    });
+    expect(deps.urls()).toEqual([api + '/' + endpoint + '/7', og + '/' + route + '/7']);
+  });
+
+  it('keeps a closed draft PR closed and uses the repository preview without a warning', async () => {
+    const deps = fixtures({
+      [api + '/pulls/8']: json({ title: 'Abandoned change', state: 'closed', draft: true, merged: false }),
+      [og + '/pull/8']: reply('', 404), [og]: image(png, 'image/png'),
+    });
+    const item = await captureUrlInObsidian(repo + '/pull/8', deps);
+    expect(item.githubData).toMatchObject({ entityKind: 'pr', state: 'closed', ogAsset: localPng });
+    expect(item.notes).toBeUndefined();
+    expect(deps.urls()).toEqual([api + '/pulls/8', og + '/pull/8', og]);
+  });
+
+  it.each([403, 429])('falls back to the original PR view on HTTP %i', async status => {
+    const url = repo + '/pull/15/checks';
+    const deps = fixtures({
+      [api + '/pulls/15']: reply('', status),
+      [url]: reply('<title>Check results</title><meta name="og:description" content="Preview">' +
+        '<article><p>Review changes.</p><p>Checks completed.</p><img src="/inline.png"></article>'),
+    });
+    const item = await captureUrlInObsidian(url, deps);
+    expect(item).toMatchObject({
+      title: 'Check results', description: 'Preview', githubData: { entityKind: 'pr', number: 15 },
+    });
+    expect(item.articleData).toBeUndefined();
+    expect(deps.urls()).toEqual([api + '/pulls/15', url]);
+  });
+
+  it('skips blocked and broken illustrations while resolving good lazy images against the final URL', async () => {
+    const final = 'https://blog.test/new/path';
+    const deps = fixtures({
+      [blog]: reply('', 301, { location: final }),
+      [final]: reply([
+        '<meta property="og:image" content="../cover"><meta name="author" content="Ada">',
+        '<meta name="article:published_time" content="2026-11-30"><meta name="og:site_name" content="Blog">',
+        '<main><h1>Notes</h1><p>First paragraph of the essay.</p><p>Additional details.</p>',
+        '<img src="../cover"><img src="http://127.0.0.1/photo"><img src="//169.254.169.254/meta">',
+        '<img src="file:///private/photo"><img src="broken"><img src="missing"><img src="redirect"><img data-src="good"></main>',
+      ].join('')),
+      'https://blog.test/cover': image(png, 'image/png'),
+      'https://blog.test/new/broken': reply('', 503),
+      'https://blog.test/new/missing': reply('', 404),
+      'https://blog.test/new/redirect': reply('', 302, { location: 'http://127.0.0.1/' }),
+      'https://blog.test/new/good': image(webp, 'image/webp'),
+    });
+    const item = await captureUrlInObsidian(blog, deps);
+    expect(item).toMatchObject({
+      title: 'Notes', description: 'First paragraph of the essay.', thumbnailAsset: localPng,
+      articleData: {
+        content: 'First paragraph of the essay.\n\nAdditional details.', author: 'Ada', siteName: 'Blog',
+        publishedAt: '2026-11-30', mediaAssets: [expect.stringMatching(/\.webp$/)],
+      },
+    });
+    expect(item.notes).toBeUndefined();
+    expect(deps.urls()).toEqual([blog, final, 'https://blog.test/cover', 'https://blog.test/new/broken',
+      'https://blog.test/new/missing', 'https://blog.test/new/redirect', 'https://blog.test/new/good']);
+    expect(deps.saveBinaryAsset).toHaveBeenCalledTimes(2);
+  });
+
+  it('limits vault inline downloads to four distinct URLs and deduplicates equal assets', async () => {
+    const urls = [1, 2, 3, 4, 5, 6].map(n => photo + n);
+    const html = '<article><h1>Photos</h1><p>First paragraph.</p><p>Next paragraph.</p>' +
+      urls.map(url => '<img src="' + url + '">').join('') + '</article>';
+    const deps = fixtures({
+      [blog]: reply(html), [urls[0]]: image(png, 'image/png'), [urls[1]]: image(png, 'image/png'),
+      [urls[2]]: image(gif, 'image/gif'), [urls[3]]: image(jpeg, 'image/jpeg'),
+    });
+    const item = await captureUrlInObsidian(blog, deps);
+    expect(item.articleData?.mediaAssets).toEqual([localPng, expect.stringMatching(/\.gif$/), expect.stringMatching(/\.jpg$/)]);
+    expect(deps.urls()).toEqual([blog, ...urls.slice(0, 4)]);
+  });
+
+  it('keeps previews for SPA and Pinterest pages without trying to cache inline assets', async () => {
+    for (const [url, content] of [[blog, '<div id="root"></div>'],
+      ['https://pin.it/abc', '<article><p>' + 'Long text. '.repeat(20) + '</p><img src="/ignored"></article>']]) {
+      const deps = fixtures({ [url]: reply('<meta property="og:title" content="Preview">' + content) });
+      const item = await captureUrlInObsidian(url, deps);
+      expect(item.title).toBe('Preview');
+      expect(item.articleData).toBeUndefined();
+      expect(deps.urls()).toEqual([url]);
+    }
   });
 
   it('resolves Pinterest previews against the final page and decodes decimal, hex and named entities', async () => {

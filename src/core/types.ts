@@ -40,6 +40,19 @@ export interface PinterestData {
   imageAsset?: string;
 }
 
+export interface ArticleData {
+  content: string;
+  excerpt?: string;
+  author?: string;
+  siteName?: string;
+  publishedAt?: string;
+  mediaAssets: string[];
+  truncated?: boolean;
+}
+
+export type GitHubEntityKind = 'repo' | 'blob' | 'issue' | 'pr';
+export type GitHubIssueState = 'open' | 'closed' | 'merged' | 'draft';
+
 export interface GitHubData {
   owner: string;
   repo: string;
@@ -49,6 +62,14 @@ export interface GitHubData {
   language?: string;
   topics?: string[];
   ogAsset?: string;
+  entityKind?: GitHubEntityKind;
+  body?: string;
+  ref?: string;
+  filePath?: string;
+  number?: number;
+  state?: GitHubIssueState;
+  author?: string;
+  truncated?: boolean;
 }
 
 export interface ScreenshotData {
@@ -74,6 +95,7 @@ export interface InboxItem {
   notes?: string;
   createdAt: string;
   xData?: XPostData;
+  articleData?: ArticleData;
   pinterestData?: PinterestData;
   githubData?: GitHubData;
   screenshotData?: ScreenshotData;
@@ -245,7 +267,7 @@ function isStringArray(value: unknown): value is string[] {
   return true;
 }
 
-function isCount(value: unknown) {
+function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
@@ -280,10 +302,25 @@ function isXPost(data: unknown, asset: typeof optionalAsset): data is XPostData 
       asset(article.coverAsset)));
 }
 
+function isArticleData(data: unknown, asset: typeof optionalAsset): data is ArticleData {
+  return isRecord(data) && typeof data.content === 'string' &&
+    optionalString(data.excerpt) && optionalString(data.author) &&
+    optionalString(data.siteName) && optionalString(data.publishedAt) &&
+    isStringArray(data.mediaAssets) && data.mediaAssets.every(asset) &&
+    (data.truncated === undefined || typeof data.truncated === 'boolean');
+}
+
 function isGitHub(data: unknown, asset: typeof optionalAsset): data is GitHubData {
   return isRecord(data) && hasStrings(data, 'owner', 'repo', 'description') &&
     isCount(data.stars) && (data.forks === undefined || isCount(data.forks)) &&
     optionalString(data.language) && (data.topics === undefined || isStringArray(data.topics)) &&
+    optionalString(data.body) && optionalString(data.ref) && optionalString(data.filePath) && optionalString(data.author) &&
+    (data.number === undefined || (isCount(data.number) && data.number > 0)) &&
+    (data.entityKind === undefined || data.entityKind === 'repo' || data.entityKind === 'blob' ||
+      data.entityKind === 'issue' || data.entityKind === 'pr') &&
+    (data.state === undefined || data.state === 'open' || data.state === 'closed' ||
+      data.state === 'merged' || data.state === 'draft') &&
+    (data.truncated === undefined || typeof data.truncated === 'boolean') &&
     asset(data.ogAsset);
 }
 
@@ -292,8 +329,9 @@ function validInboxItem(value: unknown, asset: typeof optionalAsset): value is I
     !hasStrings(value, 'title', 'createdAt') || !isStringArray(value.tags) ||
     !optionalString(value.description) || !optionalString(value.notes) ||
     !asset(value.thumbnailAsset) || (value.url !== undefined && !isHttpUrl(value.url))) return false;
-  const { xData, pinterestData, githubData, screenshotData } = value;
+  const { xData, articleData, pinterestData, githubData, screenshotData } = value;
   return (xData === undefined || isXPost(xData, asset)) &&
+    (articleData === undefined || isArticleData(articleData, asset)) &&
     (githubData === undefined || isGitHub(githubData, asset)) &&
     (pinterestData === undefined || (isRecord(pinterestData) &&
       asset(pinterestData.imageAsset) && optionalString(pinterestData.description))) &&
@@ -344,7 +382,7 @@ function validCanvasItem(value: unknown, asset: typeof optionalAsset): value is 
     if (!isVaultLink(value.vaultLink)) return false;
     if (value.sourceKind !== 'other') return false;
     if (value.url !== undefined || value.thumbnailAsset !== undefined ||
-      value.xData !== undefined || value.pinterestData !== undefined ||
+      value.xData !== undefined || value.articleData !== undefined || value.pinterestData !== undefined ||
       value.githubData !== undefined || value.screenshotData !== undefined) {
       return false;
     }
