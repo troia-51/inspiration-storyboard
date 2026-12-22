@@ -134,7 +134,7 @@ describe('freehand redlines', () => {
     expect(validateBoardDocument({ ...board, strokes: [] })).toBe(true);
     const points: RedlineStroke['points'] = Array.from({ length: 2000 }, (_, i) => [i, -i]);
     const next = addStroke(board, { points, width: 40 });
-    expect(next.strokes).toEqual([{ id: 'stroke-1', points, width: 40 }]);
+    expect(next.strokes).toEqual([{ id: expect.stringMatching(/^stroke-[\w-]+$/), points, width: 40 }]);
     expect(validateBoardDocument(next)).toBe(true);
     for (const strokes of [null, {}, 'red', [null], [stroke, stroke]]) {
       expect(validateBoardDocument({ ...board, strokes })).toBe(false);
@@ -181,14 +181,16 @@ describe('freehand redlines', () => {
     expect(addJudgmentNote(board, { ...board.judgmentNotes[0], id: source.id })).toBe(board);
     expect(deleteNode(board, source.id)).toBe(board);
     const linked = addConnection(board, 'ai', 'pin');
-    expect(linked.connections.at(-1)?.id).toBe('edge-2');
+    expect(linked.connections.at(-1)?.id).toMatch(/^edge-[\w-]+$/);
+    expect(linked.connections.at(-1)?.id).not.toBe(source.id);
     const withNode = addJudgmentNote(linked, { id: 'stroke-1', x: 4, y: 5, text: 'Reserved' });
     const next = addStroke(withNode, { points: stroke.points });
-    expect(next.strokes?.at(-1)?.id).toBe('stroke-2');
+    expect(next.strokes?.at(-1)?.id).toMatch(/^stroke-[\w-]+$/);
+    expect(next.strokes?.at(-1)?.id).not.toBe('stroke-1');
     expect(validateBoardDocument(next)).toBe(true);
   });
 
-  it('copies live drawing points, allocates deterministic IDs and keeps strokes out of the graph', () => {
+  it('copies live drawing points, allocates distinct IDs and keeps strokes out of the graph', () => {
     const board = example();
     const drawing = structuredClone(stroke);
     const first = addStroke(board, drawing);
@@ -200,7 +202,10 @@ describe('freehand redlines', () => {
     expect(addConnection(first, 'post', stroke.id)).toBe(first);
     const second = addStroke(first, { points: stroke.points });
     const third = addStroke(second, { points: stroke.points });
-    expect(third.strokes?.map(s => s.id)).toEqual(['circle', 'stroke-1', 'stroke-2']);
+    const secondId = second.strokes![1].id;
+    expect(secondId).toMatch(/^stroke-[\w-]+$/);
+    expect(third.strokes?.map(s => s.id)).toEqual(['circle', secondId, expect.stringMatching(/^stroke-[\w-]+$/)]);
+    expect(third.strokes![2].id).not.toBe(secondId);
     expect(first.strokes).toEqual([stroke]);
     expect(validateBoardDocument(third)).toBe(true);
     expect(board).toEqual(example());
@@ -210,7 +215,7 @@ describe('freehand redlines', () => {
     const board = example();
     const first = addStroke(board, stroke);
     const second = addStroke(first, { points: stroke.points });
-    expect(deleteStroke(second, 'stroke-1')).toEqual(first);
+    expect(deleteStroke(second, second.strokes![1].id)).toEqual(first);
     expect(deleteStroke(first, 'circle').strokes).toEqual([]);
     const cleared = clearStrokes(second);
     expect(cleared).toEqual({ ...board, strokes: [] });

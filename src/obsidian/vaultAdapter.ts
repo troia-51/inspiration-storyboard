@@ -22,7 +22,7 @@ import {
 import {
   isStoryboardMarkdownPath, parseBoardFromMarkdown, serializeAndValidateBoardToMarkdown, STORYBOARD_MD_SUFFIX,
 } from '../core/storyboardMarkdown';
-import { isBoardOrder, isRecord, isValidBoardSlug, normalizeSiteTitle } from '../core/types';
+import { isBoardOrder, isRecord, isValidBoardSlug, normalizeSiteTitle, validateBoardDocument } from '../core/types';
 import type { BoardDocument, InboxItem, SiteConfig, WorkspaceState } from '../core/types';
 import { reconcileDeletedPositions, restoreDeletionDetailed, type DeletedPositions } from '../core/undoHistory';
 import { captureImageInObsidian, captureUrlInObsidian, type ObsidianFetcherDeps } from './obsidianFetchers';
@@ -182,6 +182,30 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   }
 }
 
+function ownValue<T extends object>(obj: T, key: keyof T) {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function semanticEqual(a: unknown, b: unknown): boolean {
+  if (a === b || (Number.isNaN(a) && Number.isNaN(b))) return true;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!semanticEqual(ownValue(a, i) ?? null, ownValue(b, i) ?? null)) return false;
+    }
+    return true;
+  }
+  if (!isRecord(a) || !isRecord(b)) return false;
+  for (const key of Object.keys(a)) {
+    if (!semanticEqual(a[key], ownValue(b, key))) return false;
+  }
+  return Object.keys(b).every(key => b[key] === undefined || Object.hasOwn(a, key));
+}
+
+function conflict(field: string): never {
+  throw new Error('Conflicting storyboard edits to ' + field + '. Reload before saving.');
+}
+
 function isCollection(value: unknown): value is { id: string }[] | undefined {
   return value === undefined || (Array.isArray(value) &&
     value.every(item => isRecord(item) && typeof item.id === 'string'));
@@ -195,13 +219,19 @@ function mergeCollection(
   const before = new Map(base.map(item => [item.id, item]));
   const edits = new Map(local.map(item => [item.id, item]));
   const current = new Map(disk.map(item => [item.id, item]));
-  const reordered = !deepEqual(
-    [...before.keys()].filter(id => edits.has(id)),
-    [...edits.keys()].filter(id => before.has(id)),
-  );
+  if (before.size !== base.length || edits.size !== local.length || current.size !== disk.length) {
+    throw new Error('Duplicate storyboard IDs in ' + field + '.');
+  }
+  const shared = (id: string) => before.has(id) && edits.has(id) && current.has(id);
+  const baseOrder = [...before.keys()].filter(shared);
+  const localOrder = [...edits.keys()].filter(shared);
+  const diskOrder = [...current.keys()].filter(shared);
+  const localReordered = !semanticEqual(baseOrder, localOrder);
+  const diskReordered = !semanticEqual(baseOrder, diskOrder);
+  if (localReordered && diskReordered && !semanticEqual(localOrder, diskOrder)) conflict(field + ' order');
   // Keep the disk order unless this pane reordered existing rows. Insert new
   // rows before their next shared neighbour (e.g. a restored card).
-  const [primary, secondary] = reordered ? [edits, current] : [current, edits];
+  const [primary, secondary] = localReordered ? [edits, current] : [current, edits];
   const insertions = new Map<string, string[]>();
   const tail: string[] = [];
   for (const id of secondary.keys()) {
@@ -218,13 +248,14 @@ function mergeCollection(
 }
 
 function mergeValue(base: unknown, local: unknown, disk: unknown, field: string): unknown {
-  if (deepEqual(local, base)) return disk;
-  if (deepEqual(disk, base) || deepEqual(local, disk)) return local;
+  if (semanticEqual(local, base)) return disk;
+  if (semanticEqual(disk, base) || semanticEqual(local, disk)) return local;
   if (isRecord(base) && isRecord(local) && isRecord(disk)) {
     const keys = new Set([...Object.keys(disk), ...Object.keys(local), ...Object.keys(base)]);
     const merged: [string, unknown][] = [];
     for (const key of keys) {
-      const value = mergeValue(base[key], local[key], disk[key], field ? field + '.' + key : key);
+      const value = mergeValue(ownValue(base, key), ownValue(local, key), ownValue(disk, key),
+        field ? field + '.' + key : key);
       if (value !== undefined) merged.push([key, value]);
     }
     return Object.fromEntries(merged);
@@ -233,26 +264,63 @@ function mergeValue(base: unknown, local: unknown, disk: unknown, field: string)
       isCollection(base) && isCollection(local) && isCollection(disk)) {
     return mergeCollection(base ?? [], local ?? [], disk ?? [], field);
   }
-  throw new Error('Conflicting storyboard edits to ' + field + '. Reload before saving.');
+  conflict(field);
 }
 
-function mergeBoard(base: BoardDocument, local: BoardDocument, disk: BoardDocument): BoardDocument {
-  if (deepEqual(base, disk)) return local;
-  // A source deletion detaches its notes automatically. Apply that consequence
-  // to all three inputs so deleting a note is compatible with losing its source,
-  // and undo in a stale pane cannot reintroduce links to a missing node.
+function matchesDeletion(history: readonly DeletedPositions[], field: DeletedPositions['collection'], row: { id: string }) {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const { collection, slots, originalIds } = history[i];
+    if (collection !== field) continue;
+    const slot = slots.find(({ index }) => originalIds?.[index] === row.id);
+    if (slot) return semanticEqual(JSON.parse(slot.value), row);
+  }
+  return false;
+}
+
+function mergeBoard(
+  base: BoardDocument, local: BoardDocument, disk: BoardDocument, deletions: readonly DeletedPositions[] = [],
+): BoardDocument {
+  if (semanticEqual(base, disk)) return local;
   const localIds = nodeIds(local);
   const diskIds = nodeIds(disk);
   const removed = new Set([...nodeIds(base)].filter(id => !localIds.has(id) || !diskIds.has(id)));
+  const restoredSources = new Map<string, string>();
+  if (removed.size) {
+    for (const field of ['judgmentNotes', 'aiNotes'] as const) {
+      const sources = new Map(base[field].map(note => [note.id, note.sourceItemId]));
+      for (const pane of [local, disk]) {
+        for (const note of pane[field]) {
+          const source = note.sourceItemId;
+          if (source === undefined || !removed.has(source) || sources.get(note.id) === source) continue;
+          // A stale Undo can restore an original note after its source disappears.
+          // Never detach a new link or expose a restored private Vault note.
+          if (pane === local && !sources.has(note.id) && matchesDeletion(deletions, field, note) &&
+              base.items.some(item => item.id === source && !item.vaultLink)) {
+            restoredSources.set(note.id, source);
+          } else {
+            conflict(field + '.' + note.id + '.sourceItemId');
+          }
+        }
+      }
+    }
+  }
   const detach = (board: BoardDocument) => detachNotesFromSources(board, removed);
   // Timestamps belong to persistence and do not represent a user edit.
   const edits = { ...detach(local), updatedAt: base.updatedAt };
   const merged = mergeValue(detach(base), edits, detach(disk), '') as BoardDocument;
-  // Merge edge edits first so a concurrent label change still raises a conflict.
   if (!removed.size) return merged;
+  const surviving = nodeIds(merged);
+  const baseEdges = new Map(base.connections.map(edge => [edge.id, edge]));
   return {
     ...merged,
-    connections: merged.connections.filter(edge => !removed.has(edge.fromId) && !removed.has(edge.toId)),
+    connections: merged.connections.filter(edge => {
+      if (surviving.has(edge.fromId) && surviving.has(edge.toId)) return true;
+      const original = baseEdges.get(edge.id);
+      if (!original && (restoredSources.get(edge.fromId) === edge.toId || restoredSources.get(edge.toId) === edge.fromId) &&
+          matchesDeletion(deletions, 'connections', edge)) return false;
+      if (!original || !semanticEqual(edge, original)) conflict('connections.' + edge.id);
+      return false;
+    }),
   };
 }
 
@@ -945,6 +1013,9 @@ export function createObsidianVaultAdapter(
       if (previous?.submitted === submitted) previous.superseded = true;
     },
     saveBoard(board) {
+      if (!validateBoardDocument(board, 'vault')) {
+        return Promise.reject(new Error('Cannot save storyboard: Board Data failed BoardDocument validation.'));
+      }
       // Edits made while this write is queued can reuse new arrays or rows
       // from the submission, even when the returned board shares them.
       const inherited = ancestorOf(board);
@@ -964,7 +1035,7 @@ export function createObsidianVaultAdapter(
         const edit = reconcileDeletedPositions(base, board, entry.deletedPositions);
         const saved = await saveBoard(board.id, { ...entry, deletedPositions: edit.positions },
           current => mergeBoard(applyLinkRenames(base, entry.linkRenames),
-            applyLinkRenames(edit.board, entry.linkRenames), current));
+            applyLinkRenames(edit.board, entry.linkRenames), current, entry.deletedPositions));
         // Publish inside the queue. The next submission may run before the
         // caller has received this merge or called onSaveSuperseded.
         submissions.set(board.id, { ancestor, submitted: board, superseded: false });

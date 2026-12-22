@@ -226,20 +226,23 @@ describe('Wave 1 · Undo and Redo in an Obsidian pane', () => {
   }
 
   it.each([
-    { target: 'stroke-1', label: 'keeps the peer-edited stroke' },
-    { target: 'stroke-2', label: 'stops before an intervening text move and the earlier stroke' },
-  ])('P0-03 · stale Undo of $target $label', async ({ target }) => {
+    { count: 1, label: 'keeps the peer-edited stroke' },
+    { count: 2, label: 'stops before an intervening text move and the earlier stroke' },
+  ])('P0-03 · stale Undo of stroke $count $label', async ({ count }) => {
     const vault = memoryVault(path, { ...boardWithIds(), texts: [caption] }, [pin('pin')]);
     const disk = await mount(vault);
     await draw(280);
-    if (target === 'stroke-2') {
+    if (count === 2) {
       await dragCaption();
       expect(disk().texts).toEqual([{ ...caption, x: 400 }]);
       await draw(420);
     }
     const original = disk();
-    const ids = target === 'stroke-1' ? ['stroke-1'] : ['stroke-1', 'stroke-2'];
-    expect(original.strokes?.map(s => s.id)).toEqual(ids);
+    const ids = original.strokes!.map(s => s.id);
+    expect(ids).toHaveLength(count);
+    expect(new Set(ids).size).toBe(count);
+    expect(visibleStrokes()).toEqual(ids);
+    const target = ids[count - 1];
     const paths = () => Array.from(host.querySelectorAll('[data-stroke-id]'), el => el.getAttribute('d'));
     const local = paths();
     const points: [number, number][] = [[4, 4], [8, 8]];

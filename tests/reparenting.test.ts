@@ -204,7 +204,7 @@ describe('attachChildToParent', () => {
 
     const result = attachChildToParent(board, parent.id, child.id, bounds);
     expect(result.connections).toEqual([
-      edge(parent.id, ai.id), { id: 'edge-1', fromId: parent.id, toId: child.id, style: 'curved' },
+      edge(parent.id, ai.id), { id: expect.stringMatching(/^edge-[\w-]+$/), fromId: parent.id, toId: child.id, style: 'curved' },
     ]);
     expect(measured(result, bounds)).toEqual(bounds);
     if (kind !== 'item') {
@@ -300,7 +300,9 @@ describe('attachChildToParent', () => {
     const result = attachChildToParent(board, 'parent', 'item', boxes(fractional, item));
     expect(result.items[0]).toBe(board.items[0]);
     expect(result.items[1]).toEqual({ ...board.items[1], x: 151, y: 205 });
-    expect(result.connections).toEqual([{ id: 'edge-1', fromId: 'parent', toId: 'item', style: 'curved' }]);
+    expect(result.connections).toEqual([
+      { id: expect.stringMatching(/^edge-[\w-]+$/), fromId: 'parent', toId: 'item', style: 'curved' },
+    ]);
     expect(validateBoardDocument(result)).toBe(true);
   });
 

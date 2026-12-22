@@ -89,8 +89,12 @@ describe('canvas text validation', () => {
     expect(addJudgmentNote(board, { ...board.judgmentNotes[0], id: clip.id })).toBe(board);
     expect(addStroke(board, stroke)).toBe(board);
     expect(restoreStrokes(board, [stroke])).toBe(board);
-    expect(addStroke(board, { points: stroke.points }).strokes?.at(-1)?.id).toBe('stroke-2');
-    expect(addConnection(board, 'ai', 'card').connections.at(-1)?.id).toBe('edge-2');
+    const strokeId = addStroke(board, { points: stroke.points }).strokes?.at(-1)?.id;
+    const edgeId = addConnection(board, 'ai', 'card').connections.at(-1)?.id;
+    expect(strokeId).toMatch(/^stroke-[\w-]+$/);
+    expect(edgeId).toMatch(/^edge-[\w-]+$/);
+    expect(board.texts.map(text => text.id)).not.toContain(strokeId);
+    expect(board.texts.map(text => text.id)).not.toContain(edgeId);
     expect(addConnection(board, 'card', clip.id)).toBe(board);
     expect(deleteNode(board, clip.id)).toBe(board);
     expect(validateBoardDocument({ ...board, connections: [{ id: 'bad', fromId: 'card', toId: clip.id }] })).toBe(false);
@@ -98,18 +102,20 @@ describe('canvas text validation', () => {
 });
 
 describe('immutable free text edits', () => {
-  it('normalizes line endings without trimming nonblank lines and allocates a free ID deterministically', () => {
+  it('normalizes line endings without trimming nonblank lines and allocates a fresh ID', () => {
     const board = boardWithIds('text-1');
     const input = { x: -1.25, y: 4.75, text: '  開場\r\n\r\n\t第二行  \r\n' };
     expect(normalizeFreeTextContent('\t \r\n　')).toBe('');
     const { board: added, item } = addFreeText(board, input);
     expect(item).toStrictEqual({
-      id: 'text-2', x: -1.25, y: 4.75, text: '  開場\n\n\t第二行  \n', fontSize: 24, color: '#252323',
+      id: expect.stringMatching(/^text-[\w-]+$/), x: -1.25, y: 4.75, text: '  開場\n\n\t第二行  \n', fontSize: 24, color: '#252323',
     });
+    expect(item!.id).not.toBe(board.items[0].id);
     expect(added.texts?.[0]).toBe(item);
-    expect(addFreeText(board, input).board).toStrictEqual(added);
+    expect(addFreeText(board, { ...input, id: item!.id }).board).toStrictEqual(added);
+    expect(addFreeText(board, input).item!.id).not.toBe(item!.id);
     expect(board).not.toHaveProperty('texts');
-    expect(deleteFreeText(added, 'text-2').texts).toEqual([]);
+    expect(deleteFreeText(added, item!.id).texts).toEqual([]);
     expect(added.texts).toHaveLength(1);
   });
 

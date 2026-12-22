@@ -3316,8 +3316,14 @@ describe('Neon sketch history', () => {
     expect(c.app.save.mock.calls.map(([b]) => b.strokes)).toStrictEqual([[], original]);
   });
 
+  function shareNextStrokeId(stroke: RedlineStroke) {
+    const uuid = crypto.randomUUID();
+    vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(uuid);
+    return { ...stroke, id: 'stroke-' + uuid };
+  }
+
   async function replaceBoxWithArrow() {
-    const [box] = sketchBoard().strokes;
+    const box = shareNextStrokeId(sketchBoard().strokes[0]);
     const c = await sketchCanvas([{ ...board('alpha'), strokes: [box] }]);
     await c.press('e');
     await c.at('onPointerDown', 80, 120);
@@ -3372,10 +3378,11 @@ describe('Neon sketch history', () => {
     });
   });
 
-  it('keeps erase and add history separate across boards even when both use stroke-1', async () => {
+  it('keeps erase and add history separate across boards even when both use the same stroke ID', async () => {
     const alpha = sketchBoard();
+    alpha.strokes[0] = shareNextStrokeId(alpha.strokes[0]);
     const c = await sketchCanvas([alpha, board('beta')]);
-    await act(async () => c.app.canvas().onDeleteStrokes!(['stroke-1', 'stroke-2']));
+    await act(async () => c.app.canvas().onDeleteStrokes!(alpha.strokes.map(s => s.id)));
     await c.switchTo(1);
     expect(c.undo().disabled).toBe(true);
     await c.press('z', { metaKey: true });
@@ -3384,7 +3391,7 @@ describe('Neon sketch history', () => {
     await c.at('onPointerDown', 40, 40);
     await c.at('onPointerUp', 180, 100);
     const beta = c.app.canvas().board.strokes;
-    expect(beta).toMatchObject([{ id: 'stroke-1', kind: 'ellipse' }]);
+    expect(beta).toMatchObject([{ id: alpha.strokes[0].id, kind: 'ellipse' }]);
     await c.switchTo(0);
     await c.press('z', { metaKey: true });
     expect(c.app.canvas().board.strokes).toStrictEqual(alpha.strokes);
@@ -3447,7 +3454,7 @@ describe('Neon sketch history', () => {
     const [box] = sketchBoard().strokes;
     const app = await editor([{ ...board('alpha'), strokes: [box] }]);
     await act(async () => app.canvas().onDeleteStrokes!([box.id]));
-    const disk = addStroke(app.save.mock.calls[0][0], replacement);
+    const disk = addStroke(app.save.mock.calls[0][0], { ...replacement, id: box.id });
     expect(disk.strokes).toEqual([{ ...replacement, id: box.id }]);
     await pinAfterExternalEdit(app, disk);
     await keyDown('z', { metaKey: true });
@@ -3462,7 +3469,7 @@ describe('Neon sketch history', () => {
     await act(async () => app.canvas().onAddStroke!([[80, 60], [200, 180]], { kind: 'rect', seed: 17 }));
     const saved = app.save.mock.calls[0][0];
     // The replacement is not the latest stroke, so even a last-stroke fallback must leave it alone.
-    const replaced = addStroke({ ...saved, strokes: [] }, replacement);
+    const replaced = addStroke({ ...saved, strokes: [] }, { ...replacement, id: saved.strokes![0].id });
     const disk = addStroke(replaced, { points: [[0, 0], [30, 30]] });
     expect(disk.strokes![0].id).toBe(saved.strokes![0].id);
     await pinAfterExternalEdit(app, disk);

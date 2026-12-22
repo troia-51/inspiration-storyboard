@@ -32,24 +32,25 @@ export function nodeIds(board: BoardDocument) {
   return new Set([...board.items, ...board.aiNotes, ...board.judgmentNotes].map(node => node.id));
 }
 
-// Strokes and free text reserve IDs on the canvas but are never connection endpoints.
-function drawableIds(board: BoardDocument) {
+// IDs are unique across the canvas. Only nodes can be connection endpoints.
+export function reservedCanvasIds(board: BoardDocument) {
   const ids = nodeIds(board);
   for (const stroke of board.strokes ?? []) ids.add(stroke.id);
   for (const text of board.texts ?? []) ids.add(text.id);
-  return ids;
-}
-
-export function reservedCanvasIds(board: BoardDocument) {
-  const ids = drawableIds(board);
   for (const edge of board.connections) ids.add(edge.id);
   return ids;
 }
 
+let fallbackSequence = 0;
+
 export function nextId(prefix: string, ids: ReadonlySet<string>) {
-  let n = 1;
-  while (ids.has(prefix + n)) n++;
-  return prefix + n;
+  let candidate: string;
+  do {
+    const suffix = globalThis.crypto?.randomUUID?.() ??
+      `${Date.now().toString(36)}-${(++fallbackSequence).toString(36)}-${Math.random().toString(36).slice(2)}`;
+    candidate = isValidId(prefix + suffix) ? prefix + suffix : suffix;
+  } while (ids.has(candidate));
+  return candidate;
 }
 
 function patchById<T extends { id: string }>(list: T[], id: string, patch: Patch<T>, valid?: (entry: T) => boolean): T[] {
@@ -144,9 +145,7 @@ export function addConnection(board: BoardDocument, fromId: string, toId: string
   const ids = nodeIds(board);
   if (fromId === toId || !ids.has(fromId) || !ids.has(toId) ||
     board.connections.some(edge => edge.fromId === fromId && edge.toId === toId)) return board;
-  const id = nextId('edge-', new Set([
-    ...board.connections, ...(board.strokes ?? []), ...(board.texts ?? []),
-  ].map(entry => entry.id)));
+  const id = nextId('edge-', reservedCanvasIds(board));
   const edge = { id, fromId, toId, label, style };
   return { ...board, connections: [...board.connections, edge] };
 }
@@ -285,7 +284,7 @@ function validNote(board: BoardDocument, note: AINoteCard | JudgmentNoteCard) {
 }
 
 export function addJudgmentNote(board: BoardDocument, input: NoteInput<JudgmentNoteCard>): BoardDocument {
-  const ids = drawableIds(board);
+  const ids = reservedCanvasIds(board);
   const note = { ...input, id: input.id ?? nextId('judgment-', ids), width: input.width ?? 260 };
   if (ids.has(note.id) || !validNote(board, note)) return board;
   return { ...board, judgmentNotes: [...board.judgmentNotes, note] };
@@ -297,7 +296,7 @@ export function updateJudgmentNote(board: BoardDocument, noteId: string, text: s
 }
 
 export function addAINote(board: BoardDocument, input: NoteInput<AINoteCard>): BoardDocument {
-  const ids = drawableIds(board);
+  const ids = reservedCanvasIds(board);
   const note = { ...input, id: input.id ?? nextId('ai-', ids), width: input.width ?? 320 };
   if (ids.has(note.id) || !validNote(board, note)) return board;
   return { ...board, aiNotes: [...board.aiNotes, note] };
@@ -311,7 +310,7 @@ export function updateAINote(board: BoardDocument, noteId: string, patch: Patch<
 export function promoteInboxItemToBoard(inbox: InboxItem[], board: BoardDocument, inboxItemId: string, pos: Position) {
   const index = inbox.findIndex(entry => entry.id === inboxItemId);
   const source = inbox[index];
-  if (!source || drawableIds(board).has(source.id) || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+  if (!source || reservedCanvasIds(board).has(source.id) || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
     return { inbox, board };
   }
   const item: CanvasItem = { ...source, x: pos.x, y: pos.y, width: INBOX_CARD_WIDTH, verdict: 'none' };
@@ -355,7 +354,7 @@ export function addVaultLinkItem(
   if (!cleanPath || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
     return { board, item: null };
   }
-  const id = nextId('file-', drawableIds(board));
+  const id = nextId('file-', reservedCanvasIds(board));
   const item: CanvasItem = {
     id,
     sourceKind: 'other',

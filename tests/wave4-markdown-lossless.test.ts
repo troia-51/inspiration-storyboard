@@ -43,7 +43,10 @@ const board: BoardDocument = {
   judgmentNotes: [{ id: 'n', text: 'zero', x: 1, y: 2, width: 200 }],
 };
 const original = serializeBoardToMarkdown(board, { userNotes: 'KEEP' });
-const linked = serializeBoardToMarkdown(addVaultLinkItem(board, 'Docs/A.md', { x: 1, y: 1 }, board.updatedAt).board);
+const addedLink = addVaultLinkItem(board, 'Docs/A.md', { x: 1, y: 1 }, board.updatedAt);
+const linkId = addedLink.item!.id;
+const linkPrefix = `- link-${linkId}: `;
+const linked = serializeBoardToMarkdown(addedLink.board);
 
 function edit(raw: string, before: string, after: string) {
   expect(raw).toContain(before);
@@ -197,7 +200,7 @@ function withThumbnail(thumbnailAsset: string) {
 }
 
 function linkedPath(data: BoardDocument) {
-  return data.items.find(item => item.id === 'file-1')?.vaultLink?.path;
+  return data.items.find(item => item.id === linkId)?.vaultLink?.path;
 }
 
 describe('P0-30 MD-07 · editable wikilinks', () => {
@@ -206,7 +209,7 @@ describe('P0-30 MD-07 · editable wikilinks', () => {
     const raw = edit(linked, '[[Docs/A.md]]', link);
     expect.soft(linkedPath(parse(raw).board)).toBe('Docs/B.md');
     const saved = await saveMarkdown(raw);
-    expect(saved).toContain('- link-file-1: ' + link);
+    expect(saved).toContain(linkPrefix + link);
     expect(linkedPath(parse(saved).board)).toBe('Docs/B.md');
     expect(linkedPath(JSON.parse(boardJson(saved)))).toBe('Docs/B.md');
   });
@@ -220,8 +223,8 @@ describe('P0-30 MD-07 · editable wikilinks', () => {
   });
 
   it('rejects duplicate Linked Files entries for one card', () => {
-    const line = '- link-file-1: [[Docs/A.md]]';
-    const raw = edit(linked, line, line + '\n- link-file-1: [[Docs/B.md]]');
+    const line = linkPrefix + '[[Docs/A.md]]';
+    const raw = edit(linked, line, line + '\n' + linkPrefix + '[[Docs/B.md]]');
     expect(parseBoardFromMarkdown(raw).ok).toBe(false);
   });
 
@@ -233,7 +236,7 @@ describe('P0-30 MD-07 · editable wikilinks', () => {
 
 describe('P0-31 MD-08 · conflicting link sources', () => {
   it('ignores a fenced Linked Files example before Embedded Files', () => {
-    const example = '~~~\n## Linked Files\n- link-file-1: [[Hijacked.md]]\n~~~';
+    const example = `~~~\n## Linked Files\n${linkPrefix}[[Hijacked.md]]\n~~~`;
     const raw = edit(linked, '## Embedded Files', example + '\n\n## Embedded Files');
     expect(linkedPath(parse(raw).board)).toBe('Docs/A.md');
   });
@@ -242,7 +245,7 @@ describe('P0-31 MD-08 · conflicting link sources', () => {
     const external = edit(linked, '"path": "Docs/A.md"', '"path": "Docs/Latest.md"');
     const saved = await saveMarkdown(linked, external);
     expect(linkedPath(JSON.parse(boardJson(saved)))).toBe('Docs/Latest.md');
-    expect(saved).toContain('- link-file-1: [[Docs/Latest.md]]');
+    expect(saved).toContain(linkPrefix + '[[Docs/Latest.md]]');
     expect(linkedPath(parse(saved).board)).toBe('Docs/Latest.md');
   });
 
