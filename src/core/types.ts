@@ -468,15 +468,18 @@ export function isRedlineStroke(value: unknown): value is RedlineStroke {
   return true;
 }
 
-export function validateBoardDocument(value: unknown): value is BoardDocument {
+export function validateBoardDocument(value: unknown, assets: 'vault'): value is BoardDocument;
+export function validateBoardDocument(value: unknown): value is BoardDocument;
+export function validateBoardDocument(value: unknown, assets?: 'vault'): value is BoardDocument {
   if (!isRecord(value) || !isValidId(value.id) || !isValidBoardSlug(value.slug) ||
     !hasStrings(value, 'title', 'description', 'updatedAt') || typeof value.published !== 'boolean' ||
     !Array.isArray(value.items) || !Array.isArray(value.aiNotes) ||
     !Array.isArray(value.judgmentNotes) || !Array.isArray(value.connections)) return false;
 
+  const validAsset = assets === 'vault' ? optionalAsset : optionalStoredAsset;
   const nodes = new Set<string>();
   for (const item of value.items) {
-    if (!validCanvasItem(item, optionalStoredAsset) || nodes.has(item.id)) return false;
+    if (!validCanvasItem(item, validAsset) || nodes.has(item.id)) return false;
     nodes.add(item.id);
   }
   const sources = new Set(nodes);
@@ -495,7 +498,7 @@ export function validateBoardDocument(value: unknown): value is BoardDocument {
   const ids = new Set<string>();
   const edges = new Set<string>();
   for (const edge of value.connections) {
-    if (!isRecord(edge) || !isValidId(edge.id) || ids.has(edge.id) ||
+    if (!isRecord(edge) || !isValidId(edge.id) || nodes.has(edge.id) || ids.has(edge.id) ||
       !isValidId(edge.fromId) || !isValidId(edge.toId) || edge.fromId === edge.toId ||
       !nodes.has(edge.fromId) || !nodes.has(edge.toId) || !optionalString(edge.label)) return false;
     if (edge.style !== undefined && edge.style !== 'curved' &&

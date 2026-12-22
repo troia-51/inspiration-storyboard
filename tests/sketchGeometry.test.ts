@@ -304,13 +304,14 @@ describe('stroke metadata and batch edits', () => {
         expect(validateBoardDocument(next)).toBe(true);
       }
     }
-    const legacy = stroke('stroke-1');
-    expect(addStroke(original, { points: legacy.points }).strokes).toStrictEqual([legacy]);
+    const legacy = stroke('legacy');
+    const generated = stroke(expect.stringMatching(/^stroke-[\w-]+$/));
+    expect(addStroke(original, { points: legacy.points }).strokes).toStrictEqual([generated]);
     expect(addStroke(original, { ...legacy, kind: undefined, seed: undefined }).strokes).toStrictEqual([legacy]);
     expect(addStroke(original, { points: legacy.points, kind: 'rect' }).strokes)
-      .toStrictEqual([{ ...legacy, kind: 'rect' }]);
+      .toStrictEqual([{ ...generated, kind: 'rect' }]);
     expect(addStroke(original, { points: legacy.points, seed: 42 }).strokes)
-      .toStrictEqual([{ ...legacy, seed: 42 }]);
+      .toStrictEqual([{ ...generated, seed: 42 }]);
   });
 
   it('rejects malformed kinds and seeds on read, add and restore', () => {

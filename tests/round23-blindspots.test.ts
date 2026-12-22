@@ -225,7 +225,7 @@ describe('Round 23 · board measurements, camera and project navigation', () => 
     const empty = deleteNode(a, id);
     await show(empty);
     await settle();
-    const parent = addJudgmentNote(empty, { ...note, text: 'New note' });
+    const parent = addJudgmentNote(empty, { ...note, id, text: 'New note' });
     expect(parent.judgmentNotes[0].id).toBe(id);
     const pair = addJudgmentNote(parent, { ...note, y: 1000 });
     heights.set(id, 140);

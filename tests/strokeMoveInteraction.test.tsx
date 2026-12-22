@@ -236,30 +236,34 @@ describe('drawing canvas strokes', () => {
 
   it('does not select or delete a pen stroke that reuses an undone rectangle ID', async () => {
     await mount([board([])]);
+    const uuid = crypto.randomUUID();
+    vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(uuid).mockReturnValueOnce(uuid);
     await key('r');
     await draw([100, 120], [300, 240]);
-    expect(hit('stroke-1').closest('.sb-stroke-group.is-selected')).not.toBeNull();
+    const id = writes[0].strokes![0].id;
+    expect(hit(id).closest('.sb-stroke-group.is-selected')).not.toBeNull();
     await key('z', { metaKey: true });
     expect(host.querySelector('[data-stroke-id]')).toBeNull();
     await key('p');
     await draw([100, 180], [300, 180]);
     expect(host.querySelector('.sb-stroke-group.is-selected')).toBeNull();
     await key('Backspace');
-    expect(one('[data-stroke-id="stroke-1"]').getAttribute('data-stroke-kind')).toBe('freehand');
+    expect(one(`[data-stroke-id="${id}"]`).getAttribute('data-stroke-kind')).toBe('freehand');
   });
 
   it.each([['pen', 'p'], ['erase', 'e'], ['pan', 'h']])('deselects the new arrow when switching to %s', async (tool, shortcut) => {
     await mount([board([])]);
     await key('l');
     await draw([100, 120], [300, 240]);
-    expect(hit('stroke-1').closest('.sb-stroke-group.is-selected')).not.toBeNull();
+    const id = writes[0].strokes![0].id;
+    expect(hit(id).closest('.sb-stroke-group.is-selected')).not.toBeNull();
     await key(shortcut);
     expect(one('.sb-canvas-stage').classList.contains('tool-' + tool)).toBe(true);
     expect(host.querySelector('.sb-stroke-group.is-selected')).toBeNull();
     await key('Enter');
     expect(host.querySelector('.sb-edge-input')).toBeNull();
     await key('Backspace');
-    expect(one('[data-stroke-id="stroke-1"]').getAttribute('data-stroke-kind')).toBe('arrow');
+    expect(one(`[data-stroke-id="${id}"]`).getAttribute('data-stroke-kind')).toBe('arrow');
   });
 
   it('moves focus from Sketch arrow to the shell so Enter labels a 6px arrow immediately', async () => {
