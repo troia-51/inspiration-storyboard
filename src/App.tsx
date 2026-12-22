@@ -16,17 +16,21 @@ import { addFreeText, deleteFreeText, moveFreeText, resizeFreeText, updateFreeTe
 import { translateLassoSelection } from './core/lassoSelection';
 import { isObsidianLocalLink } from './core/obsidianLinkParser';
 import {
+  applyBoardDelta,
+  applyStrokeOp,
   clearRedoForBoard,
-  dropStrokeUndoEntriesForBoard,
+  computeBoardDelta,
   latestUndoForBoard,
   popRedoForBoard,
   popUndoForBoard,
   pushRedoEntry,
   pushUndoEntry,
-  restoreDeletion,
+  restoreDeletionDetailed,
   restoreSnapshotWithPins,
   type BoardRedoEntry,
   type DeletedTarget,
+  type RemovedStrokeSlot,
+  type StrokeUndoPayload,
   type WorkspaceUndoEntry,
 } from './core/undoHistory';
 import { formatHoseToastMessage, loadAllRubberHoseControls } from './core/rubberHoseBridge';
@@ -43,12 +47,10 @@ import {
   demoteBoardItemToInbox,
   moveNode,
   renameBoard,
-  restoreStrokesAt,
   rewriteVaultLinkPath,
   setBoardPublished,
   setItemRating,
   setNodeVerdict,
-  undoLastStroke,
   updateAINote,
   updateConnectionBend,
   updateConnectionLabel,
@@ -362,8 +364,16 @@ export const App: React.FC<AppProps> = ({
       const next = data.boards.length <= 1 ? data : { ...data, boards: orderBoards(data.boards, data.site.boardOrder) };
       undoStackRef.current = [];
       redoStackRef.current = [];
-      strokeHistoryRef.current = Object.create(null);
-      setStrokeHistoryCounts(prev => (Object.keys(prev).length ? Object.create(null) : prev));
+      // The local web editor supports undoing the last loaded sketch. Capture
+      // its identity once, never infer an operation from a live vault board.
+      if (next.mode === 'local' && !adapter.getBoardFilePath) {
+        for (const board of next.boards) {
+          const stroke = board.strokes?.at(-1);
+          if (stroke) undoStackRef.current = pushUndoEntry(undoStackRef.current, {
+            kind: 'stroke-op', boardId: board.id, op: { kind: 'add', stroke: structuredClone(stroke) }, loaded: true,
+          });
+        }
+      }
       confirmedTitleRef.current = next.site.title;
       confirmedServerBoardOrderRef.current = next.site.boardOrder;
       confirmedBoardOrderRef.current = next.boards.map(b => b.slug);
@@ -1042,19 +1052,22 @@ export const App: React.FC<AppProps> = ({
       const nextBoard = updater(target);
       if (nextBoard === target) return;
 
-      if (!preserveRedo) redoStackRef.current = clearRedoForBoard(redoStackRef.current, boardId);
       if (undo) {
-        const snapshot = structuredClone(target);
-        const nextStack = pushUndoEntry(undoStackRef.current, {
-          kind: 'board-snapshot',
-          boardId,
-          label: typeof undo === 'string' ? undo : `Deleted ${undo.kind}`,
-          deleted: typeof undo === 'string' ? undefined : undo,
-          before: snapshot,
-        });
-        undoStackRef.current = nextStack;
+        let entry: WorkspaceUndoEntry;
+        if (typeof undo === 'string') {
+          const delta = computeBoardDelta(target, nextBoard);
+          if (!delta.scalars.length && !delta.collections.length) return;
+          entry = { kind: 'board-delta', boardId, label: undo, delta };
+        } else {
+          entry = {
+            kind: 'board-snapshot', boardId, label: `Deleted ${undo.kind}`,
+            deleted: undo, before: structuredClone(target),
+          };
+        }
+        undoStackRef.current = pushUndoEntry(undoStackRef.current, entry);
         setUndoVersion(v => v + 1);
       }
+      if (!preserveRedo) redoStackRef.current = clearRedoForBoard(redoStackRef.current, boardId);
 
       const nextWorkspace: WorkspaceState = {
         ...current,
@@ -1086,102 +1099,18 @@ export const App: React.FC<AppProps> = ({
     [activeBoardId, mutateBoardById],
   );
 
-  type RemovedStrokeSlot = { index: number; stroke: RedlineStroke };
-  type StrokeUndoEntry =
-    | { kind: 'add'; stroke: RedlineStroke }
-    | { kind: 'erase'; entries: RemovedStrokeSlot[] };
-
-  const sameStrokeContent = (a: RedlineStroke, b: RedlineStroke): boolean => {
-    if (
-      a.id !== b.id ||
-      (a.kind ?? 'freehand') !== (b.kind ?? 'freehand') ||
-      a.seed !== b.seed ||
-      a.color !== b.color ||
-      a.width !== b.width ||
-      a.points.length !== b.points.length
-    ) {
-      return false;
-    }
-    for (let i = 0; i < a.points.length; i++) {
-      if (a.points[i][0] !== b.points[i][0] || a.points[i][1] !== b.points[i][1]) return false;
-    }
-    return true;
-  };
-
   const undoStackRef = useRef<WorkspaceUndoEntry[]>([]);
   const redoStackRef = useRef<BoardRedoEntry[]>([]);
   const [, setUndoVersion] = useState(0);
-  const strokeHistoryRef = useRef<Record<string, StrokeUndoEntry[]>>(Object.create(null));
-  const [strokeHistoryCounts, setStrokeHistoryCounts] = useState<Record<string, number>>(() =>
-    Object.create(null),
-  );
 
-  const pushStrokeHistory = useCallback((boardId: string, entry: StrokeUndoEntry) => {
-    const stack = strokeHistoryRef.current[boardId] ?? [];
-    const nextStack = [...stack.slice(-39), entry];
-    strokeHistoryRef.current[boardId] = nextStack;
-    setStrokeHistoryCounts(prev => ({ ...prev, [boardId]: nextStack.length }));
-    undoStackRef.current = pushUndoEntry(undoStackRef.current, { kind: 'stroke-op', boardId });
+  const recordStroke = useCallback((boardId: string, op: StrokeUndoPayload) => {
+    undoStackRef.current = pushUndoEntry(undoStackRef.current, { kind: 'stroke-op', boardId, op: structuredClone(op) });
     setUndoVersion(v => v + 1);
   }, []);
 
-  const rememberRedo = useCallback((board: BoardDocument, label: string, deleted?: DeletedTarget) => {
-    redoStackRef.current = pushRedoEntry(redoStackRef.current, {
-      kind: 'board-snapshot', boardId: board.id, label, deleted, after: structuredClone(board),
-    });
-  }, []);
-
-  const replayBoardById = useCallback(
-    (boardId: string, updater: (board: BoardDocument) => BoardDocument) =>
-      mutateBoardById(boardId, updater, true, undefined, true),
+  const replayBoard = useCallback(
+    (board: BoardDocument) => mutateBoardById(board.id, () => board, true, undefined, true),
     [mutateBoardById],
-  );
-
-  const applyLatestStrokeUndo = useCallback(
-    (target: BoardDocument): boolean => {
-      const stack = [...(strokeHistoryRef.current[target.id] ?? [])];
-      while (stack.length > 0) {
-        const entry = stack.pop()!;
-        if (entry.kind === 'erase') {
-          strokeHistoryRef.current[target.id] = stack;
-          setStrokeHistoryCounts(prev => ({ ...prev, [target.id]: stack.length }));
-          let restoredCount = 0;
-          replayBoardById(
-            target.id,
-            b => {
-              const next = restoreStrokesAt(b, entry.entries);
-              restoredCount = (next.strokes?.length ?? 0) - (b.strokes?.length ?? 0);
-              if (restoredCount > 0) rememberRedo(b, 'Sketch');
-              return next;
-            },
-          );
-          if (restoredCount > 0) {
-            popToast(
-              restoredCount === 1
-                ? 'Restored erased sketch'
-                : `Restored ${restoredCount} sketches`,
-            );
-          }
-          return true;
-        }
-        if ((target.strokes ?? []).some(s => sameStrokeContent(s, entry.stroke))) {
-          strokeHistoryRef.current[target.id] = stack;
-          setStrokeHistoryCounts(prev => ({ ...prev, [target.id]: stack.length }));
-          rememberRedo(target, 'Sketch');
-          replayBoardById(target.id, b => deleteStrokes(b, [entry.stroke.id]));
-          popToast('Undid last sketch');
-          return true;
-        }
-      }
-      if (strokeHistoryRef.current[target.id]?.length) {
-        strokeHistoryRef.current[target.id] = [];
-        setStrokeHistoryCounts(prev => ({ ...prev, [target.id]: 0 }));
-      }
-      undoStackRef.current = dropStrokeUndoEntriesForBoard(undoStackRef.current, target.id);
-      setUndoVersion(v => v + 1);
-      return false;
-    },
-    [popToast, rememberRedo, replayBoardById],
   );
 
   const persistSiteBoardOrder = useCallback((nextOrder: string[]) => {
@@ -1230,22 +1159,44 @@ export const App: React.FC<AppProps> = ({
 
     const { entry, nextStack } = popUndoForBoard(undoStackRef.current, target?.id ?? null);
     if (entry) {
+      if (entry.kind !== 'board-delete') {
+        if (!target) return;
+        let board: BoardDocument;
+        let redo: BoardRedoEntry;
+        let message: string;
+        if (entry.kind === 'stroke-op') {
+          const { op } = entry;
+          if (!op) return popToast('Undo skipped · sketch history unavailable');
+          board = applyStrokeOp(target, op, 'undo');
+          if (board === target) return popToast('Undo blocked · sketch changed');
+          redo = { kind: 'stroke-op', boardId: target.id, label: 'Sketch', op };
+          message = op.kind === 'add' ? 'Undid last sketch'
+            : op.entries.length === 1 ? 'Restored erased sketch' : `Restored ${op.entries.length} sketches`;
+        } else {
+          const result = entry.kind === 'board-delta'
+            ? applyBoardDelta(target, entry.delta, 'undo')
+            : entry.deleted
+              ? restoreDeletionDetailed(target, entry.before, entry.deleted)
+              : { board: restoreSnapshotWithPins(target, entry.before), applied: true, conflicts: [] };
+          if (!result.applied || result.board === target) return popToast('Undo blocked · board changed');
+          board = result.board;
+          redo = entry.kind === 'board-delta' ? entry : {
+            kind: 'board-delta', boardId: target.id, label: entry.label,
+            delta: computeBoardDelta(board, target),
+          };
+          const skipped = result.conflicts.length;
+          message = skipped
+            ? `Partial restore · ${skipped} link${skipped === 1 ? '' : 's'} skipped`
+            : `Undid: ${entry.label}`;
+        }
+        redoStackRef.current = pushRedoEntry(redoStackRef.current, redo);
+        replayBoard(board);
+        popToast(message);
+      }
       undoStackRef.current = nextStack;
       setUndoVersion(v => v + 1);
 
-      if (entry.kind === 'stroke-op') {
-        if (target && applyLatestStrokeUndo(target)) return;
-      } else if (entry.kind === 'board-snapshot') {
-        const liveTarget = current.boards.find(b => b.id === entry.boardId);
-        if (liveTarget) {
-          rememberRedo(liveTarget, entry.label, entry.deleted);
-          replayBoardById(liveTarget.id, b => entry.deleted
-            ? restoreDeletion(b, entry.before, entry.deleted)
-            : restoreSnapshotWithPins(b, entry.before));
-          popToast(`Undid: ${entry.label}`);
-          return;
-        }
-      } else if (entry.kind === 'board-delete') {
+      if (entry.kind === 'board-delete') {
         const restoredBoard = structuredClone(entry.board);
         const alreadyExists = current.boards.some(
           b => b.id === restoredBoard.id || b.slug === restoredBoard.slug,
@@ -1337,24 +1288,13 @@ export const App: React.FC<AppProps> = ({
         }
       }
     }
-
-    if (target) {
-      if (applyLatestStrokeUndo(target)) return;
-      if (target.strokes?.length) {
-        rememberRedo(target, 'Sketch');
-        replayBoardById(target.id, undoLastStroke);
-        popToast('Undid last redline');
-      }
-    }
   }, [
     activeBoardId,
-    applyLatestStrokeUndo,
     disableHashSync,
     enqueueBoardOp,
     persistSiteBoardOrder,
     popToast,
-    rememberRedo,
-    replayBoardById,
+    replayBoard,
   ]);
 
   const handleRedoBoard = useCallback(() => {
@@ -1365,15 +1305,25 @@ export const App: React.FC<AppProps> = ({
     canvasActionsRef.current?.abortActiveGestures();
     const { entry, nextStack } = popRedoForBoard(redoStackRef.current, target.id);
     if (!entry) return;
+    let board: BoardDocument;
+    if (entry.kind === 'board-delta') {
+      const result = applyBoardDelta(target, entry.delta, 'redo');
+      if (!result.applied) return popToast('Redo blocked · board changed');
+      board = result.board;
+    } else if (entry.kind === 'stroke-op') {
+      board = applyStrokeOp(target, entry.op, 'redo');
+    } else {
+      board = restoreSnapshotWithPins(target, entry.after, entry.deleted);
+    }
+    if (board === target) return popToast('Redo blocked · board changed');
     redoStackRef.current = nextStack;
-    undoStackRef.current = pushUndoEntry(undoStackRef.current, {
-      kind: 'board-snapshot', boardId: target.id, label: entry.label,
-      deleted: entry.deleted, before: structuredClone(target),
-    });
+    undoStackRef.current = pushUndoEntry(undoStackRef.current, entry.kind === 'board-snapshot'
+      ? { kind: 'board-delta', boardId: target.id, label: entry.label, delta: computeBoardDelta(target, board) }
+      : entry);
     setUndoVersion(v => v + 1);
-    replayBoardById(target.id, b => restoreSnapshotWithPins(b, entry.after, entry.deleted));
+    replayBoard(board);
     popToast(`Redid: ${entry.label}`);
-  }, [activeBoardId, popToast, replayBoardById]);
+  }, [activeBoardId, popToast, replayBoard]);
 
   const addStaggeredPinkNote = useCallback(
     (baseX?: number, baseY?: number, initial?: { text?: string; verdict?: Verdict; width?: number }) => {
@@ -1802,7 +1752,6 @@ export const App: React.FC<AppProps> = ({
         return entry.boardId !== created.id;
       });
       redoStackRef.current = clearRedoForBoard(redoStackRef.current, created.id);
-      delete strokeHistoryRef.current[created.id];
       canvasActionsRef.current?.evictBoardCache(created.id);
       setUndoVersion(v => v + 1);
       setWorkspace(prev => {
@@ -1875,7 +1824,6 @@ export const App: React.FC<AppProps> = ({
         e => e.kind === 'board-delete' || e.boardId !== boardId,
       );
       redoStackRef.current = clearRedoForBoard(redoStackRef.current, boardId);
-      delete strokeHistoryRef.current[boardId];
 
       const undoEntry: WorkspaceUndoEntry = {
         kind: 'board-delete',
@@ -2331,7 +2279,9 @@ export const App: React.FC<AppProps> = ({
   }
 
   const backdropVariant = getBackdropVariant(interaction.overlay);
-  const nextUndo = latestUndoForBoard(undoStackRef.current, displayedActiveBoard?.id ?? null);
+  const latestUndo = latestUndoForBoard(undoStackRef.current, displayedActiveBoard?.id ?? null);
+  // The canvas already enables Undo for loaded ink. Only report session edits here.
+  const nextUndo = latestUndo?.kind === 'stroke-op' && latestUndo.loaded ? null : latestUndo;
   const undoLabel = nextUndo?.kind === 'board-snapshot' && nextUndo.deleted
     ? `Undo ${nextUndo.deleted.kind} removal`
     : nextUndo && nextUndo.kind !== 'stroke-op' ? 'Undo last action' : 'Undo sketch';
@@ -2568,7 +2518,7 @@ export const App: React.FC<AppProps> = ({
               true,
             );
             if (addedStroke) {
-              pushStrokeHistory(targetBoardId, { kind: 'add', stroke: addedStroke });
+              recordStroke(targetBoardId, { kind: 'add', stroke: addedStroke });
               const label =
                 opts?.kind === 'ellipse'
                   ? 'Circle sketched!'
@@ -2601,16 +2551,16 @@ export const App: React.FC<AppProps> = ({
               true,
             );
             if (removed.length > 0) {
-              pushStrokeHistory(targetBoardId, { kind: 'erase', entries: removed });
+              undoStackRef.current = undoStackRef.current.filter(entry =>
+                !(entry.kind === 'stroke-op' && entry.boardId === targetBoardId && entry.loaded &&
+                  entry.op?.kind === 'add' && idSet.has(entry.op.stroke.id)));
+              recordStroke(targetBoardId, { kind: 'erase', entries: removed });
               popToast(removed.length === 1 ? 'Erased 1 sketch' : `Erased ${removed.length} sketches`);
             }
           }}
           onUndoStroke={handleUndoStroke}
           undoLabel={undoLabel}
-          canUndoStroke={
-            (strokeHistoryCounts[displayedActiveBoard.id] ?? 0) > 0 ||
-            nextUndo !== null
-          }
+          canUndoStroke={nextUndo !== null}
           onCycleVerdict={(nodeId, next) => changeStamp(displayedActiveBoard.id, nodeId, next)}
           onToggleInbox={() => dispatchInteraction({ type: 'TOGGLE_INBOX', editable })}
           onPickVaultFile={adapter.pickVaultFile ? () => void handlePickVaultFile() : undefined}
