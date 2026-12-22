@@ -85,6 +85,13 @@ describe('findDropParentTarget', () => {
     expect(findDropParentTarget('drag', outside, drag, boxes(sliver))).toBe('sliver');
   });
 
+  it.each([1e200, 1e-200])('ranks overlaps even when the area at scale %s is out of range', size => {
+    const moving = box('drag', 0, 0, 'item', size, size);
+    const small = { ...moving, id: 'small', width: size / 4 };
+    const large = { ...moving, id: 'large', width: size / 2 };
+    expect(findDropParentTarget('drag', [-1, -1], moving, boxes(small, large))).toBe('large');
+  });
+
   it('breaks equal overlaps by distance between centers, then ID, regardless of layer or order', () => {
     const far = box('a', 0, 0, 'judgment', 20, 20);
     const near = box('z', 40, 40, 'item', 20, 20);
@@ -227,6 +234,31 @@ describe('attachChildToParent', () => {
     expect(attachChildToParent(board, 'parent', 'ai', boxes(parent))).toBe(board);
     expect(attachChildToParent(board, 'parent', 'ai', boxes(parent, { ...ai, height: 0 }))).toBe(board);
     expect(attachChildToParent(board, 'parent', 'ai', boxes({ ...parent, x: NaN }, ai))).toBe(board);
+  });
+
+  it('ignores stale measurements belonging to a different node during preview and drop', () => {
+    const board = boardWith(parent, ai);
+    const stale = { parent: note, ai };
+    expect(findDropParentTarget('ai', [note.x, note.y], ai, stale)).toBeNull();
+    expect(findDropParentTarget('ai', [parent.x, parent.y], note, boxes(parent))).toBeNull();
+    expect(attachChildToParent(board, 'parent', 'ai', stale)).toBe(board);
+  });
+
+  it('never makes a note a source item because of extra fields in the saved data', () => {
+    const board = boardWith(parent, ai, note);
+    Object.assign(board.aiNotes[0], { sourceKind: 'other' });
+    board.judgmentNotes[0].sourceItemId = parent.id;
+    expect(validateBoardDocument(board)).toBe(true);
+    const next = attachChildToParent(board, ai.id, note.id, boxes(parent, ai, note));
+    expect(next.connections).toMatchObject([{ fromId: ai.id, toId: note.id }]);
+    expect(next.judgmentNotes[0].sourceItemId).toBe(parent.id);
+    expect(validateBoardDocument(next)).toBe(true);
+  });
+
+  it('does not commit a partial attachment if the child row cannot be positioned', () => {
+    const tall = { ...parent, y: Number.MAX_VALUE, height: Number.MAX_VALUE };
+    const board = boardWith(tall, ai);
+    expect(attachChildToParent(board, parent.id, ai.id, boxes(tall, ai))).toBe(board);
   });
 
   it('rejects a direct reverse edge without changing the note or its source', () => {

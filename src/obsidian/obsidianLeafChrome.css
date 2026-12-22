@@ -137,7 +137,7 @@
   padding-bottom: 6px;
 }
 
-.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-hose-toast-dock[data-dock-anchor="right"] {
+.workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-action-status[data-dock-anchor="right"] {
   bottom: 76px;
 }
 
@@ -148,7 +148,7 @@
     bottom: 74px;
     padding-bottom: 0;
   }
-  .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-hose-toast-dock[data-dock-anchor="right"] {
+  .workspace-leaf-content[data-type="inspiration-storyboard-view"] .sb-obsidian-root .sb-action-status[data-dock-anchor="right"] {
     bottom: 118px;
   }
 }

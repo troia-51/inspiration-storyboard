@@ -36,4 +36,4 @@ node scripts/install-obsidian-vault.mjs "<vaultPath>"   # then reload Obsidian a
 - Opening a file as Markdown sets `markdownOverrideByLeaf` for that leaf so `file-open` does not immediately bounce the user back into Storyboard View.
 - Switching active boards inside `StoryboardView` updates `this.filePath` via `onActiveBoardChange`, keeping `toggle-storyboard-markdown-view` pointed at the currently viewed board.
 - Single-file `mountKey` keys on `requestedPath` (not dynamic `boardId`) so File Explorer re-clicks or history navigation never remount `<App>` or discard unsaved local edits.
-- Live Obsidian Electron UI interaction is manual (not driven by `npm run verify`); always report live Obsidian host steps explicitly in `没验证到的` if not run in Obsidian.
+- Live Obsidian Electron UI interaction is manual; always report live Obsidian host steps explicitly in `没验证到的` if not run in Obsidian.

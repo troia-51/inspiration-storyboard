@@ -29,6 +29,7 @@ export interface WorkspaceAdapter {
     projectKey?: ProjectKey;
   }): Promise<BoardDocument>;
   deleteBoard(id: string): Promise<void>;
+  getLastDeletedBoard?(boardId: string): BoardDocument | null;
   restoreBoard(board: BoardDocument): Promise<BoardDocument>;
   saveSite(patch: SitePatch): Promise<SiteConfig>;
   captureUrl(url: string): Promise<InboxItem>;
@@ -61,17 +62,17 @@ function webAssetUrl(path: string) {
 }
 
 export const defaultWebAdapter: WorkspaceAdapter = {
-  loadWorkspace: client.loadWorkspace,
-  saveBoard: client.saveBoardRemote,
-  createBoard: client.createBoardRemote,
-  deleteBoard: client.deleteBoardRemote,
-  restoreBoard: client.restoreBoardRemote,
-  saveSite: client.saveSiteRemote,
-  captureUrl: client.captureUrlRemote,
-  pasteImage: client.pasteImageRemote,
-  deleteInboxItem: client.deleteInboxItemRemote,
-  promoteInbox: client.promoteInboxRemote,
-  demoteToInbox: client.demoteToInboxRemote,
+  loadWorkspace: (...args) => client.loadWorkspace(...args),
+  saveBoard: (...args) => client.saveBoardRemote(...args),
+  createBoard: (...args) => client.createBoardRemote(...args),
+  deleteBoard: (...args) => client.deleteBoardRemote(...args),
+  restoreBoard: (...args) => client.restoreBoardRemote(...args),
+  saveSite: (...args) => client.saveSiteRemote(...args),
+  captureUrl: (...args) => client.captureUrlRemote(...args),
+  pasteImage: (...args) => client.pasteImageRemote(...args),
+  deleteInboxItem: (...args) => client.deleteInboxItemRemote(...args),
+  promoteInbox: (...args) => client.promoteInboxRemote(...args),
+  demoteToInbox: (...args) => client.demoteToInboxRemote(...args),
   resolveAssetUrl: webAssetUrl,
 };
 

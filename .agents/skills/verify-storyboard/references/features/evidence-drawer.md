@@ -20,7 +20,6 @@ Click any `.sb-source-card` on desktop canvas or mobile stream. Switch between `
 
 ```bash
 npm test -- tests/indexDeck.test.ts tests/deckSwipeGesture.test.ts tests/risoPaper.test.ts tests/round11-blindspots.test.ts
-npm run verify   # opens [data-node-id="guide"], checks >5000 char article, deck tabs, KEEP stamp, borderless Cuts fields, + Margin Note
 ```
 
 - Deck state: assert `[data-deck-card]` count is `3` and exactly one card has `[data-pos="0"]` after each tab click or `1`/`2`/`3` keystroke.

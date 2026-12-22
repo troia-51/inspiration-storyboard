@@ -7,10 +7,7 @@ import { BlockList, isIP } from 'node:net';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeStream } from 'node:stream/web';
-import { isHttpUrl, isRecord } from '../core/types.ts';
-import type { InboxItem } from '../core/types.ts';
-import { detectSourceKind } from '../core/sourceUrlParsers.ts';
-import { assetFilename, captureSource, imageDataPrefix, imageExtension, imageFailureNote, redirectLocation, responseMime } from '../core/sourceFetchCore.ts';
+import { assetFilename, captureUrl, imageDataPrefix, imageExtension } from '../core/sourceFetchCore.ts';
 
 export * from '../core/sourceUrlParsers.ts';
 
@@ -42,9 +39,7 @@ export async function atomicWriteFile(path: string, data: string | Uint8Array) {
   }
 }
 
-async function saveImage(bytes: Buffer, assetsDir: string, mime: string | null) {
-  const ext = imageExtension(bytes, mime, 'server');
-  if (!ext) throw new TypeError('Invalid or mismatched image');
+async function saveImage(bytes: Uint8Array, assetsDir: string, ext: string) {
   const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
   const name = assetFilename(hash, ext);
   await ensureDirectory(assetsDir);
@@ -64,7 +59,9 @@ export async function saveBase64ImageAsset(dataUrl: string, assetsDir: string, _
     throw new TypeError('Invalid or oversized base64');
   }
   // Ignore the clipboard filename. Both name and extension come from the content.
-  return saveImage(bytes, assetsDir, prefix[1]);
+  const ext = imageExtension(bytes, prefix[1], 'server');
+  if (!ext) throw new TypeError('Invalid or mismatched image');
+  return saveImage(bytes, assetsDir, ext);
 }
 
 // Check the actual address selected for the socket, including on each redirect and OG image.
@@ -88,13 +85,6 @@ function isBlocked(address: string, allowDnsProxy = false) {
   return blocked.check(address, family) || (!allowDnsProxy && dnsProxy.check(address, family));
 }
 
-function assertPublicUrl(url: URL) {
-  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (!isHttpUrl(url.href) || host === 'localhost' || host.endsWith('.localhost') ||
-    host.endsWith('.local') || (isIP(host) && isBlocked(host))) throw new TypeError('Expected a public HTTP URL');
-}
-
-// assertPublicUrl has already rejected localhost and .local names.
 function canUseDnsProxy(host: string) {
   const name = host.replace(/\.$/, '');
   return !isIP(name) && name.length <= 253 && name.includes('.') &&
@@ -130,77 +120,36 @@ function publicRequest(url: string, init: RequestInit) {
   });
 }
 
-async function download(input: string, limit: number, options: FetchOptions) {
+export function fetchUrlToInboxItem(url: string, assetsDir: string, options: FetchOptions = {}) {
   const request = options.fetchImpl ?? publicRequest;
-  const signal = AbortSignal.timeout(15_000);
-  let url = new URL(input);
-  for (let redirects = 0; redirects <= 5; redirects++) {
-    assertPublicUrl(url);
-    const response = await request(url.href, { redirect: 'manual', signal });
-    const location = redirectLocation(response.status, response.headers);
-    if (location) {
-      await response.body?.cancel();
-      url = new URL(location, url);
-      continue;
-    }
-    if (response.status !== 200 || !response.body || Number(response.headers.get('content-length')) > limit) {
-      await response.body?.cancel();
-      throw new Error('Remote resource unavailable');
-    }
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      size += chunk.value.length;
-      if (size > limit) {
-        await reader.cancel();
-        throw new Error('Remote resource too large');
+  return captureUrl(url, randomUUID(), 'server', {
+    saveImage: (bytes, ext) => saveImage(bytes, assetsDir, ext),
+    async request(target, image, signal) {
+      const host = target.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+      if (isIP(host) && isBlocked(host)) throw new TypeError('Expected a public HTTP URL');
+      const limit = image ? MAX_IMAGE_BYTES : MAX_METADATA_BYTES;
+      const response = await request(target.href, { redirect: 'manual', signal });
+      const { status, headers, url, body } = response;
+      if (status !== 200 || !body || Number(headers.get('content-length')) > limit) {
+        await body?.cancel();
+        if (status === 200) throw new Error('Remote resource unavailable');
+        return { status, headers, bytes: Buffer.alloc(0), text: '' };
       }
-      chunks.push(chunk.value);
-    }
-    const mime = responseMime(response.headers) ?? null;
-    return { bytes: Buffer.concat(chunks), url: response.url || url.href, mime };
-  }
-  throw new Error('Too many redirects');
-}
-
-async function metadata(url: string, options: FetchOptions) {
-  const { bytes } = await download(url, MAX_METADATA_BYTES, options);
-  const data: unknown = JSON.parse(bytes.toString('utf8'));
-  if (!isRecord(data)) throw new Error('Invalid metadata');
-  return data;
-}
-
-export async function fetchUrlToInboxItem(url: string, assetsDir: string, options: FetchOptions = {}): Promise<InboxItem> {
-  if (!isHttpUrl(url)) throw new TypeError('Invalid HTTP URL');
-  const sourceKind = detectSourceKind(url);
-  const item: InboxItem = {
-    id: randomUUID(), url, sourceKind, title: url, tags: [], createdAt: new Date().toISOString(),
-  };
-  async function cacheImage(input: string, base?: string) {
-    if (!input) return;
-    try {
-      const { bytes, mime } = await download(new URL(input, base).href, MAX_IMAGE_BYTES, options);
-      return await saveImage(bytes, assetsDir, mime);
-    } catch {
-      item.notes = imageFailureNote;
-    }
-  }
-  try {
-    Object.assign(item, await captureSource(url, sourceKind, 'server', {
-      metadata: input => metadata(input, options), cacheImage,
-      // In server JSON, page metadata precedes any warning added while the preview downloads.
-      onPageMetadata: fields => { Object.assign(item, fields); },
-      async page(input) {
-        const page = await download(input, MAX_METADATA_BYTES, options);
-        return { html: page.bytes.toString('utf8'), url: page.url };
-      },
-    }));
-  } catch {
-    // Never save error messages from the network or filesystem into a shareable card.
-    item.notes = 'We saved the link but could not load the page. Paste text or a screenshot to add context.';
-  }
-  return item;
+      const reader = body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        size += chunk.value.length;
+        if (size > limit) {
+          await reader.cancel();
+          throw new Error('Remote resource too large');
+        }
+        chunks.push(chunk.value);
+      }
+      const bytes = Buffer.concat(chunks);
+      return { status, headers, url, bytes, get text() { return bytes.toString('utf8'); } };
+    },
+  });
 }

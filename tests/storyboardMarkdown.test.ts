@@ -233,6 +233,13 @@ describe('readable Markdown and lossless board data', () => {
       .replace(notice, '').replace('- A prototype', '- Changed in the index');
     expect(parse(md)).toMatchObject({ userNotes: 'My note', board });
   });
+
+  it('preserves prose on both sides of the view notice through a second save', () => {
+    const md = serializeBoardToMarkdown(emptyBoard(), { userNotes: 'After' }).replace(notice, 'Before [[A]]\n\n' + notice);
+    const { board, userNotes } = parse(md.replaceAll('\n', '\r\n'));
+    expect(userNotes).toBe('Before [[A]]\n\nAfter');
+    expect(parse(serializeBoardToMarkdown(board, { userNotes })).userNotes).toBe(userNotes);
+  });
 });
 
 describe('vault assets', () => {
@@ -380,6 +387,12 @@ describe('vault assets', () => {
 });
 
 describe('read-only recovery', () => {
+  it('refuses competing Board Data comments after the generated index', () => {
+    const md = serializeBoardToMarkdown(sample());
+    const second = serializeBoardToMarkdown(emptyBoard());
+    expectRecovery(md + second.slice(second.indexOf(dataStart)));
+  });
+
   it.each(['<<<<<<< HEAD', '=======', '>>>>>>> upstream'])('treats a single line-start %s as a conflict', marker => {
     const md = serializeBoardToMarkdown(sample()).replaceAll('\n', '\r\n');
     expectRecovery('\uFEFF' + marker + '\r\n' + md, true);

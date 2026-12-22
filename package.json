@@ -14,8 +14,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "test": "vitest run",
     "test:watch": "vitest",
-    "seed:x": "node scripts/seed-real-x.mjs",
-    "verify": "node scripts/verify-prove-it.mjs"
+    "seed:x": "node scripts/seed-real-x.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",

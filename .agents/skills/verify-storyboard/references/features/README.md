@@ -5,8 +5,7 @@ Behavior-level inventory of **Inspiration Storyboard** (Vite + React local/publi
 ## Baseline preconditions
 
 - Node.js 22.18+ with dependencies installed (`npm install`).
-- Fresh build before testing static preview or Obsidian: run `npm run build` before `vite preview` / `npm run verify`; run `npm run build:obsidian` before Vault checks.
-- Do not edit `content/` concurrently while `npm run verify` runs (it backs up and restores `content/boards/agent-spec-debate.json` and `content/site.json`).
+- Fresh build before testing static preview or Obsidian: run `npm run build` before `vite preview`; run `npm run build:obsidian` before Vault checks.
 - Keep `DESIGN.md` visual constraints intact (no removed chrome `.sb-minimap-box`, `.sb-corner-orb`, `.sb-studio-drawer`; 100% English UI).
 - Prefer ARIA roles/names and `data-*` attributes over visual class names. Wait on observable DOM/network states rather than fixed sleeps.
 - Never invoke React/store internals via `eval` as proof; drive real clicks, pointer drags, keyboard shortcuts, and reload round-trips.
@@ -28,7 +27,7 @@ Walk this map top to bottom for a broad regression, finishing with `multi-surfac
 ## Workspace & canvas
 
 - [workspace-topbar](workspace-topbar.md): Studio File Bar — workspace rename, board tabs, drag/keyboard reorder, `#board=` hash, create/delete board, `public`/`draft` & `MD` toggles.
-- [canvas-camera-and-cards](canvas-camera-and-cards.md): Infinite dot-grid canvas, camera pan/zoom/focus, full-card drag, drag-onto-parent auto-linking, manual curves, stamps, delete/undo, Rubber Hose reactions.
+- [canvas-camera-and-cards](canvas-camera-and-cards.md): Infinite dot-grid canvas, camera pan/zoom/focus, full-card drag, drag-onto-parent auto-linking, manual curves, stamps, delete/undo.
 - [sketch-and-eraser](sketch-and-eraser.md): Excalidraw-style pen, ellipse, box, arrow, 4 curated inks, segment-collision eraser with ghost preview, `Alt` restore, two-stage `Esc`, and undo/redo.
 - [canvas-free-text](canvas-free-text.md): Borderless Excalidraw-style floating text (`T` / `A` icon), Chinese IME safety, 4-corner font-size scaling, move/double-click/delete, `⌘Z`/`⌘⇧Z` undo/redo, and `.storyboard.md` round-trip.
 - [canvas-lasso](canvas-lasso.md) covers `S` selection, batch moves of cards, pinned cards, notes and free text, live Connect routing, cancellation, undo/redo and Markdown persistence.

@@ -262,6 +262,7 @@ export function createObsidianVaultAdapter(
       | 'revalidateWorkspace'
       | 'getLayoutCache'
       | 'onSaveSuperseded'
+      | 'getLastDeletedBoard'
       | 'demoteToInbox'
       | 'resolveAssetUrl'
       | 'openAsMarkdown'
@@ -277,7 +278,6 @@ export function createObsidianVaultAdapter(
     >
   > & {
     getBoardIdForFilePath(filePath: string): string | null;
-    getLastDeletedBoard(boardId: string): BoardDocument | null;
     getCorruptBoards(): CorruptBoardNotice[];
     setSingleFilePath?(nextPath: string): void;
   } {
@@ -338,7 +338,7 @@ export function createObsidianVaultAdapter(
     if (!cached) return null;
     const current = entries.get(cached.board.id);
     // A later peek must never advance a live pane's merge base behind its back.
-    if (loaded && current && (current.lastWrittenRaw !== cached.raw || current.linkRenames.length)) return null;
+    if (loaded && (!current || current.lastWrittenRaw !== cached.raw || current.linkRenames.length)) return null;
     if (!current) {
       entries.clear();
       entries.set(cached.board.id, {
@@ -385,7 +385,7 @@ export function createObsidianVaultAdapter(
     return files;
   }
 
-  async function scanWorkspace(): Promise<WorkspaceState> {
+  async function scanWorkspace(rechecking = false): Promise<WorkspaceState> {
     const { boardsFolder, site, inbox } = structuredClone(host.getSettings());
     const pathAtStart = activeSingleFilePath;
     const boards: BoardDocument[] = [];
@@ -432,6 +432,9 @@ export function createObsidianVaultAdapter(
     }
     // FileView.onRename can arrive while readFile is pending.
     if (activeSingleFilePath !== pathAtStart) return scanWorkspace();
+    // A first scan has no live entries to update. Recheck earlier files and
+    // the folder listing once, replaying the pending renames against their IDs.
+    if (pathAtStart === undefined && initialRenames.length && !rechecking) return scanWorkspace(true);
     initialRenames.length = 0;
     entries = index;
     protectedPaths = notices;
@@ -441,7 +444,7 @@ export function createObsidianVaultAdapter(
   }
 
   function loadWorkspace() {
-    return loading ??= enqueue('index', scanWorkspace).finally(() => { loading = undefined; });
+    return loading ??= enqueue('index', () => scanWorkspace()).finally(() => { loading = undefined; });
   }
 
   function revalidateWorkspace(canApply?: () => boolean) {
@@ -595,6 +598,30 @@ export function createObsidianVaultAdapter(
     }
   }
 
+  async function readForFileChange(id: string, entry: BoardEntry, path: string) {
+    const file = lookup(entry);
+    const raw = await readSnapshot(file);
+    if (raw === null || file.path !== path || entry.filePath !== path || entries.get(id) !== entry) {
+      throw new Error('Storyboard changed during read. Reload before continuing.');
+    }
+    if (raw === entry.lastWrittenRaw) {
+      return { file, board: entry.lastKnownBoard, userNotes: entry.userNotes, customFrontmatter: entry.customFrontmatterLines };
+    }
+    invalidate(path);
+    return { file, ...currentBoard(id, path, raw) };
+  }
+
+  async function relocateBoard(id: string, entry: BoardEntry, base: string, suffix = STORYBOARD_MD_SUFFIX) {
+    const path = entry.filePath;
+    const destination = await renameDestination(base, path, suffix);
+    const { file } = await readForFileChange(id, entry, path);
+    if (destination === path) return;
+    const moved = await host.renameFile!(file, destination);
+    moveCachedPath(path, moved.path);
+    setSingleFilePath(moved.path);
+    entry.filePath = moved.path;
+  }
+
   // Run both plain saves and inbox promotions against the text supplied by Vault.process.
   async function saveBoard(
     id: string, entry: BoardEntry, update: (current: BoardDocument) => BoardDocument,
@@ -714,12 +741,8 @@ export function createObsidianVaultAdapter(
       if (candidate.startsWith(oldPath + '/')) return newPath + candidate.slice(oldPath.length);
       return candidate;
     };
-    if (activeSingleFilePath !== undefined) {
-      // Until the first read finishes there are no indexed card IDs to update.
-      // Keep events across a re-read if the board's own folder moved as well.
-      if (!loaded) initialRenames.push({ oldPath, newPath });
-      activeSingleFilePath = rewritePath(activeSingleFilePath);
-    }
+    if (!loaded) initialRenames.push({ oldPath, newPath });
+    if (activeSingleFilePath !== undefined) activeSingleFilePath = rewritePath(activeSingleFilePath);
     // Preserve the merge baseline. A subscriber may immediately save an older snapshot;
     // the disk board, its base and the submitted edits all need the same file-identity update.
     function recordRename(entry: BoardEntry, board: BoardDocument) {
@@ -781,6 +804,7 @@ export function createObsidianVaultAdapter(
     },
     saveBoard(board) {
       return withBoard(board.id, entry => {
+        if (!entry && deletedEntries.has(board.id)) throw new Error('Cannot save a deleted board. Restore it first.');
         if (!entry) return createFile({ ...board, updatedAt: new Date().toISOString() });
         const edit = reconcileDeletedPositions(entry.lastKnownBoard, board, entry.deletedPositions);
         return saveBoard(board.id, { ...entry, deletedPositions: edit.positions },
@@ -798,9 +822,8 @@ export function createObsidianVaultAdapter(
     deleteBoard(id) {
       return withBoard(id, async entry => {
         if (!entry) throw new Error('Board not found');
-        const file = lookup(entry);
-        const { board, userNotes, customFrontmatter } = currentBoard(id, file.path, await host.readFile(file));
-        const filePath = file.path;
+        const filePath = entry.filePath;
+        const { file, board, userNotes, customFrontmatter } = await readForFileChange(id, entry, filePath);
         await host.trashFile(file);
         invalidate(filePath);
         host.layoutCache?.evict(id);
@@ -931,18 +954,8 @@ export function createObsidianVaultAdapter(
         return enqueue('index', async () => {
           const latest = entries.get(boardId);
           if (!latest) return updated;
-          const file = lookup(latest);
           const dir = parentFolder(latest.filePath);
-          const base = inFolder(dir, filenameStem(updated));
-          const destPath = await renameDestination(base, latest.filePath);
-          if (destPath !== latest.filePath) {
-            const previousPath = latest.filePath;
-            const renamed = await host.renameFile!(file, destPath);
-            moveCachedPath(previousPath, renamed.path);
-            setSingleFilePath(renamed.path);
-            latest.filePath = renamed.path;
-            entries.set(boardId, latest);
-          }
+          await relocateBoard(boardId, latest, inFolder(dir, filenameStem(updated)));
           return updated;
         });
       });
@@ -953,23 +966,15 @@ export function createObsidianVaultAdapter(
         if (!entry) throw new Error('Board not found');
         if (!host.renameFile) throw new Error('Moving boards is not supported by this host');
         return enqueue('index', async () => {
-          const latest = entries.get(boardId) ?? entry;
-          const file = lookup(latest);
+          const latest = entries.get(boardId);
+          if (!latest) throw new Error('Board not found');
           const targetDir = projectFolderPath(targetProject, host.getSettings().boardsFolder);
           if (targetDir) await host.ensureFolder(targetDir);
           const name = isStoryboardMarkdownPath(latest.filePath)
             ? fileBasename(latest.filePath)
             : filenameStem(latest.lastKnownBoard) + STORYBOARD_MD_SUFFIX;
           const base = inFolder(targetDir, name.slice(0, -STORYBOARD_MD_SUFFIX.length));
-          const destPath = await renameDestination(base, latest.filePath, name.slice(-STORYBOARD_MD_SUFFIX.length));
-          if (destPath !== latest.filePath) {
-            const previousPath = latest.filePath;
-            const moved = await host.renameFile!(file, destPath);
-            moveCachedPath(previousPath, moved.path);
-            setSingleFilePath(moved.path);
-            latest.filePath = moved.path;
-            entries.set(boardId, latest);
-          }
+          await relocateBoard(boardId, latest, base, name.slice(-STORYBOARD_MD_SUFFIX.length));
           if (targetProject !== '.') extraProjects.add(targetProject);
           return latest.filePath;
         });

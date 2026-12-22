@@ -13,7 +13,7 @@ Infinite dot-grid storyboard canvas: camera pan/zoom/focus, full-card dragging, 
 - Editable source cards, margin notes and collaborator reads share `CardActionShell` and `VerdictPlunger`. Tap to highlight or clear, hold 440 ms to reject, and check `data-verdict` on the card and its reader.
 - top-right-peel-delete: Dragging the top-right folded corner (`[data-source-peel]` / `[data-note-peel]`) leftward past the peel threshold (`0.52`) peels the card away with curved paper underside; single pointer click never deletes, keyboard Enter/Space activates removal, and `⌘Z` restores the node with verdict and edges.
 - local-obsidian-paste: Pasting a same-vault `obsidian://open`, `obsidian://advanced-uri`, `[label](obsidian://...)`, or `[[wikilink]]` on canvas (`⌘V`) or in Inbox `#sb-url-input` creates a content-rich `vaultLink` sticker card directly on the active board (Obsidian plugin mode).
-- margin-note-and-cast: single-key `N` (or toolbar button) spawns a staggered pink note and rotates 8 non-repeating Rubber Hose reactions at bottom-left (`⌘N` / `Ctrl+N` is left to Obsidian/browser).
+- The toolbar and bare `N` add a staggered pink note. Leave `⌘N` and `Ctrl+N` to the host.
 
 ## How to get to it (user POV)
 
@@ -22,13 +22,13 @@ Bottom centered `.sb-toolbar` exposes Select (`V`), Pan (`H`/hold `Space`), sket
 ## Driving it with Playwright & Vitest
 
 ```bash
-npm test -- tests/marginNoteParity.test.ts tests/reparenting.test.ts tests/highlightAutoPin.test.tsx tests/edgeRouting.test.ts tests/characterCast.test.ts tests/round15-ux-polish.test.ts
-npm run verify   # drives full-card drag, drag-onto-parent, hand-drawn arrowheads, Rubber Hose cast, text overflow
+npm test -- tests/marginNoteParity.test.ts tests/reparenting.test.ts tests/highlightAutoPin.test.tsx tests/edgeRouting.test.ts tests/round15-ux-polish.test.ts
+node scripts/prove-it-ui.mjs http://127.0.0.1:5174/   # local nav and note layout, requires vite dev
 ```
 
 - Drag: use `page.mouse.move`/`down`/`move({ steps: 12 })`/`up` on `[data-node-wrapper="<id>"]`, wait for `.is-dragging` detach, assert `offsetLeft`/`offsetTop` changed, `window.getSelection()` is empty, and `[data-evidence-drawer]`/`[data-note-inspector]` stayed closed.
 - Arrowheads: assert zero `<marker>` or `marker-end`, and `.sb-edge-arrowhead` count equals `.sb-edge-path` count with `M ... Q ... M ... Q ...` open paths.
-- Reactions: after `Add margin note`, assert `.sb-judgment-note` count +1 and `.sb-hose-toast-dock` shows either `hose-toast` or a visible `.sb-hose-mascot-pop` with `actor.ready`.
+- After `Add margin note`, verify the number of `.sb-judgment-note` elements increases by one without a character popup.
 
 ## Gotchas
 

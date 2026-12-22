@@ -358,32 +358,13 @@ html, body, #root {
   pointer-events: none;
 }
 
-.sb-hose-toast-dock[data-dock-anchor='right'] {
+.sb-action-status[data-dock-anchor='right'] {
   left: auto;
   right: 16px;
   bottom: 64px;
 }
 
-.sb-hose-toast-dock[data-dock-anchor='right'] hose-toast {
-  transform-origin: bottom right;
-}
-
-.sb-hose-toast-dock[data-dock-anchor='right'] .sb-hose-mascot-pop {
-  left: auto;
-  right: 0;
-  align-items: flex-end;
-}
-
-.sb-hose-toast-dock[data-dock-anchor='right'] .sb-hose-mascot-actor {
-  justify-content: flex-end;
-}
-
-.sb-hose-toast-dock[data-dock-anchor='right'] .sb-hose-mascot-caption {
-  margin-left: 0;
-  margin-right: 10px;
-}
-
-.sb-app-shell[data-overlay='evidence'] .sb-hose-toast-dock[data-dock-anchor='left'] {
+.sb-app-shell[data-overlay='evidence'] .sb-action-status[data-dock-anchor='left'] {
   left: 16px;
   bottom: 10px;
 }
@@ -2343,93 +2324,12 @@ html, body, #root {
   font-weight: 500;
 }
 
-/* Real Rubber Hose UI Rotating Character Stage (Never Blocks Input; ≤200ms enter/exit) */
-@keyframes sbMascotRise {
-  0% {
-    opacity: 0;
-    transform: translateY(10px) scale(0.96);
-  }
-  7% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-  92% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-  100% {
-    opacity: 0;
-    transform: translateY(6px) scale(0.98);
-  }
-}
-
-.sb-hose-toast-dock {
+.sb-action-status {
   position: fixed;
   left: 16px;
   bottom: 14px;
   z-index: 60;
   pointer-events: none;
-  display: flex;
-  align-items: flex-end;
-}
-
-.sb-hose-toast-dock hose-toast {
-  pointer-events: none;
-  transform: scale(0.74);
-  transform-origin: bottom left;
-  display: block;
-}
-
-.sb-hose-mascot-pop {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  animation: sbMascotRise 2.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-.sb-hose-mascot-actor {
-  width: 176px;
-  display: flex;
-  align-items: flex-end;
-  justify-content: flex-start;
-  overflow: visible;
-}
-
-.sb-hose-mascot-actor hose-tabs,
-.sb-hose-mascot-actor hose-checkbox,
-.sb-hose-mascot-actor hose-slider,
-.sb-hose-mascot-actor hose-rating,
-.sb-hose-mascot-actor hose-toggle,
-.sb-hose-mascot-actor hose-progress,
-.sb-hose-mascot-actor hose-button,
-.sb-hose-mascot-actor hose-tooltip {
-  width: 176px;
-  display: block;
-  pointer-events: none;
-}
-
-.sb-hose-mascot-pop.is-tabs .sb-hose-mascot-actor,
-.sb-hose-mascot-pop.is-tabs hose-tabs {
-  width: 196px;
-}
-
-.sb-hose-mascot-pop.is-tooltip .sb-hose-mascot-actor,
-.sb-hose-mascot-pop.is-tooltip hose-tooltip {
-  width: 210px;
-}
-
-.sb-hose-mascot-pop.is-tooltip hose-tooltip::part(button) {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.sb-hose-mascot-caption {
-  margin-left: 10px;
   padding: 3px 9px;
   border-radius: 999px;
   background: rgba(252, 250, 247, 0.94);
@@ -4692,7 +4592,7 @@ html, body, #root {
   .sb-hud-right {
     bottom: 66px;
   }
-  .sb-hose-toast-dock[data-dock-anchor='right'] {
+  .sb-action-status[data-dock-anchor='right'] {
     bottom: 112px;
   }
 }
@@ -4786,7 +4686,6 @@ html, body, #root {
   .sb-image-lightbox,
   .sb-drawer.sb-index-fan,
   .sb-inbox-panel.sb-manila-folder,
-  .sb-hose-mascot-pop,
   .sb-pocket-row.is-just-captured,
   .sb-pocket-error,
   .sb-sfx-pop,

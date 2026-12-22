@@ -1,12 +1,14 @@
 import type { App, requestUrl } from 'obsidian';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { createBoard } from '../src/core/store';
+import { StoryboardBoardCache } from '../src/core/storyboardBoardCache';
+import { addVaultLinkItem, createBoard } from '../src/core/store';
 import { parseBoardFromMarkdown, serializeBoardToMarkdown } from '../src/core/storyboardMarkdown';
 import type { BoardDocument, InboxItem } from '../src/core/types';
 import {
   createObsidianVaultAdapter, DEFAULT_OBSIDIAN_SETTINGS,
   type ObsidianStoryboardSettings, type ObsidianVaultHost, type VaultFileLike,
 } from '../src/obsidian/vaultAdapter';
+import { memoryVault } from './propertyFixtures';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
 const dataUrl = 'data:image/png;base64,' + png;
@@ -81,6 +83,39 @@ function vault(overrides: Partial<ObsidianStoryboardSettings> = {}) {
 }
 
 describe('vault discovery and Markdown navigation', () => {
+  it('keeps a live pane on its board when another pane caches a replacement at the same path', async () => {
+    const { host, files } = memoryVault(path, ideas);
+    host.boardCache = new StoryboardBoardCache();
+    host.getFileByPath = name => files.has(name) ? { path: name, stat: { mtime: 1, size: files.get(name)!.length } } : null;
+    const open = () => createObsidianVaultAdapter(host, { singleFilePath: path });
+    const live = open();
+    await live.loadWorkspace();
+    files.set(path, serializeBoardToMarkdown(other));
+    await open().loadWorkspace();
+    expect(open().peekCachedWorkspace()?.boards).toEqual([other]);
+    expect(live.peekCachedWorkspace()).toBeNull();
+    expect(live.getBoardIdForFilePath(path)).toBe(ideas.id);
+  });
+
+  it('follows a linked note renamed while scanning a later board for the first time', async () => {
+    const linked = addVaultLinkItem(ideas, 'Notes/A.md', { x: 0, y: 0 }, timestamp).board;
+    const { host, files, pane } = memoryVault(path, linked);
+    files.set('Storyboard/Other.storyboard.md', serializeBoardToMarkdown(other));
+    files.set('Notes/A.md', 'note');
+    const adapter = pane();
+    const stop = adapter.subscribeVaultRename!(() => {});
+    const read = host.readFile;
+    host.readFile = async file => {
+      if (file.path !== path && files.has('Notes/A.md')) await host.renameFile!({ path: 'Notes/A.md' }, 'Notes/B.md');
+      return read(file);
+    };
+    const { boards } = await adapter.loadWorkspace();
+    stop();
+    expect(boards.find(b => b.id === ideas.id)?.items[0].vaultLink?.path).toBe('Notes/B.md');
+    await adapter.saveBoard(linked);
+    expect(files.get(path)).toContain('[[Notes/B.md]]');
+  });
+
   it('accepts Obsidian vault methods and requestUrl without a runtime dependency on Obsidian', () => {
     type Vault = App['vault'];
     type ObsidianMethods = {
@@ -277,6 +312,44 @@ describe('board creation and filenames', () => {
 });
 
 describe('vault writes and undo', () => {
+  it('rejects a save queued behind trash and keeps the original notes for explicit undo', async () => {
+    const { host, put, files, parsed } = vault();
+    put(path, ideas, 'Keep me');
+    const adapter = createObsidianVaultAdapter(host);
+    await adapter.loadWorkspace();
+    const trash = adapter.deleteBoard(ideas.id);
+    const late = adapter.saveBoard(ideas);
+    await trash;
+    await expect(late).rejects.toThrow(/deleted|trash/i);
+    expect(files.size).toBe(0);
+    await adapter.restoreBoard(ideas);
+    expect(parsed(path).userNotes).toBe('Keep me');
+  });
+
+  it.each(['rename', 'move'])('refuses to %s a replacement that arrived during name allocation', async action => {
+    const { host, files, pane } = memoryVault(path, ideas);
+    const adapter = pane();
+    await adapter.loadWorkspace();
+    const replacement = serializeBoardToMarkdown(other);
+    host.exists = async () => { files.set(path, replacement); return false; };
+    await expect(action === 'move' ? adapter.moveBoardToProject(ideas.id, './Film')
+      : adapter.renameBoardFile(ideas.id, 'Revised')).rejects.toThrow(/different board/);
+    expect([...files]).toEqual([[path, replacement]]);
+  });
+
+  it('does not trash a replacement when Sync invalidates the final read', async () => {
+    const { host, files, pane } = memoryVault(path, ideas);
+    const cache = host.boardCache = new StoryboardBoardCache();
+    const adapter = pane();
+    await adapter.loadWorkspace();
+    const original = files.get(path)!;
+    const replacement = serializeBoardToMarkdown(other);
+    host.readFile = async () => { files.set(path, replacement); cache.invalidatePath(path); return original; };
+    await expect(adapter.deleteBoard(ideas.id)).rejects.toThrow(/changed/i);
+    expect(files.get(path)).toBe(replacement);
+    expect(adapter.getLastDeletedBoard(ideas.id)).toBeNull();
+  });
+
   it('preserves the latest Markdown notes, including an intentional clear, across successive saves', async () => {
     const { host, put, parsed } = vault();
     put(path, ideas, 'Original');
