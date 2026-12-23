@@ -13,8 +13,15 @@ export const CURATED_SKETCH_INKS = [
 type Point = readonly [number, number];
 type Cubic = readonly [Point, Point, Point, Point];
 type Random = () => number;
+type Bounds = { minX: number; minY: number; maxX: number; maxY: number };
+type ShapePoints = [[number, number], [number, number]];
+
+export type ShapeResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+export const SHAPE_RESIZE_HANDLES: readonly ShapeResizeHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
+export const MIN_RESIZED_SHAPE_SIZE = 8;
 
 const TAU = 2 * Math.PI;
+const KAPPA = 4 * (Math.SQRT2 - 1) / 3;
 const ROUGHNESS = 1.05;
 const MAX_WING = 22;
 const INK_HIT_SLOP = 5;
@@ -24,6 +31,60 @@ export { deriveStrokeSeed };
 export function translateStrokePoints(points: readonly Point[], dx: number, dy: number): Array<[number, number]> {
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return points.map(([x, y]) => [x, y]);
   return points.map(([x, y]) => [Math.round(x + dx), Math.round(y + dy)]);
+}
+
+export function getNormalizedShapeBounds(points: readonly Point[]): (Bounds & { width: number; height: number }) | null {
+  if (points.length < 2) return null;
+  const [ax, ay] = points[0], [bx, by] = points[points.length - 1];
+  if (![ax, ay, bx, by].every(Number.isFinite)) return null;
+  const width = Math.abs(bx - ax), height = Math.abs(by - ay);
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return null;
+  return {
+    minX: Math.min(ax, bx), minY: Math.min(ay, by),
+    maxX: Math.max(ax, bx), maxY: Math.max(ay, by), width, height,
+  };
+}
+
+export function resizeShapePoints(points: readonly [Point, Point], handle: ShapeResizeHandle, target: Point,
+  { shiftKey, minSize = MIN_RESIZED_SHAPE_SIZE }: { shiftKey?: boolean; minSize?: number } = {}): ShapePoints {
+  const roundZero = (n: number) => Math.round(n) || 0;
+  function original(): ShapePoints {
+    const safe = (n: number) => Number.isFinite(n) ? roundZero(n) : 0;
+    const ax = safe(points[0][0]), ay = safe(points[0][1]);
+    const bx = safe(points[1][0]), by = safe(points[1][1]);
+    return [[Math.min(ax, bx), Math.min(ay, by)], [Math.max(ax, bx), Math.max(ay, by)]];
+  }
+
+  const bounds = getNormalizedShapeBounds(points);
+  if (!bounds || !Number.isFinite(target[0]) || !Number.isFinite(target[1])) return original();
+  const { minX, minY, maxX, maxY, width, height } = bounds;
+  const minimum = Number.isFinite(minSize) ? Math.max(1, minSize) : MIN_RESIZED_SHAPE_SIZE;
+  const dirX = handle.includes('w') ? -1 : handle.includes('e') ? 1 : 0;
+  const dirY = handle.includes('n') ? -1 : handle.includes('s') ? 1 : 0;
+  const anchorX = dirX < 0 ? maxX : minX, anchorY = dirY < 0 ? maxY : minY;
+  const dx = target[0] - anchorX, dy = target[1] - anchorY;
+  const signX = Math.sign(dx) || dirX, signY = Math.sign(dy) || dirY;
+  let [x, y] = target;
+  if (shiftKey && dirX && dirY) {
+    const [baseW, baseH] = width > 0 && height > 0 ? [width, height] : [1, 1];
+    const scale = Math.max(Math.abs(dx) / baseW, Math.abs(dy) / baseH, minimum / baseW, minimum / baseH);
+    x = anchorX + signX * baseW * scale;
+    y = anchorY + signY * baseH * scale;
+  }
+
+  function axis(anchor: number, edge: number, sign: number): [number, number] {
+    const fixed = roundZero(anchor), roundedEdge = roundZero(edge);
+    const pixels = Math.ceil(minimum);
+    const limit = fixed + sign * pixels;
+    let moved = sign < 0 ? Math.min(roundedEdge, limit) : Math.max(roundedEdge, limit);
+    // At very large coordinates even adding the minimum can round back to the anchor.
+    if (Math.abs(moved - fixed) < pixels) moved += sign * Math.ceil(Math.abs(moved) * Number.EPSILON);
+    return sign < 0 ? [moved, fixed] : [fixed, moved];
+  }
+  const [left, right] = dirX ? axis(anchorX, x, signX) : [roundZero(minX), roundZero(maxX)];
+  const [top, bottom] = dirY ? axis(anchorY, y, signY) : [roundZero(minY), roundZero(maxY)];
+  if (!Number.isFinite(right - left) || !Number.isFinite(bottom - top)) return original();
+  return [[left, top], [right, bottom]];
 }
 
 export function SeededRandom(seed: number): Random {
@@ -56,8 +117,18 @@ function svgPoint([x, y]: Point): string {
   return `${roundCoordinate(x)} ${roundCoordinate(y)}`;
 }
 
-function corners(a: Point, b: Point): Point[] {
-  return [a, [b[0], a[1]], b, [a[0], b[1]]];
+export function getRoundedRectRadius(width: number, height: number): number {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return 0;
+  return Math.min(Math.min(width, height) * 0.25, 32);
+}
+
+function roundedRectEdges({ minX, minY, maxX, maxY }: Bounds, r: number): [Point, Point][] {
+  return [
+    [[minX + r, minY], [maxX - r, minY]],
+    [[maxX, minY + r], [maxX, maxY - r]],
+    [[maxX - r, maxY], [minX + r, maxY]],
+    [[minX, maxY - r], [minX, minY + r]],
+  ];
 }
 
 function roughnessGain(length: number): number {
@@ -70,8 +141,48 @@ function jitter(random: Random, amount: number): number {
   return (random() * 2 - 1) * amount;
 }
 
+function roundedRectPath(a: Point, b: Point, random: Random): string {
+  const bounds = getNormalizedShapeBounds([a, b]);
+  if (!bounds) return '';
+  const { width, height } = bounds;
+  const r = getRoundedRectRadius(width, height);
+  const edges = roundedRectEdges(bounds, r);
+  const gain = ROUGHNESS * roughnessGain(width / 2 + height / 2);
+
+  function pass(strength: number): string {
+    const noise = Math.min(1.6 * gain, r * 0.18) * strength;
+    const vary = ([x, y]: Point): Point => [x + jitter(random, noise), y + jitter(random, noise)];
+    const sides = edges.map(([p, q]) => {
+      const start = vary(p), end = vary(q);
+      const dx = end[0] - start[0], dy = end[1] - start[1];
+      const length = Math.hypot(dx, dy) || 1;
+      const ux = dx / length, uy = dy / length;
+      const bow = jitter(random, Math.min(0.045 * roughnessGain(length), 9 / length, r / length)) * strength;
+      const reach = () => length * (1 / 3 + jitter(random, 0.06));
+      // Extend each edge tangent through its join to form the adjacent corner control.
+      const along = (point: Point, distance: number, slope: number): Point => [
+        point[0] + distance * (ux - slope * uy),
+        point[1] + distance * (uy + slope * ux),
+      ];
+      return {
+        start, end,
+        c1: along(start, reach(), bow), c2: along(end, -reach(), -bow),
+        before: along(start, -KAPPA * r, bow), after: along(end, KAPPA * r, -bow),
+      };
+    });
+    let path = `M ${svgPoint(sides[0].start)}`;
+    for (const [i, side] of sides.entries()) {
+      const next = sides[(i + 1) % 4];
+      path += ` C ${svgPoint(side.c1)} ${svgPoint(side.c2)} ${svgPoint(side.end)}` +
+        ` C ${svgPoint(side.after)} ${svgPoint(next.before)} ${svgPoint(next.start)}`;
+    }
+    return path + ' Z';
+  }
+  return `${pass(1)} ${pass(0.5)}`;
+}
+
 // Two independently bowed passes. Keep the arrow tip fixed so the wings meet both passes.
-function doubleLine(a: Point, b: Point, random: Random, arrow = false): [Cubic, Cubic] {
+function doubleLine(a: Point, b: Point, random: Random): [Cubic, Cubic] {
   const dx = b[0] - a[0];
   const dy = b[1] - a[1];
   const length = Math.hypot(dx, dy);
@@ -79,14 +190,13 @@ function doubleLine(a: Point, b: Point, random: Random, arrow = false): [Cubic, 
   const offset = Math.min(2 * gain, length / 10);
   function pass(first: boolean): Cubic {
     const noise = first ? offset : offset / 2;
-    const overshoot = first && !arrow ? Math.min(1.2 + jitter(random, 0.4), length / 12) / length : 0;
     const diverge = 0.2 + random() * 0.2;
     const bow = jitter(random, Math.min(length * 0.01 * gain, 6)) / length;
     const point = (t: number, bend = 0): Point => [
       a[0] + t * dx - bend * dy + jitter(random, noise),
       a[1] + t * dy + bend * dx + jitter(random, noise),
     ];
-    return [point(-overshoot), point(diverge, bow), point(2 * diverge, bow), arrow ? b : point(1 + overshoot)];
+    return [point(0), point(diverge, bow), point(2 * diverge, bow), b];
   }
   return [pass(true), pass(false)];
 }
@@ -123,7 +233,7 @@ function doubleCurvedArrow(a: Point, mid: Point, tip: Point, length: number, ran
 }
 
 function arrowPath(a: Point, tip: Point, length: number, random: Random, mid?: Point): string {
-  const shaft = mid ? doubleCurvedArrow(a, mid, tip, length, random) : doubleLine(a, tip, random, true);
+  const shaft = mid ? doubleCurvedArrow(a, mid, tip, length, random) : doubleLine(a, tip, random);
   if (!shaft) return '';
   const [start, c1, c2] = shaft[0];
   // Evaluate the reversed cubic at t = 0.3 relative to the tip for a stable backward tangent.
@@ -214,8 +324,7 @@ function renderSketch(stroke: SketchStroke): string {
   }
   if (a[0] === b[0] || a[1] === b[1]) return `M ${svgPoint(a)} L ${svgPoint(b)}`;
   if (kind === 'ellipse') return ellipsePath(a, b, random);
-  const box = corners(a, b);
-  return box.flatMap((p, i) => doubleLine(p, box[(i + 1) % 4], random)).map(cubicPath).join(' ');
+  return roundedRectPath(a, b, random);
 }
 
 function pointToSegmentSquared(p: Point, a: Point, b: Point, dx: number, dy: number, lengthSq: number): number {
@@ -343,7 +452,8 @@ export function strokeIntersectsEraserSegment(stroke: ErasableStroke,
   // allowance for jitter and add the full wing reach before rounding at the bounds.
   const tolerance = Math.max((stroke.width ?? 2.6) * 0.5 + INK_HIT_SLOP, 10 / Math.max(0.25, zoom));
   const padding = tolerance + (kind === 'arrow' ? MAX_WING : 0);
-  const { minX, minY, maxX, maxY } = getStrokeBounds(stroke, kind);
+  const bounds = getStrokeBounds(stroke, kind);
+  const { minX, minY, maxX, maxY } = bounds;
   if (Math.max(segStart[0], segEnd[0]) < minX - padding || Math.min(segStart[0], segEnd[0]) > maxX + padding ||
     Math.max(segStart[1], segEnd[1]) < minY - padding || Math.min(segStart[1], segEnd[1]) > maxY + padding) return false;
 
@@ -351,10 +461,12 @@ export function strokeIntersectsEraserSegment(stroke: ErasableStroke,
   const left = Math.min(segStart[0], segEnd[0]), right = Math.max(segStart[0], segEnd[0]);
   const top = Math.min(segStart[1], segEnd[1]), bottom = Math.max(segStart[1], segEnd[1]);
   const radiusSq = tolerance * tolerance;
+  function outside(p: Point, q: Point) {
+    return left - Math.max(p[0], q[0]) > tolerance || Math.min(p[0], q[0]) - right > tolerance ||
+      top - Math.max(p[1], q[1]) > tolerance || Math.min(p[1], q[1]) - bottom > tolerance;
+  }
   function hit(p: Point, q: Point) {
-    if (left - Math.max(p[0], q[0]) > tolerance || Math.min(p[0], q[0]) - right > tolerance ||
-      top - Math.max(p[1], q[1]) > tolerance || Math.min(p[1], q[1]) - bottom > tolerance) return false;
-    return segmentDistance(segStart, segEnd, p, q, true) <= radiusSq;
+    return !outside(p, q) && segmentDistance(segStart, segEnd, p, q, true) <= radiusSq;
   }
   if (points.length === 1) return hit(a, a);
   switch (kind) {
@@ -362,8 +474,27 @@ export function strokeIntersectsEraserSegment(stroke: ErasableStroke,
       for (let i = 1; i < points.length; i++) if (hit(points[i - 1], points[i])) return true;
       return false;
     case 'rect': {
-      const box = corners(a, b);
-      return box.some((p, i) => hit(p, box[(i + 1) % 4]));
+      const width = maxX - minX, height = maxY - minY;
+      if (!Number.isFinite(width) || !Number.isFinite(height)) return false;
+      const r = getRoundedRectRadius(width, height);
+      if (!r) return hit(a, b);
+      const edges = roundedRectEdges(bounds, r);
+      if (edges.some(([p, q]) => hit(p, q))) return true;
+      for (let i = 0; i < 4; i++) {
+        const start = edges[i][1], end = edges[(i + 1) % 4][0];
+        if (outside(start, end)) continue;
+        const cx = i % 2 === 0 ? start[0] : end[0];
+        const cy = i % 2 === 0 ? end[1] : start[1];
+        let prev = start;
+        for (let j = 1; j < 4; j++) {
+          const angle = (i - 1 + j / 4) * Math.PI / 2;
+          const next: Point = [cx + r * Math.cos(angle), cy + r * Math.sin(angle)];
+          if (hit(prev, next)) return true;
+          prev = next;
+        }
+        if (hit(prev, end)) return true;
+      }
+      return false;
     }
     case 'ellipse': {
       const { point } = ellipseGeometry(a, b);

@@ -128,12 +128,32 @@ function hitSegments({ points, kind = 'freehand' }: RedlineStroke): Segment[] {
     const back = Math.atan2(dy, dx);
     return [[a, b], [b, tip(back - spread)], [b, tip(back + spread)]];
   }
-  const ring: Point[] = kind === 'rect' ? [a, [b[0], a[1]], b, [a[0], b[1]]] :
-    Array.from({ length: 28 }, (_, i) => {
+  let ring: Point[];
+  if (kind === 'rect') {
+    const r = Math.min(32, Math.abs(dx) / 4, Math.abs(dy) / 4);
+    if (!r) return [[a, b]];
+    const left = Math.min(a[0], b[0]) + r, right = Math.max(a[0], b[0]) - r;
+    const top = Math.min(a[1], b[1]) + r, bottom = Math.max(a[1], b[1]) - r;
+    // Rotate one four-chord arc around the box. Joining adjacent arcs gives the straight edges.
+    const quarter: Point[] = [[r, 0]];
+    for (let i = 1; i < 4; i++) {
+      const angle = i * Math.PI / 8;
+      quarter.push([r * Math.cos(angle), r * Math.sin(angle)]);
+    }
+    quarter.push([0, r]);
+    ring = [
+      ...quarter.map(([x, y]): Point => [right + y, top - x]),
+      ...quarter.map(([x, y]): Point => [right + x, bottom + y]),
+      ...quarter.map(([x, y]): Point => [left - y, bottom + x]),
+      ...quarter.map(([x, y]): Point => [left - x, top - y]),
+    ];
+  } else {
+    ring = Array.from({ length: 28 }, (_, i) => {
       const angle = 2 * Math.PI * i / 28;
       return [(a[0] + b[0]) / 2 + Math.abs(dx) / 2 * Math.cos(angle),
         (a[1] + b[1]) / 2 + Math.abs(dy) / 2 * Math.sin(angle)];
     });
+  }
   return ring.map((p, i) => [p, ring[(i + 1) % ring.length]]);
 }
 
@@ -147,6 +167,7 @@ describe('cached eraser versus exhaustive segment distances', () => {
     });
     const paths: Point[][] = [[], [[8, 4]], [[0, 0], [0, 0]], [[200, 0], [0, 0]],
       [[0, 0], [0, 200]], [[170, -105], [-32, 101]], [[0, 0], [120, 230], [-150, -270], [14, 0]]];
+    if (kind === 'rect') paths.push([[0, 0], [180, 100]], [[210, 178], [10, 18]]);
     for (const [i, points] of paths.entries()) {
       const stroke: RedlineStroke = { id: 'reused-id', points, kind, width: i === 5 ? 40 : undefined };
       const segments = hitSegments(stroke);

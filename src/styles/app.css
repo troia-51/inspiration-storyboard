@@ -829,7 +829,7 @@ html, body, #root {
   cursor: grabbing;
 }
 
-.sb-stroke-group.is-selected > [data-stroke-id] {
+.sb-stroke-group.is-selected > [data-stroke-id]:not([data-stroke-kind='rect']):not([data-stroke-kind='ellipse']) {
   filter: drop-shadow(0 0 2px rgba(38, 36, 110, 0.42));
 }
 
@@ -886,6 +886,70 @@ html, body, #root {
   stroke: #26246e;
   stroke-width: 1.6;
   pointer-events: none;
+}
+
+.sb-stroke-selection-box {
+  fill: none;
+  stroke: rgba(38, 36, 110, 0.62);
+  stroke-width: 1.15;
+  pointer-events: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.sb-stroke-resize-hit {
+  fill: transparent;
+  stroke: none;
+  pointer-events: all;
+  touch-action: none;
+}
+
+.sb-stroke-resize-handle {
+  fill: #fcfbf8;
+  stroke: var(--navy);
+  stroke-width: 1.35;
+  pointer-events: all;
+  touch-action: none;
+  vector-effect: non-scaling-stroke;
+  transition: fill 100ms ease, stroke 100ms ease;
+}
+
+.sb-stroke-resize-handle-group:hover .sb-stroke-resize-handle,
+.sb-stroke-resize-handle:hover {
+  fill: #ffffff;
+  stroke: #1d4ed8;
+}
+
+.sb-stroke-resize-handle.is-dragging {
+  fill: #eef2ff;
+  stroke: #1d4ed8;
+}
+
+.sb-stroke-resize-hit.handle-nw,
+.sb-stroke-resize-hit.handle-se,
+.sb-stroke-resize-handle.handle-nw,
+.sb-stroke-resize-handle.handle-se {
+  cursor: nwse-resize;
+}
+
+.sb-stroke-resize-hit.handle-ne,
+.sb-stroke-resize-hit.handle-sw,
+.sb-stroke-resize-handle.handle-ne,
+.sb-stroke-resize-handle.handle-sw {
+  cursor: nesw-resize;
+}
+
+.sb-stroke-resize-hit.handle-n,
+.sb-stroke-resize-hit.handle-s,
+.sb-stroke-resize-handle.handle-n,
+.sb-stroke-resize-handle.handle-s {
+  cursor: ns-resize;
+}
+
+.sb-stroke-resize-hit.handle-e,
+.sb-stroke-resize-hit.handle-w,
+.sb-stroke-resize-handle.handle-e,
+.sb-stroke-resize-handle.handle-w {
+  cursor: ew-resize;
 }
 
 .sb-edge-fo {
