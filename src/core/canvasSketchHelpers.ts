@@ -1,3 +1,5 @@
+import { roundCoordinate } from './canvasCoordinates';
+import type { EdgeNodeBox } from './edgeRouting';
 import type { BoardDocument, CanvasNode, CanvasTextItem, RedlineStroke, SketchKind, Verdict } from './types';
 import type { ToolMode } from './workspaceOverlay';
 
@@ -49,6 +51,44 @@ export function sameStrokeContent(a: RedlineStroke, b: RedlineStroke): boolean {
 
 export function getMeasuredHeight(map: Record<string, number>, id: string, fallback: number): number {
   return Object.prototype.hasOwnProperty.call(map, id) ? map[id] : fallback;
+}
+
+export function buildBaseNodeBoxes(
+  board: Pick<BoardDocument, 'items' | 'aiNotes' | 'judgmentNotes'>,
+  measuredHeights: Record<string, number>,
+) {
+  const nodeBoxes: Record<string, EdgeNodeBox> = Object.create(null);
+  const paintOrder: string[] = [];
+
+  function addNodes(nodes: readonly CanvasNode[], kind: EdgeNodeBox['kind'], fallbackHeight: number) {
+    for (const { id, x, y, width } of nodes) {
+      nodeBoxes[id] = { id, kind, x, y, width, height: getMeasuredHeight(measuredHeights, id, fallbackHeight) };
+      paintOrder.push(id);
+    }
+  }
+
+  addNodes(board.items, 'item', 240);
+  addNodes(board.aiNotes, 'ai', 180);
+  addNodes(board.judgmentNotes, 'judgment', 140);
+  return { nodeBoxes, paintOrder };
+}
+
+export function applyBatchDeltaToNodeBoxes(
+  baseNodeBoxes: Record<string, EdgeNodeBox>,
+  liveBatchDelta: { nodeIds: ReadonlySet<string>; dx: number; dy: number } | null,
+) {
+  if (!liveBatchDelta || !liveBatchDelta.nodeIds.size) return baseNodeBoxes;
+  const boxes: Record<string, EdgeNodeBox> = Object.assign(Object.create(null), baseNodeBoxes);
+  for (const id of liveBatchDelta.nodeIds) {
+    const box = baseNodeBoxes[id];
+    if (!box) continue;
+    boxes[id] = {
+      ...box,
+      x: roundCoordinate(box.x + liveBatchDelta.dx),
+      y: roundCoordinate(box.y + liveBatchDelta.dy),
+    };
+  }
+  return boxes;
 }
 
 export function downsampleStrokePoints(points: Array<[number, number]>): Array<[number, number]> {

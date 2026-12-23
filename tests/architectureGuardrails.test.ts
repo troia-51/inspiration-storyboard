@@ -5,7 +5,6 @@ import { assert, describe, it } from "vitest";
 
 const DEFAULT_MAX_LINES = 620;
 const RATCHET_MAX_LINES: Record<string, number> = {
-  'src/components/StoryboardCanvas.tsx': 2485,
   'src/App.tsx': 1950,
   'src/components/EvidenceDrawer.tsx': 1230,
   'src/obsidian/vaultAdapter.ts': 1035,
