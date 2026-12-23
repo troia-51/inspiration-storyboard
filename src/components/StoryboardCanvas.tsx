@@ -4,6 +4,7 @@ import {
   EMPTY_TEXTS,
   MIN_SCALE,
   applyBatchDeltaToNodeBoxes,
+  applyDragPreviewToNodeBoxes,
   buildBaseNodeBoxes,
   type CardNode,
 } from '../core/canvasSketchHelpers';
@@ -36,6 +37,13 @@ import type { FreeTextControllerHandle } from './useFreeTextController';
 import { useLassoController } from './useLassoController';
 import { LassoOverlayLayer } from './LassoOverlayLayer';
 import { NoteContextMenu, type CopiedAINote, type CopiedJudgmentNote, type CopiedNote } from './NoteContextMenu';
+
+// Bind events to the last committed controller without changing memoized layer props.
+function useCanvasHandler<Args extends unknown[], Result>(handler: (...args: Args) => Result) {
+  const latest = useRef(handler);
+  useLayoutEffect(() => { latest.current = handler; }, [handler]);
+  return useCallback((...args: Args) => latest.current(...args), []);
+}
 
 export interface CanvasActions {
   clientToWorld: (clientX: number, clientY: number) => { x: number; y: number } | null;
@@ -268,11 +276,27 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   });
   const { pendingEraseIds, eraserTrailPath, cancelEraserDrag } = eraser;
 
-  // Keep hit testing in board space. The frame, card wrappers and routes each apply the preview once.
+  const nodeDrag = useNodeDragController({
+    boardId: board.id, activeBoardIdRef, allNodes, allNodesRef, nodeBoxes: baseNodeBoxes, paintOrder, containerRef,
+    editable, canQuickEdit, overlayOpen, effectiveTool, connectFrom, setConnectFrom, setTool,
+    canOpenNote: Boolean(onOpenNote), userTouchedCameraRef, focusIndexRef, cancelFocus,
+    cancelBoardFitTimer, clientToWorldExact, onMoveNode, onClearDragPreview, onReparentNode,
+    onAddConnection, onCompleteConnection,
+    clearEdgeAndStrokeSelection: () => {
+      setSelectedStrokeId(null);
+      setSelectedEdgeId(null);
+    },
+  });
+  const {
+    cancelActiveNodeDrag, dragNodeRef, dragPreview, dropTargetId, pinnedHintNodeId,
+  } = nodeDrag;
+
+  // Hit testing uses board space. Wrappers and routes share one projected frame.
   const nodeBoxes = useMemo(
-    () => applyBatchDeltaToNodeBoxes(baseNodeBoxes, liveBatchDelta),
-    [baseNodeBoxes, liveBatchDelta],
+    () => applyDragPreviewToNodeBoxes(applyBatchDeltaToNodeBoxes(baseNodeBoxes, liveBatchDelta), board.id, dragPreview),
+    [baseNodeBoxes, liveBatchDelta, board.id, dragPreview],
   );
+  const draggingNodeId = dragPreview?.boardId === board.id ? dragPreview.nodeId : null;
 
   const edges = useEdgeInteractions({
     board, activeBoardIdRef, activeTool, canQuickEdit, overlayOpen, nodeBoxes, nodeIdKey, paintOrder,
@@ -298,21 +322,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     startStrokeMoveDrag, startStrokeBendDrag, startStrokeResizeDrag,
   } = strokes;
 
-  const nodeDrag = useNodeDragController({
-    boardId: board.id, activeBoardIdRef, allNodes, allNodesRef, nodeBoxes, paintOrder, containerRef,
-    editable, canQuickEdit, overlayOpen, effectiveTool, connectFrom, setConnectFrom, setTool,
-    canOpenNote: Boolean(onOpenNote), userTouchedCameraRef, focusIndexRef, cancelFocus,
-    cancelBoardFitTimer, clientToWorldExact, onMoveNode, onClearDragPreview, onReparentNode,
-    onAddConnection, onCompleteConnection,
-    clearEdgeAndStrokeSelection: () => {
-      setSelectedStrokeId(null);
-      setSelectedEdgeId(null);
-    },
-  });
-  const {
-    startNodeDrag, cancelActiveNodeDrag, dragNodeRef, draggingNodeId, dropTargetId, pinnedHintNodeId,
-  } = nodeDrag;
-
   const {
     handleStagePointerDown, handleStagePointerMove, handleStagePointerUp, handleStagePointerCancel,
     handleWorldPointerDownCapture, consumeSuppressedClick, abortStageGestures,
@@ -325,7 +334,15 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   cancelEraserDragRef.current = cancelEraserDrag;
   abortActiveGesturesRef.current = abortStageGestures;
 
-  const handleOpenNoteContextMenu = (noteKind: NoteTarget['noteKind'], noteId: string, e: React.MouseEvent) => {
+  const startNodeDrag = useCanvasHandler(nodeDrag.startNodeDrag);
+  const consumeClick = useCanvasHandler(consumeSuppressedClick);
+  const isNodeDragging = useCallback(() => Boolean(dragNodeRef.current), [dragNodeRef]);
+  const didDragNodeMove = useCallback(() => Boolean(dragNodeRef.current?.moved), [dragNodeRef]);
+  const focusNextFrame = useCallback(() => focusFrame(1), [focusFrame]);
+  const addNoteAtCenter = useCallback(() => {
+    onAddJudgmentNote(viewportCenterRef.current.x, viewportCenterRef.current.y);
+  }, [onAddJudgmentNote, viewportCenterRef]);
+  const handleOpenNoteContextMenu = useCanvasHandler((noteKind: NoteTarget['noteKind'], noteId: string, e: React.MouseEvent) => {
     if (freeTextRef.current?.isComposing?.()) return;
     e.preventDefault();
     e.stopPropagation();
@@ -333,7 +350,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     freeTextRef.current?.clearSelection();
     const [x, y] = clientToLocal(e.clientX, e.clientY);
     setNoteCtxMenu({ boardId: board.id, noteKind, noteId, x, y });
-  };
+  });
 
   const renderCamera = worldRef.current ? cameraRef.current : viewport;
   const gridPeriod = 18 * renderCamera.scale;
@@ -443,13 +460,13 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           selectedItemId={selectedItemId}
           connectFrom={connectFrom}
           draggingNodeId={draggingNodeId}
-          dropTargetId={dropTargetId}
+          dropTargetId={draggingNodeId ? dropTargetId : null}
           pinnedHintNodeId={pinnedHintNodeId}
           selectedNodeIds={lasso.selectedNodeIds}
           hasNoteContextMenu={Boolean(noteCtxMenu)}
-          isNodeDragging={() => Boolean(dragNodeRef.current)}
-          didDragNodeMove={() => Boolean(dragNodeRef.current?.moved)}
-          consumeSuppressedClick={consumeSuppressedClick}
+          isNodeDragging={isNodeDragging}
+          didDragNodeMove={didDragNodeMove}
+          consumeSuppressedClick={consumeClick}
           onStartNodeDrag={startNodeDrag}
           onOpenNoteContextMenu={handleOpenNoteContextMenu}
           onSelectItem={onSelectItem}
@@ -570,10 +587,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         onToggleTool={toggleTool}
         onSetActiveInk={setActiveInk}
         onUndoStroke={onUndoStroke}
-        onFocusFrame={() => focusFrame(1)}
-        onAddJudgmentNote={() =>
-          onAddJudgmentNote(viewportCenterRef.current.x, viewportCenterRef.current.y)
-        }
+        onFocusFrame={focusNextFrame}
+        onAddJudgmentNote={addNoteAtCenter}
         onPickVaultFile={onPickVaultFile}
         onToggleInbox={onToggleInbox}
         onZoomBy={zoomBy}

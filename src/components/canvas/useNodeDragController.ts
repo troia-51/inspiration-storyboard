@@ -1,9 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { isCanvasSketchTool, type CardNode } from '../../core/canvasSketchHelpers';
+import { isCanvasSketchTool, type CardNode, type NodeDragPreview } from '../../core/canvasSketchHelpers';
 import type { EdgeNodeBox } from '../../core/edgeRouting';
 import { findDropParentTarget, isNodePinned, resolveNodeDragPolicy, type NodeDragPolicy } from '../../core/reparenting';
 import type { Connection } from '../../core/types';
 import { isConnectTool, type ToolMode } from '../../core/workspaceOverlay';
+import { hasOpenHoseContextMenu, isComposingEvent, isEditingTarget, isEventOwnedByShell } from '../workspaceEvents';
 import { usePointerDragSession } from './usePointerDragSession';
 
 interface NodeDragOptions {
@@ -47,7 +48,7 @@ export function useNodeDragController({
   cancelBoardFitTimer, clientToWorldExact, onMoveNode, onClearDragPreview, onReparentNode,
   onAddConnection, onCompleteConnection,
 }: NodeDragOptions) {
-  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [dragPreview, setDragPreview] = useState<NodeDragPreview | null>(null);
   const [pinnedHintNodeId, setPinnedHintNodeId] = useState<string | null>(null);
   const pinnedHintTimerRef = useRef<number | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
@@ -69,10 +70,14 @@ export function useNodeDragController({
     moved: boolean;
   } | null>(null);
   const suppressClickRef = useRef(false);
-  // Node drags survive window blur and rely on the browser's implicit capture release.
   const { start, abort } = usePointerDragSession({
-    cancelOnBlur: false, releaseCapture: false, allowMissingCancelId: true,
+    releaseCapture: false, allowMissingCancelId: true,
   });
+
+  useLayoutEffect(() => {
+    const drag = dragNodeRef.current;
+    if (drag && (drag.boardId !== boardId || !allNodes.some(node => node.id === drag.id))) abort();
+  }, [boardId, allNodes, abort]);
 
   const clearPinnedHint = useCallback(() => {
     if (pinnedHintTimerRef.current !== null) window.clearTimeout(pinnedHintTimerRef.current);
@@ -97,7 +102,7 @@ export function useNodeDragController({
   const clearDropFeedback = useCallback(() => {
     dropTargetIdRef.current = null;
     setDropTargetId(null);
-    setDraggingNodeId(null);
+    setDragPreview(null);
   }, []);
 
   const cancelActiveNodeDrag = useCallback(() => {
@@ -242,7 +247,6 @@ export function useNodeDragController({
           else cancelActiveNodeDrag();
           return;
         }
-        setDraggingNodeId(d.id);
         if (typeof window !== 'undefined') {
           window.getSelection?.()?.removeAllRanges?.();
         }
@@ -251,6 +255,7 @@ export function useNodeDragController({
         const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
         const nextX = Math.round(wx - d.grabOffsetX);
         const nextY = Math.round(wy - d.grabOffsetY);
+        setDragPreview({ boardId: d.boardId, nodeId: d.id, x: nextX, y: nextY });
         if (!onClearDragPreview) standalonePreview = [nextX, nextY];
         onMoveNode(d.id, nextX, nextY, false, d.boardId);
         if (!d.allowReparent) return;
@@ -262,7 +267,17 @@ export function useNodeDragController({
       }
     };
 
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || isComposingEvent(event) || isEditingTarget(event.target)) return;
+      const shell = containerRef.current?.closest<HTMLElement>('.sb-app-shell') ?? containerRef.current;
+      if (!isEventOwnedByShell(shell, event) || hasOpenHoseContextMenu(shell)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      abort();
+    };
+
     const onEnd = (ev: PointerEvent | null) => {
+      window.removeEventListener('keydown', onEscape, true);
       const d = dragNodeRef.current;
       if (!d) return;
       dragNodeRef.current = null;
@@ -310,11 +325,12 @@ export function useNodeDragController({
       onMoveNode(d.id, nextX, nextY, true, d.boardId);
     };
 
+    window.addEventListener('keydown', onEscape, true);
     start(e, { onMove, onEnd });
   };
 
   return {
     startNodeDrag, cancelActiveNodeDrag, dragNodeRef, suppressClickRef,
-    draggingNodeId, dropTargetId, pinnedHintNodeId,
+    dragPreview, dropTargetId, pinnedHintNodeId,
   };
 }

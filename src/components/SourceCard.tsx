@@ -94,7 +94,7 @@ interface SourceCardProps {
   vaultFileMissing?: boolean;
 }
 
-export const SourceCard: React.FC<SourceCardProps> = ({
+export const SourceCard = React.memo(function SourceCard({
   item,
   selected = false,
   connectingFrom = false,
@@ -107,7 +107,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
   onSetVerdict,
   onOpenVaultFile,
   vaultFileMissing = false,
-}) => {
+}: SourceCardProps) {
   const assetSrc = useAssetResolver();
   const tooltipMode = useTooltipHostMode();
   const createdAt = item.xData?.createdAt;
@@ -410,4 +410,4 @@ export const SourceCard: React.FC<SourceCardProps> = ({
       {content}
     </CardActionShell>
   );
-};
+});

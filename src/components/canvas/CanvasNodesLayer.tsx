@@ -2,7 +2,7 @@ import React from 'react';
 import type { CardNode } from '../../core/canvasSketchHelpers';
 import type { EdgeNodeBox } from '../../core/edgeRouting';
 import { isNodePinned } from '../../core/reparenting';
-import type { BoardDocument, CanvasItem, Verdict } from '../../core/types';
+import type { AINoteCard, BoardDocument, CanvasItem, JudgmentNoteCard, Verdict } from '../../core/types';
 import type { NoteTarget, ToolMode } from '../../core/workspaceOverlay';
 import { AINoteView, JudgmentNoteView } from '../NoteCard';
 import { SourceCard } from '../SourceCard';
@@ -37,145 +37,194 @@ export interface CanvasNodesLayerProps {
   vaultFileExists?: (vaultPath: string) => boolean;
 }
 
-export const CanvasNodesLayer: React.FC<CanvasNodesLayerProps> = ({
-  board,
-  nodeBoxes,
-  openingBottom,
-  editable,
-  canQuickEdit,
-  overlayOpen,
-  effectiveTool,
-  selectedItemId,
-  connectFrom,
-  draggingNodeId,
-  dropTargetId,
-  pinnedHintNodeId,
-  selectedNodeIds,
-  hasNoteContextMenu,
-  isNodeDragging,
-  didDragNodeMove,
-  consumeSuppressedClick,
-  onStartNodeDrag,
-  onOpenNoteContextMenu,
-  onSelectItem,
-  onOpenNote,
-  onCycleVerdict,
-  onDeleteNode,
-  onDemoteItem,
-  onUpdateJudgmentNote,
-  onOpenVaultFile,
-  vaultFileExists,
-}) => {
-  const nodeWrapperProps = (node: CardNode, layer: 'source' | 'ai' | 'pink') => {
-    const { id, width } = node;
-    const { x, y } = nodeBoxes[id];
-    const selected = selectedNodeIds.has(id);
-    return {
-      className: [
-        'sb-node-pos', `layer-${layer}`, draggingNodeId === id && 'is-dragging',
-        dropTargetId === id && 'is-drop-target', selected && 'is-lasso-selected',
-      ].filter(Boolean).join(' '),
-      'data-node-wrapper': id,
-      'data-pinned': isNodePinned(node) ? 'true' : undefined,
-      'data-lasso-selected': selected ? 'true' : undefined,
-      style: { left: x, top: y, width },
-    };
-  };
+interface NodeProps<T extends CardNode> extends Pick<CanvasNodesLayerProps,
+  'onStartNodeDrag' | 'consumeSuppressedClick' | 'onCycleVerdict' | 'onDeleteNode' | 'canQuickEdit'
+> {
+  node: T;
+  x: number;
+  y: number;
+  dragging: boolean;
+  drop: boolean;
+  lasso: boolean;
+  hint: boolean;
+  connecting: boolean;
+}
 
-  const renderPinnedHint = (node: CardNode) => pinnedHintNodeId === node.id && isNodePinned(node) && (
-    <span className="sb-pinned-hint" role="status" aria-live="polite" data-pinned-hint={node.id}>
-      Pinned — hold Option/Alt to move
-    </span>
+interface SourceNodeProps extends NodeProps<CanvasItem>, Pick<CanvasNodesLayerProps,
+  'onSelectItem' | 'onDemoteItem' | 'onOpenVaultFile' | 'effectiveTool' | 'didDragNodeMove'
+> {
+  selected: boolean;
+  vaultFileMissing: boolean;
+}
+
+interface NoteNodeProps<T extends AINoteCard | JudgmentNoteCard> extends NodeProps<T>, Pick<CanvasNodesLayerProps,
+  'editable' | 'onOpenNote' | 'isNodeDragging' | 'hasNoteContextMenu' | 'onOpenNoteContextMenu' | 'overlayOpen'
+> {}
+
+function renderNode(
+  { node, x, y, dragging, drop, lasso, hint }: NodeProps<CardNode>,
+  layer: 'source' | 'ai' | 'pink',
+  card: React.ReactElement,
+) {
+  const pinned = isNodePinned(node);
+  return (
+    <div
+      className={[
+        'sb-node-pos', `layer-${layer}`, dragging && 'is-dragging',
+        drop && 'is-drop-target', lasso && 'is-lasso-selected',
+      ].filter(Boolean).join(' ')}
+      data-node-wrapper={node.id}
+      data-pinned={pinned ? 'true' : undefined}
+      data-lasso-selected={lasso ? 'true' : undefined}
+      style={{ left: x, top: y, width: node.width }}
+    >
+      {drop && (
+        <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
+      )}
+      {card}
+      {hint && pinned && (
+        <span className="sb-pinned-hint" role="status" aria-live="polite" data-pinned-hint={node.id}>
+          Pinned — hold Option/Alt to move
+        </span>
+      )}
+    </div>
   );
+}
 
-  const noteInteractions = (noteKind: NoteTarget['noteKind'], note: CardNode) => {
-    const onOpen = onOpenNote && effectiveTool === 'select' && !draggingNodeId && !overlayOpen
-      ? () => { if (!isNodeDragging()) onOpenNote(noteKind, note.id); }
-      : undefined;
+function useCardActions({ node, canQuickEdit, onStartNodeDrag, onCycleVerdict, onDeleteNode }: NodeProps<CardNode>) {
+  return React.useMemo(() => ({
+    onPointerDown: (e: React.PointerEvent, onTap?: () => void) => onStartNodeDrag(node, e, onTap),
+    onSetVerdict: canQuickEdit && onCycleVerdict ? (next: Verdict) => onCycleVerdict(node.id, next) : undefined,
+    onDelete: canQuickEdit ? () => onDeleteNode(node.id) : undefined,
+  }), [node, canQuickEdit, onStartNodeDrag, onCycleVerdict, onDeleteNode]);
+}
+
+export const MemoSourceNode = React.memo(function MemoSourceNode(props: SourceNodeProps) {
+  const {
+    node: item, selected, connecting, canQuickEdit, onDemoteItem, onDeleteNode, onOpenVaultFile,
+    vaultFileMissing, consumeSuppressedClick, effectiveTool, didDragNodeMove, onSelectItem,
+  } = props;
+  const actions = useCardActions(props);
+  const peel = React.useCallback(() => (onDemoteItem ?? onDeleteNode)(item.id), [onDemoteItem, onDeleteNode, item.id]);
+  const onClick = React.useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (consumeSuppressedClick()) return;
+    if (effectiveTool !== 'select' || didDragNodeMove()) return;
+    onSelectItem(item);
+  }, [consumeSuppressedClick, effectiveTool, didDragNodeMove, onSelectItem, item]);
+
+  return renderNode(props, 'source', (
+    <SourceCard
+      item={item}
+      showCaption
+      selected={selected}
+      connectingFrom={connecting}
+      {...actions}
+      onPeelToInbox={canQuickEdit && !item.vaultLink ? peel : undefined}
+      onOpenVaultFile={onOpenVaultFile}
+      vaultFileMissing={vaultFileMissing}
+      onClick={onClick}
+    />
+  ));
+});
+
+function useNoteInteractions<T extends AINoteCard | JudgmentNoteCard>(
+  noteKind: NoteTarget['noteKind'],
+  props: NoteNodeProps<T>,
+) {
+  const {
+    node, x, y, dragging, editable, connecting, canQuickEdit, overlayOpen, onOpenNote, isNodeDragging,
+    onOpenNoteContextMenu, consumeSuppressedClick, hasNoteContextMenu,
+  } = props;
+  const actions = useCardActions(props);
+  const open = React.useCallback(() => {
+    if (!isNodeDragging()) onOpenNote?.(noteKind, node.id);
+  }, [isNodeDragging, onOpenNote, noteKind, node.id]);
+  const onClick = React.useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    const suppressed = consumeSuppressedClick();
+    if (e.ctrlKey || hasNoteContextMenu || suppressed) return;
+    open();
+  }, [consumeSuppressedClick, hasNoteContextMenu, open]);
+  const onContextMenu = React.useCallback((e: React.MouseEvent) => {
+    onOpenNoteContextMenu(noteKind, node.id, e);
+  }, [onOpenNoteContextMenu, noteKind, node.id]);
+
+  return {
+    ...actions,
+    note: dragging && (x !== node.x || y !== node.y) ? { ...node, x, y } : node,
+    editable,
+    connectingFrom: connecting,
+    onOpen: onOpenNote ? open : undefined,
+    onClick: onOpenNote ? onClick : undefined,
+    onContextMenu: canQuickEdit && !overlayOpen ? onContextMenu : undefined,
+  };
+}
+
+export const MemoAINoteNode = React.memo(function MemoAINoteNode(props: NoteNodeProps<AINoteCard>) {
+  const interactions = useNoteInteractions('ai', props);
+  return renderNode(props, 'ai', <AINoteView {...interactions} />);
+});
+
+type JudgmentNodeProps = NoteNodeProps<JudgmentNoteCard> & Pick<CanvasNodesLayerProps, 'onUpdateJudgmentNote'>;
+
+export const MemoJudgmentNoteNode = React.memo(function MemoJudgmentNoteNode(props: JudgmentNodeProps) {
+  const { node, onUpdateJudgmentNote } = props;
+  const interactions = useNoteInteractions('judgment', props);
+  const changeText = React.useCallback((text: string) => onUpdateJudgmentNote(node.id, text), [onUpdateJudgmentNote, node.id]);
+  return renderNode(props, 'pink', <JudgmentNoteView {...interactions} onChangeText={changeText} />);
+});
+
+export const CanvasNodesLayer = React.memo(function CanvasNodesLayer({
+  board, nodeBoxes, openingBottom, editable, canQuickEdit, overlayOpen, effectiveTool, selectedItemId,
+  connectFrom, draggingNodeId, dropTargetId, pinnedHintNodeId, selectedNodeIds, hasNoteContextMenu,
+  isNodeDragging, didDragNodeMove, consumeSuppressedClick, onStartNodeDrag, onOpenNoteContextMenu,
+  onSelectItem, onOpenNote, onCycleVerdict, onDeleteNode, onDemoteItem, onUpdateJudgmentNote,
+  onOpenVaultFile, vaultFileExists,
+}: CanvasNodesLayerProps) {
+  function nodeProps<T extends CardNode>(node: T): NodeProps<T> {
+    const { id } = node;
+    const { x, y } = nodeBoxes[id];
     return {
-      editable,
-      connectingFrom: connectFrom === note.id,
-      onPointerDown: (e: React.PointerEvent, onTap?: () => void) => onStartNodeDrag(note, e, onTap),
-      onContextMenu: canQuickEdit && !overlayOpen
-        ? (e: React.MouseEvent) => onOpenNoteContextMenu(noteKind, note.id, e)
-        : undefined,
-      onSetVerdict: canQuickEdit && onCycleVerdict ? (next: Verdict) => onCycleVerdict(note.id, next) : undefined,
-      onDelete: canQuickEdit ? () => onDeleteNode(note.id) : undefined,
-      onOpen,
-      onClick: onOpen ? (e: React.MouseEvent) => {
-        e.stopPropagation();
-        const suppressed = consumeSuppressedClick();
-        if (e.ctrlKey || hasNoteContextMenu || suppressed) return;
-        onOpen();
-      } : undefined,
+      node, x, y, dragging: draggingNodeId === id, drop: dropTargetId === id,
+      lasso: selectedNodeIds.has(id), hint: pinnedHintNodeId === id, connecting: connectFrom === id,
+      canQuickEdit, onStartNodeDrag, consumeSuppressedClick, onCycleVerdict, onDeleteNode,
     };
+  }
+
+  const noteProps = {
+    editable, overlayOpen, isNodeDragging, hasNoteContextMenu, onOpenNoteContextMenu,
+    onOpenNote: effectiveTool === 'select' && !overlayOpen ? onOpenNote : undefined,
   };
 
   return (
     <>
       {board.items.map(item => item.y > openingBottom ? null : (
-        <div
+        <MemoSourceNode
           key={`${board.id}:${item.id}`}
-          {...nodeWrapperProps(item, 'source')}
-        >
-          {dropTargetId === item.id && (
-            <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
-          )}
-          <SourceCard
-            item={item}
-            showCaption
-            selected={selectedItemId === item.id}
-            connectingFrom={connectFrom === item.id}
-            onSetVerdict={canQuickEdit && onCycleVerdict ? next => onCycleVerdict(item.id, next) : undefined}
-            onDelete={canQuickEdit ? () => onDeleteNode(item.id) : undefined}
-            onPeelToInbox={
-              canQuickEdit && !item.vaultLink
-                ? () => (onDemoteItem ? onDemoteItem(item.id) : onDeleteNode(item.id))
-                : undefined
-            }
-            onOpenVaultFile={onOpenVaultFile}
-            vaultFileMissing={Boolean(item.vaultLink && vaultFileExists && !vaultFileExists(item.vaultLink.path))}
-            onPointerDown={e => onStartNodeDrag(item, e)}
-            onClick={e => {
-              e.stopPropagation();
-              if (consumeSuppressedClick()) return;
-              if (effectiveTool !== 'select' || didDragNodeMove()) return;
-              onSelectItem(item);
-            }}
-          />
-          {renderPinnedHint(item)}
-        </div>
+          {...nodeProps(item)}
+          selected={selectedItemId === item.id}
+          effectiveTool={effectiveTool}
+          didDragNodeMove={didDragNodeMove}
+          onSelectItem={onSelectItem}
+          onDemoteItem={onDemoteItem}
+          onOpenVaultFile={onOpenVaultFile}
+          vaultFileMissing={Boolean(item.vaultLink && vaultFileExists && !vaultFileExists(item.vaultLink.path))}
+        />
       ))}
 
       {board.aiNotes.map(note => note.y > openingBottom ? null : (
-        <div
-          key={`${board.id}:${note.id}`}
-          {...nodeWrapperProps(note, 'ai')}
-        >
-          {dropTargetId === note.id && (
-            <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
-          )}
-          <AINoteView note={note} {...noteInteractions('ai', note)} />
-          {renderPinnedHint(note)}
-        </div>
+        <MemoAINoteNode key={`${board.id}:${note.id}`} {...nodeProps(note)} {...noteProps} />
       ))}
 
       {board.judgmentNotes.map(note => note.y > openingBottom ? null : (
-        <div
+        <MemoJudgmentNoteNode
           key={`${board.id}:${note.id}`}
-          {...nodeWrapperProps(note, 'pink')}
-        >
-          {dropTargetId === note.id && (
-            <span className="sb-drop-badge" aria-hidden="true">Drop to connect as child ↓</span>
-          )}
-          <JudgmentNoteView
-            note={note}
-            {...noteInteractions('judgment', note)}
-            onChangeText={text => onUpdateJudgmentNote(note.id, text)}
-          />
-          {renderPinnedHint(note)}
-        </div>
+          {...nodeProps(note)}
+          {...noteProps}
+          onUpdateJudgmentNote={onUpdateJudgmentNote}
+        />
       ))}
     </>
   );
-};
+});

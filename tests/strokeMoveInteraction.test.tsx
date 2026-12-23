@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { defaultWebAdapter, type WorkspaceAdapter } from '../src/api/storageAdapter';
 import { StoryboardCanvas } from '../src/components/StoryboardCanvas';
+import { CanvasNodesLayer } from '../src/components/canvas/CanvasNodesLayer';
+import { CanvasToolbar } from '../src/components/canvas/CanvasToolbar';
+import { JudgmentNoteView } from '../src/components/NoteCard';
 import * as rubberHose from '../src/core/rubberHoseBridge';
 import { strokeIntersectsEraserSegment, translateStrokePoints } from '../src/core/sketchGeometry';
 import { createBoard } from '../src/core/store';
@@ -309,6 +312,34 @@ describe('drawing canvas strokes', () => {
 });
 
 describe('moving canvas strokes in Select mode', () => {
+  it.each(['move', 'bend'])('isolates the arrow %s preview from the toolbar, node layer and cards', async mode => {
+    function track<P extends object>(component: React.NamedExoticComponent<P>) {
+      return vi.spyOn(component as React.MemoExoticComponent<React.FC<P>>, 'type');
+    }
+    const renders = [track(CanvasToolbar), track(CanvasNodesLayer), track(JudgmentNoteView)];
+    await mount([{ ...board(), judgmentNotes: [{ id: 'note', text: 'Frame', x: 0, y: 400, width: 200 }] }]);
+    if (mode === 'bend') await select('arrow', [260, 120]);
+    const target = mode === 'bend' ? one('[data-stroke-bend-handle="arrow"]') : hit('arrow');
+    for (const render of renders) {
+      expect(render).toHaveBeenCalled();
+      render.mockClear();
+    }
+    let previous = path('arrow');
+    await pointer(target, 'pointerdown', client([260, 120]));
+    for (let i = 1; i <= 20; i++) {
+      await pointer(window, 'pointermove', client([260, 120 + 5 * i]));
+      await advance(16);
+      const next = path('arrow');
+      expect(next).not.toBe(previous);
+      previous = next;
+    }
+    for (const render of renders) expect(render).not.toHaveBeenCalled();
+    expect(writes).toHaveLength(0);
+    await pointer(window, 'pointerup', client([260, 220]));
+    expect(writes).toHaveLength(1);
+    expect(path('arrow')).toBe(previous);
+  });
+
   it.each([[NaN, 1], [1, Infinity]])('copies points without moving them for invalid offset (%s, %s)', (dx, dy) => {
     const points: Point[] = [[1.5, 2], [3, 4]];
     const copy = translateStrokePoints(points, dx, dy);

@@ -57,7 +57,7 @@ interface AINoteProps extends NoteActionProps {
   editable?: boolean;
 }
 
-export const AINoteView: React.FC<AINoteProps> = ({
+export const AINoteView = React.memo(function AINoteView({
   note,
   editable = false,
   selected = false,
@@ -68,7 +68,7 @@ export const AINoteView: React.FC<AINoteProps> = ({
   onOpen,
   onSetVerdict,
   onDelete,
-}) => {
+}: AINoteProps) {
   const paragraphs = commentaryParagraphs(note.commentary);
   const hasCommentary = paragraphs.length > 0;
   const rows = hasCommentary ? [] : breakdownRows(note.breakdown);
@@ -115,7 +115,7 @@ export const AINoteView: React.FC<AINoteProps> = ({
       )}
     </CardActionShell>
   );
-};
+});
 
 interface JudgmentNoteProps extends NoteActionProps {
   note: JudgmentNoteCard;
@@ -123,7 +123,7 @@ interface JudgmentNoteProps extends NoteActionProps {
   onChangeText?: (text: string) => void;
 }
 
-export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({
+export const JudgmentNoteView = React.memo(function JudgmentNoteView({
   note,
   editable,
   selected = false,
@@ -135,7 +135,7 @@ export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({
   onChangeText,
   onSetVerdict,
   onDelete,
-}) => {
+}: JudgmentNoteProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
 
@@ -204,4 +204,4 @@ export const JudgmentNoteView: React.FC<JudgmentNoteProps> = ({
       )}
     </CardActionShell>
   );
-};
+});

@@ -173,7 +173,8 @@ it('resumes before delivering a rating change on either front card', async () =>
 });
 
 it('reuses the gallery, collaborator read and filing on flips but updates changed content and clips', async () => {
-  const read = vi.spyOn(notes, 'AINoteView');
+  type ReadNote = React.FC<React.ComponentProps<typeof notes.AINoteView>>;
+  const read = vi.spyOn(notes.AINoteView as React.MemoExoticComponent<ReadNote>, 'type');
   const filing = vi.fn(() => 'Original note');
   board.aiNotes = [{
     id: 'ai', sourceItemId: 'source', x: 0, y: 0, width: 320, commentary: 'First read',

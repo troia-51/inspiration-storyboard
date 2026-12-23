@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_STROKE_POINTS,
   applyBatchDeltaToNodeBoxes,
+  applyDragPreviewToNodeBoxes,
   boardContentHeight,
   buildBaseNodeBoxes,
   computeNodeSignatures,
@@ -73,6 +74,24 @@ describe('canvas sketch helpers', () => {
     const { nodeBoxes } = buildBaseNodeBoxes({ items: [], aiNotes: [], judgmentNotes: [] }, {});
     expect(applyBatchDeltaToNodeBoxes(nodeBoxes, null)).toBe(nodeBoxes);
     expect(applyBatchDeltaToNodeBoxes(nodeBoxes, { nodeIds: new Set(), dx: 3, dy: 4 })).toBe(nodeBoxes);
+  });
+
+  it('projects only the dragged box on its own board and leaves measured geometry untouched', () => {
+    const note = { id: '__proto__', x: 12, y: -3, width: 220, text: 'keep' };
+    const { nodeBoxes } = buildBaseNodeBoxes({
+      items: [], aiNotes: [], judgmentNotes: [note, { ...note, id: 'still' }],
+    }, { [note.id]: 155 });
+    const preview = { boardId: 'one', nodeId: note.id, x: 90, y: 42 };
+    const frame = applyDragPreviewToNodeBoxes(nodeBoxes, 'one', preview);
+    expect(Object.getPrototypeOf(frame)).toBeNull();
+    expect(frame[note.id]).toEqual({ ...nodeBoxes[note.id], x: 90, y: 42, height: 155 });
+    expect(nodeBoxes[note.id]).toMatchObject({ x: 12, y: -3 });
+    expect(frame.still).toBe(nodeBoxes.still);
+    expect(applyDragPreviewToNodeBoxes(nodeBoxes, 'two', preview)).toBe(nodeBoxes);
+    expect(applyDragPreviewToNodeBoxes(nodeBoxes, 'one', null)).toBe(nodeBoxes);
+    expect(applyDragPreviewToNodeBoxes(nodeBoxes, 'one', { ...preview, nodeId: 'gone' })).toBe(nodeBoxes);
+    expect(applyDragPreviewToNodeBoxes(nodeBoxes, 'one', { ...preview, x: NaN })).toBe(nodeBoxes);
+    expect(applyDragPreviewToNodeBoxes(frame, 'one', preview)).toBe(frame);
   });
 
   it('rounds only the translated boxes, ignoring missing IDs and preserving the original geometry', () => {
