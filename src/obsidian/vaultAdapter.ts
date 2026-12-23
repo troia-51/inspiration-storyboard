@@ -12,21 +12,27 @@ import {
   projectFolderPath,
   projectKeyFromBoardPath,
   projectKeyFromName,
-  storyboardFilenameStem,
   type ProjectKey,
 } from '../core/projects';
 import {
-  canvasItemToInboxItem, createBoard, deleteNode, demoteBoardItemToInbox, detachNotesFromSources,
-  nodeIds, promoteInboxItemToBoard, renameBoard, rewriteVaultLinkPath,
+  canvasItemToInboxItem, createBoard, deleteNode, demoteBoardItemToInbox,
+  promoteInboxItemToBoard, renameBoard,
 } from '../core/store';
 import {
-  extractBoardAssetPaths, isStoryboardMarkdownPath, parseBoardFromMarkdown, rewriteBoardAssetPaths,
-  serializeAndValidateBoardToMarkdown, STORYBOARD_MD_SUFFIX,
+  isStoryboardMarkdownPath, parseBoardFromMarkdown, serializeAndValidateBoardToMarkdown, STORYBOARD_MD_SUFFIX,
 } from '../core/storyboardMarkdown';
-import { isBoardOrder, isRecord, isValidBoardSlug, normalizeSiteTitle, validateBoardDocument } from '../core/types';
+import { isBoardOrder, isValidBoardSlug, normalizeSiteTitle, validateBoardDocument } from '../core/types';
 import type { BoardDocument, InboxItem, SiteConfig, WorkspaceState } from '../core/types';
 import { reconcileDeletedPositions, restoreDeletionDetailed, type DeletedPositions } from '../core/undoHistory';
+import { createBoardLineageTracker } from './boardLineage';
+import { deepEqual, mergeBoard } from './boardMerge';
 import { captureImageInObsidian, captureUrlInObsidian, type ObsidianFetcherDeps } from './obsidianFetchers';
+import {
+  applyLinkRenames, filenameStem, folderPath, inFolder, movedPath, parentFolder,
+  recordLinkRename, renameBoardIndex, type LinkRename,
+} from './vaultLinkRenames';
+
+export { deepEqual } from './boardMerge';
 
 export interface ObsidianStoryboardSettings {
   boardsFolder: string;
@@ -97,42 +103,6 @@ export interface CorruptBoardNotice {
   conflictDetected: boolean;
 }
 
-interface LinkRename {
-  oldPath: string;
-  newPath: string;
-  itemIds: Set<string>;
-  assets: Map<string, string>;
-}
-
-function movedPath(path: string, oldPath: string, newPath: string) {
-  return path === oldPath || path.startsWith(oldPath + '/') ? newPath + path.slice(oldPath.length) : path;
-}
-
-function applyAssetRename(board: BoardDocument, assets: ReadonlyMap<string, string>) {
-  return assets.size ? rewriteBoardAssetPaths(board, path => assets.get(path) ?? path) : board;
-}
-
-function applyLinkRenames(board: BoardDocument, renames: readonly LinkRename[]): BoardDocument {
-  for (const { oldPath, newPath, itemIds, assets } of renames) {
-    board = applyAssetRename(rewriteVaultLinkPath(board, oldPath, newPath, itemIds), assets);
-  }
-  return board;
-}
-
-function recordLinkRename(board: BoardDocument, renames: LinkRename[], oldPath: string, newPath: string) {
-  const updated = rewriteVaultLinkPath(board, oldPath, newPath);
-  const assets = new Map<string, string>();
-  for (const path of extractBoardAssetPaths(board)) {
-    const next = movedPath(path, oldPath, newPath);
-    if (next !== path) assets.set(path, next);
-  }
-  if (updated === board && !assets.size) return board;
-  // Rewriting assets copies every card. Identify changed wikilinks before that copy.
-  const itemIds = new Set(updated.items.filter((item, i) => item !== board.items[i]).map(item => item.id));
-  renames.push({ oldPath, newPath, itemIds, assets });
-  return applyAssetRename(updated, assets);
-}
-
 interface BoardEntry {
   filePath: string;
   file?: VaultFileLike;
@@ -152,202 +122,6 @@ interface DeletedEntry extends BoardEntry {
 // All panes registered by one plugin share the host, but each has its own
 // workspace index and its own baseline for detecting concurrent edits.
 const hostQueues = new WeakMap<ObsidianVaultHost, Map<string, Promise<unknown>>>();
-
-function folderPath(path: string) {
-  const folder = normalizeVaultFolder(path);
-  if (folder === null) throw new Error('Invalid vault folder');
-  return folder;
-}
-
-function inFolder(folder: string, name: string) {
-  return folder ? folder + '/' + name : name;
-}
-
-function parentFolder(path: string) {
-  return path.substring(0, path.lastIndexOf('/'));
-}
-
-function filenameStem({ title, slug }: BoardDocument) {
-  return storyboardFilenameStem(title, slug);
-}
-
-function isJsonNull(value: unknown) {
-  return value === null || (typeof value === 'number' && !Number.isFinite(value));
-}
-
-// Synchronous recursive comparisons borrow disjoint ranges of one reusable scratch buffer.
-// Clear the references on exit, retaining only its high-water capacity between saves.
-const comparisonKeys: (string | undefined)[] = [];
-let keyTop = 0;
-
-// Preserve JSON key order. Undefined fields disappear in objects but occupy a null slot in arrays.
-export function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      if (!deepEqual(a[i] ?? null, b[i] ?? null)) return false;
-    }
-    return true;
-  }
-  if (!isRecord(a) || !isRecord(b)) return isJsonNull(a) && isJsonNull(b);
-  const start = keyTop;
-  try {
-    for (const key in a) {
-      if (Object.hasOwn(a, key) && a[key] !== undefined) comparisonKeys[keyTop++] = key;
-    }
-    let i = start;
-    for (const key in b) {
-      if (!Object.hasOwn(b, key) || b[key] === undefined) continue;
-      if (comparisonKeys[i++] !== key || !deepEqual(a[key], b[key])) return false;
-    }
-    return i === keyTop;
-  } finally {
-    while (keyTop > start) comparisonKeys[--keyTop] = undefined;
-  }
-}
-
-function ownValue<T extends object>(obj: T, key: keyof T) {
-  return Object.hasOwn(obj, key) ? obj[key] : undefined;
-}
-
-function semanticEqual(a: unknown, b: unknown): boolean {
-  if (a === b || (Number.isNaN(a) && Number.isNaN(b))) return true;
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      if (!semanticEqual(ownValue(a, i) ?? null, ownValue(b, i) ?? null)) return false;
-    }
-    return true;
-  }
-  if (!isRecord(a) || !isRecord(b)) return false;
-  for (const key of Object.keys(a)) {
-    if (!semanticEqual(a[key], ownValue(b, key))) return false;
-  }
-  return Object.keys(b).every(key => b[key] === undefined || Object.hasOwn(a, key));
-}
-
-function conflict(field: string): never {
-  throw new Error('Conflicting storyboard edits to ' + field + '. Reload before saving.');
-}
-
-function isCollection(value: unknown): value is { id: string }[] | undefined {
-  return value === undefined || (Array.isArray(value) &&
-    value.every(item => isRecord(item) && typeof item.id === 'string'));
-}
-
-// Board collections have stable identities. A deletion in one pane must not
-// shift the other pane's edits to a different node at the same array index.
-function mergeCollection(
-  base: { id: string }[], local: { id: string }[], disk: { id: string }[], field: string,
-) {
-  const before = new Map(base.map(item => [item.id, item]));
-  const edits = new Map(local.map(item => [item.id, item]));
-  const current = new Map(disk.map(item => [item.id, item]));
-  if (before.size !== base.length || edits.size !== local.length || current.size !== disk.length) {
-    throw new Error('Duplicate storyboard IDs in ' + field + '.');
-  }
-  const shared = (id: string) => before.has(id) && edits.has(id) && current.has(id);
-  const baseOrder = [...before.keys()].filter(shared);
-  const localOrder = [...edits.keys()].filter(shared);
-  const diskOrder = [...current.keys()].filter(shared);
-  const localReordered = !semanticEqual(baseOrder, localOrder);
-  const diskReordered = !semanticEqual(baseOrder, diskOrder);
-  if (localReordered && diskReordered && !semanticEqual(localOrder, diskOrder)) conflict(field + ' order');
-  // Keep the disk order unless this pane reordered existing rows. Insert new
-  // rows before their next shared neighbour (e.g. a restored card).
-  const [primary, secondary] = localReordered ? [edits, current] : [current, edits];
-  const insertions = new Map<string, string[]>();
-  const tail: string[] = [];
-  for (const id of secondary.keys()) {
-    if (!primary.has(id)) tail.push(id);
-    else if (tail.length) insertions.set(id, tail.splice(0));
-  }
-  const order = [...primary.keys()].flatMap(id => [...(insertions.get(id) ?? []), id]);
-  const result = [];
-  for (const id of [...order, ...tail]) {
-    const item = mergeValue(before.get(id), edits.get(id), current.get(id), field + '.' + id);
-    if (item !== undefined) result.push(item);
-  }
-  return result;
-}
-
-function mergeValue(base: unknown, local: unknown, disk: unknown, field: string): unknown {
-  if (semanticEqual(local, base)) return disk;
-  if (semanticEqual(disk, base) || semanticEqual(local, disk)) return local;
-  if (isRecord(base) && isRecord(local) && isRecord(disk)) {
-    const keys = new Set([...Object.keys(disk), ...Object.keys(local), ...Object.keys(base)]);
-    const merged: [string, unknown][] = [];
-    for (const key of keys) {
-      const value = mergeValue(ownValue(base, key), ownValue(local, key), ownValue(disk, key),
-        field ? field + '.' + key : key);
-      if (value !== undefined) merged.push([key, value]);
-    }
-    return Object.fromEntries(merged);
-  }
-  if (['items', 'aiNotes', 'judgmentNotes', 'connections', 'strokes', 'texts'].includes(field) &&
-      isCollection(base) && isCollection(local) && isCollection(disk)) {
-    return mergeCollection(base ?? [], local ?? [], disk ?? [], field);
-  }
-  conflict(field);
-}
-
-function matchesDeletion(history: readonly DeletedPositions[], field: DeletedPositions['collection'], row: { id: string }) {
-  for (let i = history.length - 1; i >= 0; i--) {
-    const { collection, slots, originalIds } = history[i];
-    if (collection !== field) continue;
-    const slot = slots.find(({ index }) => originalIds?.[index] === row.id);
-    if (slot) return semanticEqual(JSON.parse(slot.value), row);
-  }
-  return false;
-}
-
-function mergeBoard(
-  base: BoardDocument, local: BoardDocument, disk: BoardDocument, deletions: readonly DeletedPositions[] = [],
-): BoardDocument {
-  if (semanticEqual(base, disk)) return local;
-  const localIds = nodeIds(local);
-  const diskIds = nodeIds(disk);
-  const removed = new Set([...nodeIds(base)].filter(id => !localIds.has(id) || !diskIds.has(id)));
-  const restoredSources = new Map<string, string>();
-  if (removed.size) {
-    for (const field of ['judgmentNotes', 'aiNotes'] as const) {
-      const sources = new Map(base[field].map(note => [note.id, note.sourceItemId]));
-      for (const pane of [local, disk]) {
-        for (const note of pane[field]) {
-          const source = note.sourceItemId;
-          if (source === undefined || !removed.has(source) || sources.get(note.id) === source) continue;
-          // A stale Undo can restore an original note after its source disappears.
-          // Never detach a new link or expose a restored private Vault note.
-          if (pane === local && !sources.has(note.id) && matchesDeletion(deletions, field, note) &&
-              base.items.some(item => item.id === source && !item.vaultLink)) {
-            restoredSources.set(note.id, source);
-          } else {
-            conflict(field + '.' + note.id + '.sourceItemId');
-          }
-        }
-      }
-    }
-  }
-  const detach = (board: BoardDocument) => detachNotesFromSources(board, removed);
-  // Timestamps belong to persistence and do not represent a user edit.
-  const edits = { ...detach(local), updatedAt: base.updatedAt };
-  const merged = mergeValue(detach(base), edits, detach(disk), '') as BoardDocument;
-  if (!removed.size) return merged;
-  const surviving = nodeIds(merged);
-  const baseEdges = new Map(base.connections.map(edge => [edge.id, edge]));
-  return {
-    ...merged,
-    connections: merged.connections.filter(edge => {
-      if (surviving.has(edge.fromId) && surviving.has(edge.toId)) return true;
-      const original = baseEdges.get(edge.id);
-      if (!original && (restoredSources.get(edge.fromId) === edge.toId || restoredSources.get(edge.toId) === edge.fromId) &&
-          matchesDeletion(deletions, 'connections', edge)) return false;
-      if (!original || !semanticEqual(edge, original)) conflict('connections.' + edge.id);
-      return false;
-    }),
-  };
-}
 
 export function createObsidianVaultAdapter(
   host: ObsidianVaultHost,
@@ -396,56 +170,10 @@ export function createObsidianVaultAdapter(
   let loading: Promise<WorkspaceState> | undefined;
   let scanRenames: Pick<LinkRename, 'oldPath' | 'newPath'>[] | undefined = [];
   const recovered = new Map<string, PendingDraft>();
-  const issued = new WeakMap<object, BoardDocument>();
-  const baseFiles = new WeakMap<BoardDocument, VaultFileLike>();
-  const collections = ['items', 'aiNotes', 'judgmentNotes', 'connections', 'texts', 'strokes'] as const;
-  const submissions = new Map<string, {
-    ancestor: BoardDocument; submitted: BoardDocument; superseded: boolean;
-  }>();
-
-  // A deletion can replace every collection. Keep untouched rows as a second
-  // way to find the baseline, without reparenting an older draft on save.
-  function issue(board: BoardDocument, base: BoardDocument, file = entries.get(board.id)?.file) {
-    // An explicit reload can replace the index while an edit still descends from the old file.
-    if (file && host.isSameFile) baseFiles.set(base, file);
-    const result = { ...board };
-    issued.set(result, base);
-    for (const key of collections) {
-      const rows = board[key];
-      if (!rows) continue;
-      const unique = rows.map(row => {
-        const uniqueRow = issued.has(row) ? { ...row } : row;
-        issued.set(uniqueRow, base);
-        return uniqueRow;
-      });
-      Object.assign(result, { [key]: unique });
-      issued.set(unique, base);
-    }
-    return result;
-  }
-
-  function ancestorOf(board: BoardDocument) {
-    const direct = issued.get(board);
-    if (direct) return direct;
-    for (const key of collections) {
-      const rows = board[key];
-      const ancestor = rows && issued.get(rows);
-      if (ancestor?.id === board.id) return ancestor;
-    }
-    for (const key of collections) {
-      for (const row of board[key] ?? []) {
-        const ancestor = issued.get(row);
-        if (ancestor?.id === board.id) return ancestor;
-      }
-    }
-  }
-
-  function submissionBase(board: BoardDocument, entry: BoardEntry) {
-    const previous = submissions.get(board.id);
-    const ancestor = ancestorOf(board) ?? (previous?.superseded ? previous.ancestor : entry.lastKnownBoard);
-    const base = previous?.ancestor === ancestor ? previous.submitted : ancestor;
-    return { ancestor, base };
-  }
+  const lineage = createBoardLineageTracker({
+    get hasFileIdentity() { return Boolean(host.isSameFile); },
+    getFile: id => entries.get(id)?.file,
+  });
 
   function clearDraft(id: string, path: string) {
     const draft = recovered.get(id);
@@ -525,7 +253,7 @@ export function createObsidianVaultAdapter(
       protectedPaths.clear();
       options.onCorruptBoards?.([]);
     }
-    return singleWorkspace(issue(cached.board, entries.get(cached.board.id)!.lastKnownBoard));
+    return singleWorkspace(lineage.issue(cached.board, entries.get(cached.board.id)!.lastKnownBoard));
   }
 
   // Never pair the bytes from before a Sync operation with the stamp from after it.
@@ -612,11 +340,11 @@ export function createObsidianVaultAdapter(
     // replay moves during the second pass, including files already indexed.
     if (pathAtStart === undefined && renames.length && !rechecking) return scanWorkspace(true);
     // The fresh listing already reflects earlier moves and may reuse their old paths.
-    for (const { oldPath, newPath } of renames.slice(passStart)) renameIndex(index, notices, oldPath, newPath);
+    for (const { oldPath, newPath } of renames.slice(passStart)) renameBoardIndex(index, notices, oldPath, newPath);
     scanRenames = undefined;
     const boards = Array.from(index.values(), entry => {
       entry.lastKnownBoard = applyLinkRenames(entry.lastKnownBoard, entry.linkRenames);
-      return issue(structuredClone(entry.lastKnownBoard), entry.lastKnownBoard, entry.file);
+      return lineage.issue(structuredClone(entry.lastKnownBoard), entry.lastKnownBoard, entry.file);
     });
     entries = index;
     protectedPaths = notices;
@@ -664,7 +392,7 @@ export function createObsidianVaultAdapter(
       const linkRenames = entry?.linkRenames ?? [];
       if (entry?.sourceMarkdown === raw) {
         const board = applyLinkRenames(entry.lastKnownBoard, linkRenames);
-        return { changed: false, workspace: singleWorkspace(issue(structuredClone(board), entry.lastKnownBoard)) };
+        return { changed: false, workspace: singleWorkspace(lineage.issue(structuredClone(board), entry.lastKnownBoard)) };
       }
       const parsed = parseDiskBoard(raw, entry);
       invalidate(path);
@@ -694,7 +422,7 @@ export function createObsidianVaultAdapter(
         if (protectedPaths.delete(path)) options.onCorruptBoards?.(getCorruptBoards());
         return true;
       };
-      const workspace = singleWorkspace(issue(board, fresh.lastKnownBoard, file));
+      const workspace = singleWorkspace(lineage.issue(board, fresh.lastKnownBoard, file));
       if (canApply) return { changed: true, workspace, commit };
       return commit() ? { changed: true, workspace } : null;
     });
@@ -792,8 +520,8 @@ export function createObsidianVaultAdapter(
       cacheEntry(file, entry);
       entries.set(board.id, entry);
       deletedEntries.delete(board.id);
-      submissions.delete(board.id);
-      return issue(board, entry.lastKnownBoard);
+      lineage.clearSubmission(board.id);
+      return lineage.issue(board, entry.lastKnownBoard);
     });
   }
 
@@ -861,9 +589,9 @@ export function createObsidianVaultAdapter(
         if (written === next.sourceMarkdown && freshFile.stat?.size === expectedSize) cacheEntry(freshFile, next);
         else invalidate(next.filePath);
       }
-      submissions.delete(id);
+      lineage.clearSubmission(id);
       clearDraft(id, next.filePath);
-      return issue(saved, next.lastKnownBoard);
+      return lineage.issue(saved, next.lastKnownBoard);
     } catch (error) {
       finish?.();
       invalidate(entry.filePath);
@@ -969,41 +697,13 @@ export function createObsidianVaultAdapter(
     });
   }
 
-  function renameIndex(
-    index: Map<string, BoardEntry>, notices: Map<string, CorruptBoardNotice>, oldPath: string, newPath: string,
-  ) {
-    const rewritePath = (candidate: string) => movedPath(candidate, oldPath, newPath);
-    // Preserve the merge baseline. A subscriber may immediately save an older snapshot;
-    // the disk board, its base and the submitted edits all need the same file-identity update.
-    function recordRename(entry: BoardEntry, board: BoardDocument) {
-      entry.filePath = rewritePath(entry.filePath);
-      const current = applyLinkRenames(board, entry.linkRenames);
-      recordLinkRename(current, entry.linkRenames, oldPath, newPath);
-    }
-    for (const entry of index.values()) recordRename(entry, entry.lastKnownBoard);
-    if (index === entries) {
-      if (activeSingleFilePath !== undefined) activeSingleFilePath = rewritePath(activeSingleFilePath);
-      for (const entry of deletedEntries.values()) recordRename(entry, entry.deletedBoard);
-    }
-    const movedNotices: Array<[string, CorruptBoardNotice]> = [];
-    for (const [key, notice] of notices) {
-      const nextPath = rewritePath(key);
-      if (nextPath !== key) {
-        notices.delete(key);
-        movedNotices.push([nextPath, { ...notice, filePath: nextPath }]);
-      }
-    }
-    for (const [nextPath, notice] of movedNotices) {
-      notices.set(nextPath, notice);
-    }
-    if (index === entries && activeSingleFilePath !== undefined && movedNotices.length) {
-      options.onCorruptBoards?.(getCorruptBoards());
-    }
-  }
-
   function applyVaultRename(oldPath: string, newPath: string) {
     scanRenames?.push({ oldPath, newPath });
-    renameIndex(entries, protectedPaths, oldPath, newPath);
+    const movedNotices = renameBoardIndex(entries, protectedPaths, oldPath, newPath, deletedEntries);
+    if (activeSingleFilePath !== undefined) {
+      activeSingleFilePath = movedPath(activeSingleFilePath, oldPath, newPath);
+      if (movedNotices) options.onCorruptBoards?.(getCorruptBoards());
+    }
   }
 
   function setSingleFilePath(nextPath: string) {
@@ -1064,7 +764,7 @@ export function createObsidianVaultAdapter(
       if (draft?.board.id === board.id && !draft.invalidated && (!draft.file || matchesFile(entry, draft.file))) {
         recovered.set(board.id, draft);
         const local = applyLinkRenames(structuredClone(draft.board), entry.linkRenames);
-        return { board: issue(local, draft.base), recovered: true };
+        return { board: lineage.issue(local, draft.base), recovered: true };
       }
       if (entry.linkRenames.length) {
         return { board: applyLinkRenames(board, entry.linkRenames), recovered: false };
@@ -1073,42 +773,27 @@ export function createObsidianVaultAdapter(
     keepPendingDraft(board) {
       const entry = entries.get(board.id);
       if (!entry || !host.pendingDrafts) return;
-      const { base, ancestor } = submissionBase(board, entry);
+      const { base, ancestor } = lineage.submissionBase(board, entry);
       const path = folderPath(entry.filePath);
-      const file = baseFiles.get(ancestor) ?? entry.file;
+      const file = lineage.baseFile(ancestor) ?? entry.file;
       const invalidated = entry.invalidated || (file && !stillAtPath(file, path));
       if (invalidated && host.pendingDrafts.has(path)) return;
       const draft = { board: structuredClone(board), base, file, invalidated };
       host.pendingDrafts.set(path, draft);
       recovered.set(board.id, draft);
     },
-    onSaveSuperseded(submitted) {
-      // Even a draft that replaced all six arrays still descends from this save.
-      const previous = submissions.get(submitted.id);
-      if (previous?.submitted === submitted) previous.superseded = true;
-    },
+    onSaveSuperseded: lineage.onSaveSuperseded,
     saveBoard(board) {
       if (!validateBoardDocument(board, 'vault')) {
         return Promise.reject(new Error('Cannot save storyboard: Board Data failed BoardDocument validation.'));
       }
-      // Edits made while this write is queued can reuse new arrays or rows
-      // from the submission, even when the returned board shares them.
-      const inherited = ancestorOf(board);
-      if (inherited) {
-        issued.set(board, inherited);
-        for (const key of collections) {
-          const rows = board[key];
-          if (!rows || issued.has(rows)) continue;
-          issued.set(rows, inherited);
-          for (const row of rows) if (!issued.has(row)) issued.set(row, inherited);
-        }
-      }
+      const inherited = lineage.inherit(board);
       return withBoard(board.id, async entry => {
         if (!entry && deletedEntries.has(board.id)) throw new Error('Cannot save a deleted board. Restore it first.');
-        const source = inherited && baseFiles.get(inherited);
+        const source = inherited && lineage.baseFile(inherited);
         if (source && (!entry || !matchesFile(entry, source))) throw new Error('Storyboard file changed. Reload before saving.');
         if (!entry) return createFile({ ...board, updatedAt: new Date().toISOString() });
-        const { ancestor, base } = submissionBase(board, entry);
+        const { ancestor, base } = lineage.submissionBase(board, entry);
         const edit = reconcileDeletedPositions(base, board, entry.deletedPositions);
         const saved = await saveBoard(board.id, entry,
           current => mergeBoard(applyLinkRenames(base, entry.linkRenames),
@@ -1116,7 +801,7 @@ export function createObsidianVaultAdapter(
           undefined, edit.positions);
         // Publish inside the queue. The next submission may run before the
         // caller has received this merge or called onSaveSuperseded.
-        submissions.set(board.id, { ancestor, submitted: board, superseded: false });
+        lineage.recordSubmission(board, ancestor);
         return saved;
       });
     },
@@ -1136,14 +821,13 @@ export function createObsidianVaultAdapter(
         await host.trashFile(file);
         invalidate(filePath);
         host.layoutCache?.evict(id);
-        const previous = submissions.get(id);
         deletedEntries.set(id, {
           filePath, userNotes, customFrontmatterLines: customFrontmatter, sourceMarkdown,
-          lastKnownBoard: previous?.superseded ? previous.submitted : entry.lastKnownBoard,
+          lastKnownBoard: lineage.supersededSubmission(id) ?? entry.lastKnownBoard,
           deletedBoard: board, linkRenames: entry.linkRenames,
         });
         entries.delete(id);
-        submissions.delete(id);
+        lineage.clearSubmission(id);
         clearDraft(id, filePath);
       });
     },

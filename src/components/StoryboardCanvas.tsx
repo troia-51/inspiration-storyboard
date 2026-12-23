@@ -1,14 +1,21 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildTooltipProps, TooltipHostProvider, useTooltipHostMode, type TooltipHostMode } from '../api/TooltipHostContext';
 import { DEFAULT_FREE_TEXT_COLOR } from '../core/types';
-import { estimateFreeTextBounds } from '../core/freeText';
 import { roundCoordinate } from '../core/canvasCoordinates';
+import {
+  EMPTY_TEXTS,
+  MIN_SCALE,
+  downsampleStrokePoints,
+  getMeasuredHeight,
+  isCanvasSketchTool,
+  isInteractiveSpaceTarget,
+  isShapeTool,
+  type CardNode,
+} from '../core/canvasSketchHelpers';
 import type { LassoSelectionTarget } from '../core/lassoSelection';
 import type {
   BoardDocument,
   CanvasItem,
-  CanvasNode,
-  CanvasTextItem,
   Connection,
   RedlineStroke,
   SiteConfig,
@@ -16,12 +23,6 @@ import type {
   Verdict,
 } from '../core/types';
 import { BoardLayoutCache } from '../core/storyboardBoardCache';
-import {
-  afterPaint,
-  createFrameCoalescer,
-  shouldCommitHeightPatch,
-  type NodeHeights,
-} from '../core/boardSwitchCache';
 import {
   computeRoutedEdges,
   getConnectionStraightMidpoint,
@@ -32,17 +33,17 @@ import {
 import { findDropParentTarget, isNodePinned, resolveNodeDragPolicy, type NodeDragPolicy } from '../core/reparenting';
 import {
   CURATED_SKETCH_INKS,
-  buildEraserTrailPath,
   buildSketchPath,
   constrainShapeEndpoint,
   deriveStrokeSeed,
   getArrowMidpoint,
-  strokeIntersectsEraserSegment,
   translateStrokePoints,
-  type EraserTrailSample,
 } from '../core/sketchGeometry';
 import type { NoteTarget, ToolMode } from '../core/workspaceOverlay';
 import { CanvasTextLayer, type CanvasTextLayerProps } from './CanvasTextLayer';
+import { useCanvasCamera } from './useCanvasCamera';
+import { useCanvasHeightCache } from './useCanvasHeightCache';
+import { useEraserController } from './useEraserController';
 import type { FreeTextControllerHandle } from './useFreeTextController';
 import { useLassoController } from './useLassoController';
 import { LassoOverlayLayer } from './LassoOverlayLayer';
@@ -50,12 +51,6 @@ import { SourceCard } from './SourceCard';
 import { AINoteView, JudgmentNoteView } from './NoteCard';
 import { NoteContextMenu, type CopiedAINote, type CopiedJudgmentNote, type CopiedNote } from './NoteContextMenu';
 import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
-
-interface Viewport {
-  x: number;
-  y: number;
-  scale: number;
-}
 
 export interface CanvasActions {
   clientToWorld: (clientX: number, clientY: number) => { x: number; y: number } | null;
@@ -131,88 +126,6 @@ interface StoryboardCanvasProps {
   vaultFileExists?: (vaultPath: string) => boolean;
   viewportCenterRef: React.MutableRefObject<{ x: number; y: number }>;
   canvasActionsRef?: React.MutableRefObject<CanvasActions | null>;
-}
-
-const EMPTY_TEXTS: readonly CanvasTextItem[] = [];
-const MIN_SCALE = 0.35;
-const MIN_FIT_SCALE = 0.05;
-const MAX_SCALE = 1.8;
-const MAX_STROKE_POINTS = 1990;
-const BOARD_PAD_TOP = 80;
-const BOARD_PAD_BOTTOM = 96;
-
-function boardContentHeight(height: number) {
-  return Math.max(80, height - BOARD_PAD_TOP - BOARD_PAD_BOTTOM);
-}
-
-type ShapeTool = Exclude<SketchKind, 'freehand'>;
-type CardNode = CanvasNode & { verdict?: Verdict };
-
-function isShapeTool(tool: ToolMode): tool is ShapeTool {
-  return tool === 'ellipse' || tool === 'rect' || tool === 'arrow';
-}
-
-function isCanvasSketchTool(tool: ToolMode): boolean {
-  return tool === 'pen' || isShapeTool(tool) || tool === 'erase';
-}
-
-function sameStrokeContent(a: RedlineStroke, b: RedlineStroke): boolean {
-  if (
-    a.id !== b.id ||
-    (a.kind ?? 'freehand') !== (b.kind ?? 'freehand') ||
-    a.seed !== b.seed ||
-    a.color !== b.color ||
-    a.width !== b.width ||
-    a.points.length !== b.points.length
-  ) {
-    return false;
-  }
-  for (let i = 0; i < a.points.length; i++) {
-    if (a.points[i][0] !== b.points[i][0] || a.points[i][1] !== b.points[i][1]) return false;
-  }
-  return true;
-}
-
-function getMeasuredHeight(map: Record<string, number>, id: string, fallback: number): number {
-  return Object.prototype.hasOwnProperty.call(map, id) ? map[id] : fallback;
-}
-
-function downsampleStrokePoints(points: Array<[number, number]>): Array<[number, number]> {
-  if (points.length <= MAX_STROKE_POINTS) return points;
-  const out: Array<[number, number]> = [points[0]];
-  const innerCount = MAX_STROKE_POINTS - 2;
-  const step = (points.length - 2) / innerCount;
-  for (let i = 1; i <= innerCount; i++) {
-    out.push(points[Math.min(points.length - 2, Math.round(i * step))]);
-  }
-  out.push(points[points.length - 1]);
-  return out;
-}
-
-function isInteractiveSpaceTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  const tag = (el.tagName || '').toUpperCase();
-  if (
-    tag === 'INPUT' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT' ||
-    tag === 'BUTTON' ||
-    tag === 'A' ||
-    tag === 'SUMMARY' ||
-    tag.startsWith('HOSE-') ||
-    Boolean(el.isContentEditable)
-  ) {
-    return true;
-  }
-  if (typeof el.getAttribute === 'function') {
-    const role = el.getAttribute('role');
-    if (role === 'button' || role === 'switch' || role === 'tab' || role === 'link') return true;
-  }
-  if (typeof el.closest === 'function') {
-    return Boolean(el.closest('button, a, input, textarea, select, [role="button"], .sb-toolbar'));
-  }
-  return false;
 }
 
 export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
@@ -296,23 +209,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const [draggingStrokeBend, setDraggingStrokeBend] = useState<{ id: string; mid: [number, number] } | null>(null);
   const [draggingStrokeMove, setDraggingStrokeMove] = useState<Pick<RedlineStroke, 'id' | 'points'> | null>(null);
   const activeStrokeDragCleanupRef = useRef<(() => void) | null>(null);
-  const [viewport, setViewport] = useState<Viewport>({ x: 40, y: 40, scale: 0.78 });
-  const cameraRef = useRef<Viewport>({ x: 40, y: 40, scale: 0.78 });
-  const cameraRafRef = useRef<number | null>(null);
-  const focusRafRef = useRef<number | null>(null);
-  const cameraSyncTimerRef = useRef<number | null>(null);
-  const boardFitTimerRef = useRef<number | null>(null);
   const userTouchedCameraRef = useRef(false);
-  const [stageSize, setStageSize] = useState(openingSize ?? { width: 1280, height: 800 });
-  const stageSizeRef = useRef(stageSize);
-  stageSizeRef.current = stageSize;
   const activeBoardIdRef = useRef(board.id);
   activeBoardIdRef.current = board.id;
   const lastBoardIdRef = useRef<string | null>(null);
   const [localLayoutCache] = useState(() => new BoardLayoutCache());
   const cache = layoutCache ?? localLayoutCache;
-  const { heights: heightCache, heightSignatures, viewports: viewportCache } = cache;
-  const [measurementRevision, resetMeasurements] = React.useReducer((n: number) => n + 1, 0);
   const [activeInk, setActiveInk] = useState<string>(CURATED_SKETCH_INKS[0].hex);
   const [liveStroke, setLiveStroke] = useState<{
     kind: SketchKind;
@@ -320,139 +222,12 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     seed: number;
     color: string;
   } | null>(null);
-  const [pendingEraseIds, setPendingEraseIds] = useState<ReadonlySet<string>>(() => new Set());
-  const pendingEraseIdsRef = useRef<Set<string>>(new Set());
-  const pendingEraseSnapshotsRef = useRef<Map<string, RedlineStroke>>(new Map());
-  const [eraserTrailPath, setEraserTrailPath] = useState('');
-  const eraserTrailRef = useRef<EraserTrailSample[]>([]);
-  const eraserRafRef = useRef<number | null>(null);
   const sketchSeedSeqRef = useRef(0);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [pinnedHintNodeId, setPinnedHintNodeId] = useState<string | null>(null);
   const pinnedHintTimerRef = useRef<number | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const dropTargetIdRef = useRef<string | null>(null);
-  const focusIndexRef = useRef(-1);
-
-  const cancelBoardFitTimer = useCallback(() => {
-    if (boardFitTimerRef.current !== null) {
-      window.clearTimeout(boardFitTimerRef.current);
-      boardFitTimerRef.current = null;
-    }
-  }, []);
-
-  const syncViewportCenter = useCallback(
-    (cam: Viewport) => {
-      const sz = stageSizeRef.current;
-      viewportCenterRef.current = {
-        x: Math.round((sz.width / 2 - cam.x) / cam.scale - 180),
-        y: Math.round((sz.height / 2 - cam.y) / cam.scale - 110),
-      };
-    },
-    [viewportCenterRef],
-  );
-
-  const flushCameraDOM = useCallback(() => {
-    const cam = cameraRef.current;
-    const world = worldRef.current;
-    if (world) {
-      world.style.setProperty?.('--canvas-scale', String(cam.scale));
-      world.style.transform = `translate3d(${cam.x}px, ${cam.y}px, 0) scale(${cam.scale})`;
-    }
-    const grid = gridRef.current;
-    if (grid) {
-      const p = 18 * cam.scale;
-      const gx = (((cam.x % p) + p) % p) - p;
-      const gy = (((cam.y % p) + p) % p) - p;
-      grid.style.transform = `translate3d(${gx}px, ${gy}px, 0) scale(${cam.scale})`;
-    }
-    const zoomBtn = zoomTextRef.current;
-    if (zoomBtn) {
-      zoomBtn.textContent = `${Math.round(cam.scale * 100)}%`;
-    }
-    syncViewportCenter(cam);
-  }, [syncViewportCenter]);
-
-  const cancelFocus = useCallback(() => {
-    if (focusRafRef.current !== null) cancelAnimationFrame(focusRafRef.current);
-    focusRafRef.current = null;
-  }, []);
-
-  const commitCamera = useCallback(
-    (next: Viewport, mode: 'immediate' | 'gesture' | 'focus' | 'opening') => {
-      cancelFocus();
-      cancelBoardFitTimer();
-      if (mode !== 'gesture') {
-        if (cameraRafRef.current !== null) {
-          cancelAnimationFrame(cameraRafRef.current);
-          cameraRafRef.current = null;
-        }
-        if (cameraSyncTimerRef.current !== null) {
-          window.clearTimeout(cameraSyncTimerRef.current);
-          cameraSyncTimerRef.current = null;
-        }
-        if (mode === 'focus' && worldRef.current && window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) {
-          const start = cameraRef.current;
-          const startedAt = performance.now();
-          const animate = (now: number) => {
-            const t = Math.min(1, Math.max(0, (now - startedAt) / 300));
-            const eased = 1 - (1 - t) ** 3;
-            cameraRef.current = {
-              x: start.x + (next.x - start.x) * eased,
-              y: start.y + (next.y - start.y) * eased,
-              scale: start.scale + (next.scale - start.scale) * eased,
-            };
-            flushCameraDOM();
-            if (t < 1) focusRafRef.current = requestAnimationFrame(animate);
-            else {
-              focusRafRef.current = null;
-              setViewport(next);
-            }
-          };
-          focusRafRef.current = requestAnimationFrame(animate);
-          return;
-        }
-      }
-      cameraRef.current = next;
-      syncViewportCenter(next);
-      if (mode !== 'gesture' || !worldRef.current) {
-        flushCameraDOM();
-        if (mode !== 'opening' || !worldRef.current || next.scale < MIN_SCALE) setViewport(next);
-        return;
-      }
-
-      // 120fps GPU-composited gesture path: zero React re-renders during wheel/pan
-      if (cameraRafRef.current === null) {
-        cameraRafRef.current = requestAnimationFrame(() => {
-          cameraRafRef.current = null;
-          flushCameraDOM();
-        });
-      }
-      if (cameraSyncTimerRef.current !== null) {
-        window.clearTimeout(cameraSyncTimerRef.current);
-      }
-      cameraSyncTimerRef.current = window.setTimeout(() => {
-        cameraSyncTimerRef.current = null;
-        setViewport(cameraRef.current);
-      }, 120);
-    },
-    [cancelFocus, cancelBoardFitTimer, flushCameraDOM, syncViewportCenter],
-  );
-
-  useEffect(() => {
-    return () => {
-      cancelFocus();
-      cancelBoardFitTimer();
-      if (cameraRafRef.current !== null) {
-        cancelAnimationFrame(cameraRafRef.current);
-        cameraRafRef.current = null;
-      }
-      if (cameraSyncTimerRef.current !== null) {
-        window.clearTimeout(cameraSyncTimerRef.current);
-        cameraSyncTimerRef.current = null;
-      }
-    };
-  }, [cancelBoardFitTimer, cancelFocus]);
 
   const activeTool = controlledTool ?? internalTool;
   const effectiveTool: ToolMode = spacePanning ? 'pan' : activeTool;
@@ -551,475 +326,24 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     }
   }, [allNodes, pinnedHintNodeId, canQuickEdit, overlayOpen, clearPinnedHint]);
 
-  const nodeSignatures = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const item of board.items) {
-      const vault = item.vaultLink ? [item.vaultLink.path, ...item.tags.slice(0, 3)].join('\0') : '';
-      map.set(
-        item.id,
-        `i:${item.width}\0${item.title}\0${item.description ?? ''}\0${item.notes ?? ''}\0${item.thumbnailAsset ?? ''}\0${item.verdict ?? ''}\0${vault}`,
-      );
-    }
-    for (const note of board.aiNotes) {
-      const b = note.breakdown;
-      const bSig =
-        b.sourceKind === 'x'
-          ? `x\0${b.problem}\0${b.tradeoff}\0${b.agentPattern}\0${b.boundary}\0${b.openQuestion ?? ''}`
-          : b.sourceKind === 'pinterest'
-            ? `p\0${b.layout}\0${b.palette}\0${b.typography}\0${b.whyItWorks}`
-            : b.sourceKind === 'github'
-              ? `g\0${b.purpose}\0${b.replaces}\0${b.whenToUse}\0${b.friction}`
-              : `o\0${b.keyTakeaway}\0${b.tradeoff}\0${b.whenToUse}`;
-      map.set(
-        note.id,
-        `a:${note.width}\0${note.title ?? ''}\0${note.commentary ?? ''}\0${bSig}\0${note.verdict ?? ''}`,
-      );
-    }
-    for (const note of board.judgmentNotes) {
-      map.set(note.id, `j:${note.width}\0${note.text}\0${note.verdict ?? ''}`);
-    }
-    return map;
-  }, [board.items, board.aiNotes, board.judgmentNotes]);
-  const nodeSignaturesRef = useRef(nodeSignatures);
-  nodeSignaturesRef.current = nodeSignatures;
-
-  const getValidCachedHeights = useCallback(
-    (boardId: string, nodes: readonly CanvasNode[], signatures: ReadonlyMap<string, string>): NodeHeights => {
-      const liveIds = nodes.map(n => n.id);
-      const cached = heightCache.get(boardId, liveIds);
-      const sigMap = heightSignatures.get(boardId);
-      if (!sigMap) return cached;
-      let changed = false;
-      const filtered: Record<string, number> = Object.create(null);
-      for (const node of nodes) {
-        if (!Object.hasOwn(cached, node.id)) continue;
-        if (sigMap.get(node.id) === signatures.get(node.id)) {
-          filtered[node.id] = cached[node.id];
-        } else {
-          changed = true;
-          sigMap.delete(node.id);
-        }
-      }
-      if (!changed) return cached;
-      viewportCache.delete(boardId);
-      heightCache.set(boardId, filtered);
-      return heightCache.get(boardId, liveIds);
-    },
-    [heightCache, heightSignatures, viewportCache],
-  );
-
-  const [measuredState, setMeasuredState] = useState<{ boardId: string; heights: NodeHeights }>(() => ({
-    boardId: board.id,
-    heights: getValidCachedHeights(board.id, allNodes, nodeSignatures),
-  }));
-
-  // On a tall single-file board, leave cards strictly below the first frame
-  // for the next commit. Never cull from above: an unmeasured card can be tall.
-  // The opening fit starts at or above the topmost node and cannot zoom out
-  // beyond MIN_SCALE. A saved user camera has its own exact bounds.
-  const [opening, setOpening] = useState(() => {
-    if (!openingSize || allNodes.length < 32) return null;
-    const { width, height } = openingSize;
-    const saved = viewportCache.get(board.id, width, height);
-    const top = allNodes.reduce((y, node) => Math.min(y, node.y), Infinity);
-    const bottom = saved?.userTouched
-      ? (height + BOARD_PAD_TOP - saved.y) / saved.scale
-      : top + height / MIN_SCALE;
-    return allNodes.some(node => node.y > bottom) ? { id: board.id, bottom } : null;
+  // Register cache eviction before the camera's board-switch layout effect reads the viewport.
+  const measurements = useCanvasHeightCache({
+    board, cache, openingSize, overlayOpen, allNodes, allNodesRef,
+    containerRef, activeBoardIdRef, lastBoardIdRef, userTouchedCameraRef,
   });
-  const openingBottom = opening?.id === board.id && !userTouchedCameraRef.current ? opening.bottom : Infinity;
-  useEffect(() => {
-    if (opening) return afterPaint(() => setOpening(null));
-  }, [opening]);
-
-  const measuredHeights: NodeHeights = useMemo(() => {
-    if (measuredState.boardId !== board.id) {
-      return getValidCachedHeights(board.id, allNodes, nodeSignatures);
-    }
-    const sigMap = heightSignatures.get(board.id);
-    if (!sigMap) return measuredState.heights;
-    const liveSet = new Set(allNodes.map(n => n.id));
-    let pruned: Record<string, number> | null = null;
-    for (const id of Object.keys(measuredState.heights)) {
-      if (!liveSet.has(id)) {
-        pruned ??= Object.assign(Object.create(null), measuredState.heights);
-        delete pruned![id];
-      }
-    }
-    for (const node of allNodes) {
-      const prevSig = sigMap.get(node.id);
-      if (overlayOpen && prevSig?.startsWith(`j:${node.width}\0`)) continue;
-      if (Object.hasOwn(measuredState.heights, node.id) && prevSig !== nodeSignatures.get(node.id)) {
-        pruned ??= Object.assign(Object.create(null), measuredState.heights);
-        delete pruned![node.id];
-      }
-    }
-    return pruned ?? measuredState.heights;
-  }, [measuredState, board.id, allNodes, nodeSignatures, getValidCachedHeights, overlayOpen]);
-
-  // React keys the wrappers within three separate layers. Coordinates and
-  // content can change without replacing any of those DOM elements.
-  const nodeIdKey = useMemo(
-    () => [board.items, board.aiNotes, board.judgmentNotes]
-      .map(layer => layer.map(node => node.id).join(',')).join('|'),
-    [board.items, board.aiNotes, board.judgmentNotes],
-  );
-
-  // Re-measure any node whose content/width signature changed before paint so
-  // equal-height edits never flash back to default estimates and same-length reflows drop stale anchors.
-  useLayoutEffect(() => {
-    const root = containerRef.current;
-    if (!root || typeof root.querySelector !== 'function') return;
-    const sigMap = heightSignatures.get(board.id);
-    if (!sigMap) return;
-    const changedIds: string[] = [];
-    for (const node of allNodesRef.current) {
-      const prevSig = sigMap.get(node.id);
-      if (overlayOpen && prevSig?.startsWith(`j:${node.width}\0`)) continue;
-      const liveSig = nodeSignatures.get(node.id);
-      if (prevSig !== undefined && prevSig !== liveSig) {
-        changedIds.push(node.id);
-      }
-    }
-    if (changedIds.length === 0) return;
-    const patch: Record<string, number> = Object.create(null);
-    const liveIds = allNodesRef.current.map(n => n.id);
-    for (const id of changedIds) {
-      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape(id)
-        : id.replace(/["\\]/g, '\\$&');
-      const el = root.querySelector<HTMLElement>(`[data-node-wrapper="${escaped}"]`);
-      if (el) {
-        patch[id] = el.offsetHeight || 220;
-        const liveSig = nodeSignatures.get(id);
-        if (liveSig !== undefined) sigMap.set(id, liveSig);
-      } else {
-        sigMap.delete(id);
-      }
-    }
-    const snapshot = heightCache.merge(board.id, patch, liveIds);
-    setMeasuredState({ boardId: board.id, heights: snapshot });
-  }, [board.id, nodeSignatures, heightCache, heightSignatures, overlayOpen]);
-
-  useEffect(() => {
-    const root = containerRef.current;
-    // A partial snapshot must never replace the full cached geometry.
-    if (!root || openingBottom !== Infinity) return;
-    const liveIds = [
-      ...board.items.map(n => n.id),
-      ...board.aiNotes.map(n => n.id),
-      ...board.judgmentNotes.map(n => n.id),
-    ];
-    // Retain even 1px changes locally; coalesce bursty ResizeObserver callbacks per frame.
-    let latest: NodeHeights | undefined = getValidCachedHeights(board.id, allNodesRef.current, nodeSignaturesRef.current);
-    if (Object.keys(latest).length === 0) latest = undefined;
-    const dirtyEls = new Set<HTMLElement>();
-    let pendingFull = false;
-
-    const runMeasure = (full: boolean) => {
-      if (!liveIds.length || activeBoardIdRef.current !== board.id) return;
-      // After an external invalidation the current pane may still have edits.
-      // Keep its connections measured without publishing stale geometry.
-      const shared = lastBoardIdRef.current === board.id;
-      const heights: Record<string, number> = Object.create(null);
-      const read = (el: HTMLElement) => {
-        const id = el.dataset.nodeWrapper;
-        if (id) heights[id] = el.offsetHeight || 220;
-      };
-      const partial = shared && !full && latest !== undefined && dirtyEls.size > 0;
-      if (partial) {
-        dirtyEls.forEach(read);
-      } else {
-        root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(read);
-      }
-      dirtyEls.clear();
-      pendingFull = false;
-      const keys = Object.keys(heights);
-      if (!shared) {
-        setMeasuredState(prev => shouldCommitHeightPatch(prev.heights, heights, false, 2)
-          ? { boardId: board.id, heights } : prev);
-        return;
-      }
-      if (keys.length === 0) {
-        if (!partial) {
-          heightCache.set(board.id, heights);
-          heightSignatures.delete(board.id);
-          latest = undefined;
-          setMeasuredState(prev =>
-            prev.boardId !== board.id || shouldCommitHeightPatch(prev.heights, heights, false, 2)
-              ? { boardId: board.id, heights: Object.create(null) }
-              : prev,
-          );
-        }
-        return;
-      }
-      if (partial && keys.every(id => heights[id] === latest?.[id])) return;
-      let sigMap = heightSignatures.get(board.id);
-      if (!partial || !sigMap) {
-        sigMap = new Map<string, string>();
-        heightSignatures.set(board.id, sigMap);
-      }
-      const liveSigs = nodeSignaturesRef.current;
-      for (const id of keys) {
-        const sig = liveSigs.get(id);
-        if (sig !== undefined) sigMap.set(id, sig);
-      }
-      const snapshot = partial
-        ? heightCache.merge(board.id, heights, liveIds)
-        : (() => {
-            heightCache.set(board.id, heights);
-            return heightCache.get(board.id, liveIds);
-          })();
-      latest = snapshot;
-      setMeasuredState(prev =>
-        prev.boardId !== board.id || shouldCommitHeightPatch(prev.heights, heights, partial, 2)
-          ? { boardId: board.id, heights: snapshot }
-          : prev,
-      );
-    };
-
-    const scheduleRaf = typeof requestAnimationFrame === 'function'
-      ? requestAnimationFrame
-      : (cb: () => void) => window.setTimeout(cb, 0);
-    const cancelRaf = typeof cancelAnimationFrame === 'function'
-      ? cancelAnimationFrame
-      : (id: number) => window.clearTimeout(id);
-    const coalescer = createFrameCoalescer(scheduleRaf, cancelRaf);
-
-    const scheduleFull = () => {
-      pendingFull = true;
-      coalescer.schedule(() => runMeasure(true));
-    };
-
-    const timer = window.setTimeout(scheduleFull, 250);
-    const ro = typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(entries => {
-          for (const entry of entries) dirtyEls.add(entry.target as HTMLElement);
-          coalescer.schedule(() => runMeasure(pendingFull));
-        })
-      : null;
-    // Defer wrapper measurement and observation until after the opening paint.
-    const observe = () => {
-      if (ro) root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(el => ro.observe(el));
-    };
-    const cancelInitial = openingSize ? afterPaint(() => {
-      runMeasure(true);
-      observe();
-    }) : undefined;
-    if (!openingSize) {
-      scheduleFull();
-      observe();
-    }
-    return () => {
-      cancelInitial?.();
-      coalescer.cancel();
-      window.clearTimeout(timer);
-      ro?.disconnect();
-    };
-  }, [board.id, nodeIdKey, getValidCachedHeights, heightCache, heightSignatures, measurementRevision, openingBottom, openingSize]);
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const sync = () => {
-      const width = el.clientWidth, height = el.clientHeight;
-      setStageSize(prev => prev.width === width && prev.height === height ? prev : { width, height });
-    };
-    if (!openingSize || typeof ResizeObserver === 'undefined') sync();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(sync);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [openingSize]);
-
-  // Frame the full board cleanly (including ink-only boards with redline strokes)
-  const readLiveHeights = useCallback((): Record<string, number> => {
-    const heights: Record<string, number> = Object.create(null);
-    for (const k in measuredHeights) {
-      if (Object.prototype.hasOwnProperty.call(measuredHeights, k)) {
-        heights[k] = measuredHeights[k];
-      }
-    }
-    const root = containerRef.current;
-    if (root && typeof root.querySelectorAll === 'function') {
-      root.querySelectorAll<HTMLElement>('[data-node-wrapper]').forEach(el => {
-        const id = el.dataset?.nodeWrapper;
-        if (id && el.offsetHeight > 0) {
-          heights[id] = el.offsetHeight;
-        }
-      });
-    }
-    return heights;
-  }, [measuredHeights]);
-
-  const computeBoardViewport = useCallback(
-    (preferEditorialWidth: boolean, heights?: Record<string, number>): Viewport => {
-      const el = containerRef.current;
-      const strokes = board.strokes ?? [];
-      const texts = board.texts ?? [];
-      const emptyBoard = !allNodes.length && !strokes.length && !texts.length;
-      if (!el || emptyBoard) {
-        return { x: 80, y: BOARD_PAD_TOP, scale: 0.85 };
-      }
-      const liveHeights = heights ?? readLiveHeights();
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-      for (const n of allNodes) {
-        const h = getMeasuredHeight(liveHeights, n.id, 260);
-        minX = Math.min(minX, n.x);
-        minY = Math.min(minY, n.y);
-        maxX = Math.max(maxX, n.x + n.width);
-        maxY = Math.max(maxY, n.y + h);
-      }
-      for (const st of strokes) {
-        for (const [px, py] of st.points) {
-          minX = Math.min(minX, px - 12);
-          minY = Math.min(minY, py - 12);
-          maxX = Math.max(maxX, px + 12);
-          maxY = Math.max(maxY, py + 12);
-        }
-      }
-      for (const text of texts) {
-        const box = estimateFreeTextBounds(text);
-        minX = Math.min(minX, box.x);
-        minY = Math.min(minY, box.y);
-        maxX = Math.max(maxX, box.x + box.width);
-        maxY = Math.max(maxY, box.y + box.height);
-      }
-      const padX = 72;
-      const size = preferEditorialWidth && openingSize ? stageSizeRef.current : null;
-      const availW = Math.max(80, (size?.width ?? el.clientWidth) - padX * 2);
-      const availH = boardContentHeight(size?.height ?? el.clientHeight);
-      const bw = Math.max(200, maxX - minX);
-      const bh = Math.max(200, maxY - minY);
-      const fitBoth = Math.min(availW / bw, availH / bh);
-      const minScale = preferEditorialWidth ? MIN_SCALE : MIN_FIT_SCALE;
-      const rawScale = preferEditorialWidth
-        ? Math.min(0.86, Math.max(fitBoth, Math.min(0.78, availW / bw)))
-        : Math.min(0.92, fitBoth);
-      const scale = Math.max(minScale, rawScale);
-      const x = padX + (availW - bw * scale) / 2 - minX * scale;
-      const y = BOARD_PAD_TOP - minY * scale;
-      return { x, y, scale };
-    },
-    [allNodes, board.strokes, board.texts, readLiveHeights, openingSize],
-  );
-
-  const computeFitViewport = useCallback((): Viewport => computeBoardViewport(false), [computeBoardViewport]);
-
-  const fitBoard = useCallback(() => {
-    userTouchedCameraRef.current = true;
-    const next = computeFitViewport();
-    focusIndexRef.current = -1;
-    commitCamera(next, 'immediate');
-  }, [commitCamera, computeFitViewport]);
-
-  const fitBoardOpening = useCallback((heights?: Record<string, number>) => {
-    const next = computeBoardViewport(true, heights);
-    focusIndexRef.current = -1;
-    commitCamera(next, 'opening');
-  }, [commitCamera, computeBoardViewport]);
-  const fitBoardOpeningRef = useRef(fitBoardOpening);
-  fitBoardOpeningRef.current = fitBoardOpening;
-
-  const zoomBy = useCallback(
-    (delta: number) => {
-      userTouchedCameraRef.current = true;
-      focusIndexRef.current = -1;
-      const prev = cameraRef.current;
-      const nextScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Number((prev.scale + delta).toFixed(2))));
-      const cx = stageSizeRef.current.width / 2;
-      const cy = stageSizeRef.current.height / 2;
-      const ratio = nextScale / prev.scale;
-      commitCamera(
-        {
-          scale: nextScale,
-          x: cx - (cx - prev.x) * ratio,
-          y: cy - (cy - prev.y) * ratio,
-        },
-        'immediate',
-      );
-    },
-    [commitCamera],
-  );
-
-  const centerOnNode = useCallback(
-    (target: CanvasNode, locate = false) => {
-      const liveHeights = readLiveHeights();
-      const h = getMeasuredHeight(liveHeights, target.id, 320);
-      const availW = Math.max(280, stageSizeRef.current.width - 120);
-      const availH = boardContentHeight(stageSizeRef.current.height);
-      const scale = Math.max(
-        MIN_FIT_SCALE,
-        Math.min(locate ? MAX_SCALE : 0.92, availW / Math.max(1, target.width), availH / Math.max(1, h)),
-      );
-      commitCamera(
-        {
-          scale,
-          x: stageSizeRef.current.width / 2 - (target.x + target.width / 2) * scale,
-          y: BOARD_PAD_TOP + (availH - h * scale) / 2 - target.y * scale,
-        },
-        locate ? 'focus' : 'immediate',
-      );
-    },
-    [commitCamera, readLiveHeights],
-  );
-
-  const focusNode = useCallback(
-    (nodeId: string) => {
-      const target = allNodes.find(n => n.id === nodeId);
-      if (!target) return;
-      userTouchedCameraRef.current = true;
-      focusIndexRef.current = -1;
-      centerOnNode(target, true);
-    },
-    [allNodes, centerOnNode],
-  );
-
-  // Icon #5 / F key: Fit board first; if already fitted within 5%, step smoothly through cards chapter-by-chapter
-  const focusFrame = useCallback(
-    (direction: 1 | -1 = 1) => {
-      userTouchedCameraRef.current = true;
-      if (board.items.length === 0) {
-        fitBoard();
-        return;
-      }
-      const fitted = computeFitViewport();
-      const cur = cameraRef.current;
-      const closeToFit =
-        Math.abs(cur.scale - fitted.scale) <= 0.05 &&
-        Math.hypot(cur.x - fitted.x, cur.y - fitted.y) <= 48;
-
-      if (!closeToFit && focusIndexRef.current === -1) {
-        fitBoard();
-        return;
-      }
-
-      const len = board.items.length;
-      const nextIdx =
-        focusIndexRef.current === -1
-          ? direction > 0
-            ? 0
-            : len - 1
-          : (focusIndexRef.current + direction + len) % len;
-      focusIndexRef.current = nextIdx;
-      centerOnNode(board.items[nextIdx]);
-    },
-    [board.items, centerOnNode, computeFitViewport, fitBoard],
-  );
+  const { measuredHeights, openingBottom, nodeIdKey, evictBoardCache } = measurements;
+  const {
+    viewport, cameraRef, stageSize, focusIndexRef,
+    cancelBoardFitTimer, cancelFocus, commitCamera, fitBoard, zoomBy, focusNode, focusFrame,
+    clientToWorldExact, clientToWorld, clientToLocal,
+  } = useCanvasCamera({
+    board, allNodes, allNodesRef, openingSize, inboxOpen, viewportCache: cache.viewports,
+    containerRef, worldRef, gridRef, zoomTextRef, viewportCenterRef,
+    lastBoardIdRef, userTouchedCameraRef, measurements,
+  });
 
   const cancelEraserDragRef = useRef<() => boolean>(() => false);
   const abortActiveGesturesRef = useRef<() => void>(() => {});
-
-  const clientToWorldExact = useCallback((clientX: number, clientY: number): [number, number] => {
-    const rect = containerRef.current?.getBoundingClientRect();
-    const lx = clientX - (rect?.left ?? 0);
-    const ly = clientY - (rect?.top ?? 0);
-    const vp = cameraRef.current;
-    return [(lx - vp.x) / vp.scale, (ly - vp.y) / vp.scale];
-  }, []);
 
   // Unified node bounding boxes and explicit paint order for shared-trunk routing and drop-onto-parent detection
   const { nodeBoxes: baseNodeBoxes, paintOrder } = useMemo(() => {
@@ -1066,14 +390,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   });
   const { clearSelection: cancelLassoSelection, abortGesture: abortLassoGesture, liveBatchDelta } = lasso;
 
-  const evictBoardCache = useCallback((targetBoardId: string) => {
-    cache.evict(targetBoardId);
-    if (activeBoardIdRef.current === targetBoardId) resetMeasurements();
-    setMeasuredState(prev =>
-      prev.boardId === targetBoardId ? { boardId: targetBoardId, heights: Object.create(null) } : prev,
-    );
-  }, [cache]);
-
   useEffect(() => {
     if (!canvasActionsRef) return;
     canvasActionsRef.current = {
@@ -1097,136 +413,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       canvasActionsRef.current = null;
     };
   }, [canvasActionsRef, clientToWorldExact, fitBoard, zoomBy, focusFrame, focusNode, evictBoardCache, cancelLassoSelection]);
-
-  const emptyBoard = !allNodes.length && !board.strokes?.length;
-  useLayoutEffect(() => {
-    if (emptyBoard) {
-      cache.evict(board.id);
-      setMeasuredState(prev => Object.keys(prev.heights).length
-        ? { boardId: board.id, heights: Object.create(null) } : prev);
-    }
-    lastBoardIdRef.current = emptyBoard ? null : board.id;
-    return cache.onEvict(id => {
-      if (id === undefined || id === board.id) lastBoardIdRef.current = null;
-    });
-  }, [board.id, cache, emptyBoard, measurementRevision]);
-
-  // Apply the opening frame (or instant cached viewport) before first paint when switching boards.
-  useLayoutEffect(() => {
-    const el = containerRef.current;
-    const cachedHeights = getValidCachedHeights(board.id, allNodesRef.current, nodeSignaturesRef.current);
-    setMeasuredState(prev => prev.boardId === board.id && prev.heights === cachedHeights
-      ? prev : { boardId: board.id, heights: cachedHeights });
-
-    const width = openingSize ? stageSizeRef.current.width : el?.clientWidth ?? 0;
-    const height = openingSize ? stageSizeRef.current.height : el?.clientHeight ?? 0;
-    const cachedViewport = width > 0 && height > 0 ? viewportCache.get(board.id, width, height) : undefined;
-
-    cancelBoardFitTimer();
-    if (cachedViewport && cachedViewport.userTouched) {
-      userTouchedCameraRef.current = true;
-      focusIndexRef.current = -1;
-      commitCamera(
-        { x: cachedViewport.x, y: cachedViewport.y, scale: cachedViewport.scale },
-        'opening',
-      );
-    } else {
-      userTouchedCameraRef.current = false;
-      fitBoardOpeningRef.current(cachedHeights);
-      if (!cachedViewport) {
-        boardFitTimerRef.current = window.setTimeout(() => {
-          boardFitTimerRef.current = null;
-          if (!userTouchedCameraRef.current) {
-            fitBoardOpeningRef.current(getValidCachedHeights(board.id, allNodesRef.current, nodeSignaturesRef.current));
-          }
-        }, 70);
-      }
-    }
-    return () => {
-      cancelBoardFitTimer();
-      if (lastBoardIdRef.current !== board.id || !el || el.clientWidth <= 0 || el.clientHeight <= 0) return;
-      viewportCache.set(board.id, {
-        ...cameraRef.current, userTouched: userTouchedCameraRef.current,
-        stageWidth: el.clientWidth, stageHeight: el.clientHeight,
-      });
-    };
-  }, [board.id, viewportCache, getValidCachedHeights, cancelBoardFitTimer, commitCamera, measurementRevision, openingSize]);
-
-  // Keep the chosen viewport still when a newly placed card or its image first gets measured.
-  useLayoutEffect(() => {
-    if (!inboxOpen) return;
-    cancelFocus();
-    userTouchedCameraRef.current = true;
-    focusIndexRef.current = -1;
-  }, [board.id, inboxOpen, cancelFocus]);
-
-  // Refine the opening estimates as actual card, image and font sizes arrive.
-  useEffect(() => {
-    if (measuredState.boardId === board.id && !userTouchedCameraRef.current && Object.keys(measuredState.heights).length) {
-      fitBoardOpeningRef.current(measuredState.heights);
-    }
-  }, [board.id, measuredState]);
-
-  useEffect(() => {
-    if (focusIndexRef.current >= 0 && focusIndexRef.current < board.items.length) {
-      centerOnNode(board.items[focusIndexRef.current]);
-    } else {
-      flushCameraDOM();
-    }
-  }, [stageSize, board.items, centerOnNode, flushCameraDOM]);
-
-  // Attach native non-passive wheel listener for silky 120fps trackpad pan & pinch-zoom
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof el.addEventListener !== 'function') return;
-    const onNativeWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      userTouchedCameraRef.current = true;
-      focusIndexRef.current = -1;
-      const lineHeight = 16;
-      const dx =
-        e.deltaMode === 1
-          ? e.deltaX * lineHeight
-          : e.deltaMode === 2
-            ? e.deltaX * (el.clientWidth || stageSizeRef.current.width)
-            : e.deltaX;
-      const dy =
-        e.deltaMode === 1
-          ? e.deltaY * lineHeight
-          : e.deltaMode === 2
-            ? e.deltaY * (el.clientHeight || stageSizeRef.current.height)
-            : e.deltaY;
-      const prev = cameraRef.current;
-      if (e.ctrlKey || e.metaKey) {
-        const rect = el.getBoundingClientRect();
-        const cx = e.clientX - rect.left;
-        const cy = e.clientY - rect.top;
-        const clampedDelta = Math.max(-120, Math.min(120, dy));
-        const factor = Math.exp(-clampedDelta * 0.0065);
-        const nextScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, prev.scale * factor));
-        const ratio = nextScale / prev.scale;
-        commitCamera(
-          {
-            scale: nextScale,
-            x: cx - (cx - prev.x) * ratio,
-            y: cy - (cy - prev.y) * ratio,
-          },
-          'gesture',
-        );
-      } else {
-        commitCamera(
-          {
-            scale: prev.scale,
-            x: prev.x - dx,
-            y: prev.y - dy,
-          },
-          'gesture',
-        );
-      }
-    };
-    el.addEventListener('wheel', onNativeWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onNativeWheel);
-  }, [commitCamera]);
 
   const panState = useRef<{
     active: boolean;
@@ -1253,77 +439,21 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     points: Array<[number, number]>;
   } | null>(null);
 
-  const eraserState = useRef<{
-    pointerId: number;
-    boardId: string;
-    lastWorld: [number, number];
-  } | null>(null);
-
-  const strokesRef = useRef(board.strokes ?? []);
-  strokesRef.current = board.strokes ?? [];
-
-  const stopEraserTrailLoop = useCallback(() => {
-    if (eraserRafRef.current !== null) {
-      window.cancelAnimationFrame(eraserRafRef.current);
-      eraserRafRef.current = null;
+  const releaseStageCapture = useCallback((pointerId: number | null) => {
+    if (pointerId === null) return;
+    try {
+      containerRef.current?.releasePointerCapture?.(pointerId);
+    } catch {
+      // Ignore if capture was already released or unavailable in synthetic tests
     }
   }, []);
 
-  const clearPendingErase = useCallback(() => {
-    pendingEraseSnapshotsRef.current.clear();
-    if (pendingEraseIdsRef.current.size > 0) {
-      pendingEraseIdsRef.current = new Set();
-      setPendingEraseIds(new Set());
-    }
-  }, []);
-
-  // Reconcile pending erase marks if board.strokes changes externally (e.g. Undo or another tab)
-  useEffect(() => {
-    if (pendingEraseIdsRef.current.size === 0) return;
-    const liveById = new Map<string, RedlineStroke>();
-    for (const st of board.strokes ?? []) liveById.set(st.id, st);
-    let changed = false;
-    const next = new Set(pendingEraseIdsRef.current);
-    for (const id of pendingEraseIdsRef.current) {
-      const live = liveById.get(id);
-      const snap = pendingEraseSnapshotsRef.current.get(id);
-      if (!live || !snap || !sameStrokeContent(live, snap)) {
-        next.delete(id);
-        pendingEraseSnapshotsRef.current.delete(id);
-        changed = true;
-      }
-    }
-    if (changed) {
-      pendingEraseIdsRef.current = next;
-      setPendingEraseIds(next);
-    }
-  }, [board.strokes]);
-
-  const scheduleEraserTrailDecay = useCallback(() => {
-    if (typeof window === 'undefined' || eraserRafRef.current !== null) return;
-    const tick = () => {
-      const now = performance.now();
-      const nextPath = buildEraserTrailPath(eraserTrailRef.current, now, {
-        decayTimeMs: 220,
-        decayLength: 14,
-        baseRadius: 5.5,
-      });
-      setEraserTrailPath(nextPath);
-      eraserTrailRef.current = eraserTrailRef.current.filter(s => now - s.time < 220);
-      if (eraserTrailRef.current.length > 0) {
-        eraserRafRef.current = window.requestAnimationFrame(tick);
-      } else {
-        eraserRafRef.current = null;
-      }
-    };
-    eraserRafRef.current = window.requestAnimationFrame(tick);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      stopEraserTrailLoop();
-    };
-  }, [stopEraserTrailLoop]);
+  const {
+    pendingEraseIds, eraserTrailPath, beginEraserDrag, moveEraserDrag, finishEraserDrag,
+    cancelEraserPointer, cancelEraserDrag, abortEraser,
+  } = useEraserController({
+    board, effectiveTool, cameraRef, clientToWorldExact, clientToLocal, releaseStageCapture, onDeleteStrokes,
+  });
 
   // Drag individual node in local edit mode
   const dragNodeRef = useRef<NodeDragPolicy & {
@@ -1364,27 +494,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     };
   }, [cancelActiveNodeDrag]);
 
-  const releaseStageCapture = useCallback((pointerId: number | null) => {
-    if (pointerId === null) return;
-    try {
-      containerRef.current?.releasePointerCapture?.(pointerId);
-    } catch {
-      // Ignore if capture was already released or unavailable in synthetic tests
-    }
-  }, []);
-
-  const cancelEraserDrag = useCallback((): boolean => {
-    if (!eraserState.current) return false;
-    const pid = eraserState.current.pointerId;
-    eraserState.current = null;
-    releaseStageCapture(pid);
-    clearPendingErase();
-    eraserTrailRef.current = [];
-    setEraserTrailPath('');
-    stopEraserTrailLoop();
-    return true;
-  }, [clearPendingErase, releaseStageCapture, stopEraserTrailLoop]);
-
   const abortStageGestures = useCallback(() => {
     abortLassoGesture();
     freeTextRef.current?.abortGesture();
@@ -1395,21 +504,14 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       penState.current = null;
       setLiveStroke(null);
     }
-    if (eraserState.current) {
-      releaseStageCapture(eraserState.current.pointerId);
-      eraserState.current = null;
-    }
-    clearPendingErase();
-    eraserTrailRef.current = [];
-    setEraserTrailPath('');
-    stopEraserTrailLoop();
+    abortEraser();
     if (panState.current.active) {
       releaseStageCapture(panState.current.pointerId);
     }
     panState.current.active = false;
     panState.current.pointerId = null;
     cancelActiveNodeDrag();
-  }, [abortLassoGesture, cancelActiveNodeDrag, clearPendingErase, releaseStageCapture, stopEraserTrailLoop]);
+  }, [abortEraser, abortLassoGesture, cancelActiveNodeDrag, releaseStageCapture]);
 
   cancelEraserDragRef.current = cancelEraserDrag;
   abortActiveGesturesRef.current = abortStageGestures;
@@ -1424,47 +526,6 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     abortStageGestures();
     if (overlayOpen) suppressClickRef.current = false;
   }, [effectiveTool, board.id, overlayOpen, abortStageGestures]);
-
-  const clientToWorld = (clientX: number, clientY: number): [number, number] => {
-    const [wx, wy] = clientToWorldExact(clientX, clientY);
-    return [Math.round(wx), Math.round(wy)];
-  };
-
-  const clientToLocal = (clientX: number, clientY: number): [number, number] => {
-    const rect = containerRef.current?.getBoundingClientRect();
-    return [clientX - (rect?.left ?? 0), clientY - (rect?.top ?? 0)];
-  };
-
-  const applyEraserSegment = (
-    segStart: readonly [number, number],
-    segEnd: readonly [number, number],
-    restoreMode: boolean,
-  ) => {
-    const strokes = strokesRef.current;
-    if (strokes.length === 0) return;
-    let changed = false;
-    const next = new Set(pendingEraseIdsRef.current);
-    const scale = cameraRef.current.scale;
-    for (const st of strokes) {
-      if (!strokeIntersectsEraserSegment(st, segStart, segEnd, scale)) continue;
-      if (restoreMode) {
-        if (next.delete(st.id)) {
-          pendingEraseSnapshotsRef.current.delete(st.id);
-          changed = true;
-        }
-      } else {
-        if (!next.has(st.id)) {
-          next.add(st.id);
-          pendingEraseSnapshotsRef.current.set(st.id, st);
-          changed = true;
-        }
-      }
-    }
-    if (changed) {
-      pendingEraseIdsRef.current = next;
-      setPendingEraseIds(next);
-    }
-  };
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     cancelFocus();
@@ -1504,14 +565,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     }
 
     if (effectiveTool === 'erase' && editable) {
-      if (eraserState.current) return;
-      e.currentTarget.setPointerCapture?.(e.pointerId);
-      const worldPt = clientToWorldExact(e.clientX, e.clientY);
-      const [lx, ly] = clientToLocal(e.clientX, e.clientY);
-      eraserState.current = { pointerId: e.pointerId, boardId: board.id, lastWorld: worldPt };
-      eraserTrailRef.current = [{ x: lx, y: ly, time: performance.now() }];
-      applyEraserSegment(worldPt, worldPt, Boolean(e.altKey));
-      scheduleEraserTrailDecay();
+      beginEraserDrag(e);
       return;
     }
 
@@ -1557,31 +611,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (eraserState.current) {
-      if (e.pointerId !== eraserState.current.pointerId) return;
-      if (effectiveTool !== 'erase' || eraserState.current.boardId !== board.id) {
-        abortStageGestures();
-        return;
-      }
-      const worldPt = clientToWorldExact(e.clientX, e.clientY);
-      const [lx, ly] = clientToLocal(e.clientX, e.clientY);
-      applyEraserSegment(eraserState.current.lastWorld, worldPt, Boolean(e.altKey));
-      eraserState.current.lastWorld = worldPt;
-      const now = performance.now();
-      eraserTrailRef.current.push({ x: lx, y: ly, time: now });
-      if (eraserTrailRef.current.length > 24) {
-        eraserTrailRef.current = eraserTrailRef.current.slice(-24);
-      }
-      setEraserTrailPath(
-        buildEraserTrailPath(eraserTrailRef.current, now, {
-          decayTimeMs: 220,
-          decayLength: 14,
-          baseRadius: 5.5,
-        }),
-      );
-      scheduleEraserTrailDecay();
-      return;
-    }
+    if (moveEraserDrag(e, abortStageGestures)) return;
 
     if (penState.current) {
       if (e.pointerId !== penState.current.pointerId) return;
@@ -1636,20 +666,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   };
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (eraserState.current) {
-      if (e.pointerId !== eraserState.current.pointerId) return;
-      const { boardId, lastWorld } = eraserState.current;
-      const endWorld = clientToWorldExact(e.clientX, e.clientY);
-      applyEraserSegment(lastWorld, endWorld, Boolean(e.altKey));
-      const toDelete = [...pendingEraseIdsRef.current];
-      eraserState.current = null;
-      clearPendingErase();
-      if (effectiveTool === 'erase' && boardId === board.id && toDelete.length > 0) {
-        onDeleteStrokes?.(toDelete);
-      }
-      scheduleEraserTrailDecay();
-      return;
-    }
+    if (finishEraserDrag(e)) return;
 
     if (penState.current) {
       if (e.pointerId !== penState.current.pointerId) return;
@@ -1714,13 +731,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   };
 
   const handleStagePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (eraserState.current && (e.pointerId === undefined || e.pointerId === eraserState.current.pointerId)) {
-      eraserState.current = null;
-      clearPendingErase();
-      eraserTrailRef.current = [];
-      setEraserTrailPath('');
-      stopEraserTrailLoop();
-    }
+    cancelEraserPointer(e.pointerId);
     if (penState.current && (e.pointerId === undefined || e.pointerId === penState.current.pointerId)) {
       penState.current = null;
       setLiveStroke(null);
