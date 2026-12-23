@@ -12,7 +12,9 @@ import { App } from '../src/App';
 import * as client from '../src/api/client';
 import { StoryboardCanvas } from '../src/components/StoryboardCanvas';
 import { CanvasEdgesLayer } from '../src/components/canvas/CanvasEdgesLayer';
-import { CanvasNodesLayer } from '../src/components/canvas/CanvasNodesLayer';
+import {
+  CanvasNodesLayer, MemoSourceNode, MemoAINoteNode, MemoJudgmentNoteNode,
+} from '../src/components/canvas/CanvasNodesLayer';
 import { CanvasStrokesLayer } from '../src/components/canvas/CanvasStrokesLayer';
 import { CanvasToolbar } from '../src/components/canvas/CanvasToolbar';
 import { WavyHoseNav } from '../src/components/WavyHoseNav';
@@ -75,14 +77,17 @@ async function mount<P extends object>(
   const inline = new Set<ReactElement['type']>([...canvasLayers, BoardContextMenu, ...Object.values(sheets)]);
   const nested = new Set<ReactElement['type']>([
     CardActionShell, WavyHoseNav, WorkspaceTitleEditor, StarChorusRating, ImageLightbox,
+    MemoSourceNode, MemoAINoteNode, MemoJudgmentNoteNode,
   ]);
   let elements: ReactElement[] = [];
   const subtrees = new WeakMap<ReactElement, ReactElement[]>();
-  function renderComponent(el: ReactElement) {
+  function renderFunction(el: ReactElement) {
     type Render = FC<Record<string, unknown>>;
     const component = el.type as Render | { type: Render };
-    const fn = typeof component === 'function' ? component : component.type; // React.memo sheets
-    return fn(el.props as Record<string, unknown>) as ReactNode;
+    return typeof component === 'function' ? component : component.type;
+  }
+  function renderComponent(el: ReactElement) {
+    return renderFunction(el)(el.props as Record<string, unknown>) as ReactNode;
   }
   function collectInto(target: ReactElement[], node: ReactNode) {
     Children.forEach(node, child => {
@@ -107,9 +112,9 @@ async function mount<P extends object>(
         if (host) Object.assign(ref, { current: host });
       }
     });
-    collectInto(local, el ? renderComponent(el) : Component(props()) as ReactNode);
+    collectInto(local, renderComponent(el ?? createElement(Component, props())));
     return local.filter(child => nested.has(child.type)).map((child, index) =>
-      createElement(SubProbe, { el: child, key: `${(child.type as FC).name}:${child.key ?? index}` }));
+      createElement(SubProbe, { el: child, key: `${renderFunction(child).name}:${child.key ?? index}` }));
   }
   function flatten(nodes: ReactElement[]): ReactElement[] {
     return nodes.flatMap(node => {
@@ -775,7 +780,28 @@ async function mountedCanvas(
       }));
     });
   }
-  return { app, ...view, stage, target, transform, press, point, pointer };
+  // The probes mount App and canvas separately. Read displayed positions from the
+  // rendered wrappers, keeping the actual App props as the only canvas input.
+  function visibleCanvas() {
+    const current = app.canvas();
+    const { board } = current;
+    if (view.all(CanvasNodesLayer)[0]?.board !== board) return current;
+    const positions = new Map<string, { x: number; y: number }>();
+    for (const div of view.all('div')) {
+      const id = (div as { 'data-node-wrapper'?: string })['data-node-wrapper'];
+      if (id && typeof div.style?.left === 'number' && typeof div.style.top === 'number') {
+        positions.set(id, { x: div.style.left, y: div.style.top });
+      }
+    }
+    function displayed<T extends { id: string }>(node: T) {
+      return { ...node, ...positions.get(node.id) };
+    }
+    return { ...current, board: {
+      ...board, items: board.items.map(displayed), aiNotes: board.aiNotes.map(displayed),
+      judgmentNotes: board.judgmentNotes.map(displayed),
+    } };
+  }
+  return { app: { ...app, canvas: visibleCanvas }, ...view, stage, target, transform, press, point, pointer };
 }
 
 describe('stage gestures', () => {

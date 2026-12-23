@@ -29,7 +29,7 @@ export interface CanvasToolbarProps {
   onFitBoard: () => void;
 }
 
-export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
+export const CanvasToolbar = React.memo(function CanvasToolbar({
   toolbarLabelId,
   inkGroupLabelId,
   tooltipMode,
@@ -53,7 +53,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
   onToggleInbox,
   onZoomBy,
   onFitBoard,
-}) => {
+}: CanvasToolbarProps) {
   const toolButtonProps = (ariaLabel: string, dataTip: string) =>
     buildTooltipProps(tooltipMode, { ariaLabel, dataTip, position: 'top' });
 
@@ -389,4 +389,4 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
       </div>
     </>
   );
-};
+});

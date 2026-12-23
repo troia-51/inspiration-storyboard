@@ -284,6 +284,56 @@ it('never commits a rollback for a cancelled blocked drag', async () => {
   expect(onOpenNote).not.toHaveBeenCalled();
 });
 
+it.each(['Escape', 'blur'])('rolls back a standalone Alt preview on %s and ignores late release', async reason => {
+  const { onMoveNode, onOpenNote } = await mount();
+  const end = point('target');
+  await pointer(card('judgment'), 'pointerdown', point('judgment'), true);
+  await pointer(window, 'pointermove', end, true);
+  const input = one('.sb-judgment-input') as HTMLTextAreaElement;
+  expect(input.readOnly).toBe(true);
+  expect(input.tabIndex).toBe(-1);
+  await click(card('judgment'));
+  expect(onOpenNote).not.toHaveBeenCalled();
+  const escape = (isComposing = false) => new KeyboardEvent('keydown', {
+    key: 'Escape', isComposing, bubbles: true, cancelable: true,
+  });
+  await dispatch(document.body, escape(true));
+  const sibling = document.body.appendChild(document.createElement('div'));
+  const otherEscape = escape();
+  await dispatch(sibling, otherEscape);
+  sibling.remove();
+  expect(otherEscape.defaultPrevented).toBe(false);
+  expect(wrapper('judgment').style.left).toBe('420px');
+  if (reason === 'blur') await dispatch(window, new Event('blur'));
+  else await dispatch(document.body, escape());
+  expect(wrapper('judgment').style).toMatchObject({ left: '0px', top: '320px' });
+  expect(host.querySelector('.is-dragging')).toBeNull();
+  await pointer(window, 'pointerup', end);
+  expect(onMoveNode.mock.calls).toEqual([
+    ['judgment', 420, 40, false, 'pins'], ['judgment', 0, 320, false, 'pins'],
+  ]);
+});
+
+it('ends the local preview when a node disappears, even if its ID returns before release', async () => {
+  const onMoveNode = vi.fn(), onClearDragPreview = vi.fn();
+  const { show, onReparentNode } = await mount({ onMoveNode, onClearDragPreview });
+  const end = point('source');
+  await pointer(card('target'), 'pointerdown', point('target'));
+  await pointer(window, 'pointermove', end);
+  expect(wrapper('target').style.left).toBe('0px');
+  expect(wrapper('source').classList.contains('is-drop-target')).toBe(true);
+  const initial = board();
+  await show({ ...initial, items: initial.items.slice(0, 1) });
+  expect(host.querySelector('.is-drop-target')).toBeNull();
+  await show(initial);
+  await pointer(window, 'pointermove', end);
+  await pointer(window, 'pointerup', end);
+  expect(wrapper('target').style.left).toBe('420px');
+  expect(onMoveNode.mock.calls).toEqual([['target', 0, 0, false, 'pins']]);
+  expect(onClearDragPreview.mock.calls).toEqual([['target', 'pins']]);
+  expect(onReparentNode).not.toHaveBeenCalled();
+});
+
 it('still focuses the inline textarea on a pinned tap without an inspector', async () => {
   const { onMoveNode } = await mount({ onOpenNote: undefined });
   await blockedDrag('judgment');

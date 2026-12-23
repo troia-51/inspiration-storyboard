@@ -91,6 +91,28 @@ export function applyBatchDeltaToNodeBoxes(
   return boxes;
 }
 
+export interface NodeDragPreview {
+  boardId: string;
+  nodeId: string;
+  x: number;
+  y: number;
+}
+
+export function applyDragPreviewToNodeBoxes(
+  baseNodeBoxes: Record<string, EdgeNodeBox>,
+  boardId: string,
+  preview: NodeDragPreview | null,
+) {
+  if (!preview || preview.boardId !== boardId) return baseNodeBoxes;
+  const { nodeId, x, y } = preview;
+  if (!Object.hasOwn(baseNodeBoxes, nodeId) || !Number.isFinite(x) || !Number.isFinite(y)) return baseNodeBoxes;
+  const box = baseNodeBoxes[nodeId];
+  if (box.x === x && box.y === y) return baseNodeBoxes;
+  const boxes: Record<string, EdgeNodeBox> = Object.assign(Object.create(null), baseNodeBoxes);
+  boxes[nodeId] = { ...box, x, y };
+  return boxes;
+}
+
 export function downsampleStrokePoints(points: Array<[number, number]>): Array<[number, number]> {
   if (points.length <= MAX_STROKE_POINTS) return points;
   const out: Array<[number, number]> = [points[0]];

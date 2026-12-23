@@ -24,7 +24,6 @@ interface WorkspaceBoardsOptions extends Pick<ReturnType<typeof useBoardPersiste
   editable: boolean;
   showPublishState: boolean;
   activeBoard: BoardDocument | null;
-  displayedActiveBoard: BoardDocument | null;
   activeBoardIdRef: RefObject<string | null>;
   setActiveBoardId: (boardId: string) => void;
   onActiveBoardChangeRef: RefObject<((boardId: string) => void) | undefined>;
@@ -33,7 +32,6 @@ interface WorkspaceBoardsOptions extends Pick<ReturnType<typeof useBoardPersiste
   dispatchInteraction: Dispatch<WorkspaceInteractionAction>;
   canvasActionsRef: RefObject<CanvasActions | null>;
   viewportCenterRef: RefObject<{ x: number; y: number }>;
-  clearBoardDragPreview: (boardId?: string) => void;
   undoStackRef: RefObject<WorkspaceUndoEntry[]>;
   redoStackRef: RefObject<BoardRedoEntry[]>;
   bumpUndoVersion: () => void;
@@ -48,8 +46,8 @@ interface WorkspaceBoardsOptions extends Pick<ReturnType<typeof useBoardPersiste
 
 export function useWorkspaceBoards({
   adapter, adapterRef, workspace, workspaceRef, setWorkspace, editable, showPublishState,
-  activeBoard, displayedActiveBoard, activeBoardIdRef, setActiveBoardId, onActiveBoardChangeRef,
-  boardIntentSeqRef, disableHashSync, dispatchInteraction, canvasActionsRef, viewportCenterRef, clearBoardDragPreview,
+  activeBoard, activeBoardIdRef, setActiveBoardId, onActiveBoardChangeRef,
+  boardIntentSeqRef, disableHashSync, dispatchInteraction, canvasActionsRef, viewportCenterRef,
   undoStackRef, redoStackRef, bumpUndoVersion, siteQueueRef, confirmedBoardOrderRef, persistSiteBoardOrder,
   pendingBoardRef, inFlightSaveRef, deletedBoardRef, enqueueBoardOp, withSavedBoard, scheduleBoardSave,
   discardBoardSaves, adoptBoard, mutateBoardById, beginBusyAction, endBusyAction, popToast, setStatusMsg,
@@ -207,7 +205,6 @@ export function useWorkspaceBoards({
       const nextWorkspace: WorkspaceState = { ...current, boards: remaining };
       workspaceRef.current = nextWorkspace;
       setWorkspace(prev => (prev ? { ...prev, boards: prev.boards.filter(b => b.id !== boardId) } : prev));
-      clearBoardDragPreview(boardId);
 
       let deleteIntentSeq = boardIntentSeqRef.current;
       if (deletingActive && nextActive) {
@@ -289,7 +286,7 @@ export function useWorkspaceBoards({
       });
     },
     [
-      adapter, workspaceRef, activeBoardIdRef, boardIntentSeqRef, canvasActionsRef, clearBoardDragPreview,
+      adapter, workspaceRef, activeBoardIdRef, boardIntentSeqRef, canvasActionsRef,
       confirmedBoardOrderRef, undoStackRef, redoStackRef, bumpUndoVersion, setWorkspace, setActiveBoardId,
       dispatchInteraction, disableHashSync, pendingBoardRef, inFlightSaveRef, deletedBoardRef,
       discardBoardSaves, enqueueBoardOp, scheduleBoardSave, persistSiteBoardOrder, setStatusMsg, popToast,
@@ -351,13 +348,12 @@ export function useWorkspaceBoards({
         syncBoardHashIfPresent(target.slug, confirmedBoardOrderRef.current[0] === target.slug);
       }
       activeBoardIdRef.current = target.id;
-      clearBoardDragPreview();
       setActiveBoardId(target.id);
       dispatchInteraction({ type: 'SWITCH_BOARD', boardId: target.id });
     },
     [
       projectGroups, activeBoard, boardIntentSeqRef, disableHashSync, confirmedBoardOrderRef,
-      activeBoardIdRef, clearBoardDragPreview, setActiveBoardId, dispatchInteraction,
+      activeBoardIdRef, setActiveBoardId, dispatchInteraction,
     ],
   );
 
@@ -441,11 +437,11 @@ export function useWorkspaceBoards({
 
   const linkVaultPathsToActiveBoard = useCallback(
     (paths: readonly string[], anchorWorld?: { x: number; y: number }) => {
-      if (!editable || !displayedActiveBoard || paths.length === 0) return;
-      const targetBoardId = displayedActiveBoard.id;
+      if (!editable || !activeBoard || paths.length === 0) return;
+      const targetBoardId = activeBoard.id;
       const basePos =
         anchorWorld ??
-        computeSmartCenterPlacement(viewportCenterRef.current, displayedActiveBoard.items);
+        computeSmartCenterPlacement(viewportCenterRef.current, activeBoard.items);
       let addedCount = 0;
       mutateBoardById(
         targetBoardId,
@@ -470,26 +466,26 @@ export function useWorkspaceBoards({
         popToast(addedCount === 1 ? 'Linked local Vault file!' : `Linked ${addedCount} Vault files!`);
       }
     },
-    [editable, displayedActiveBoard, viewportCenterRef, mutateBoardById, popToast],
+    [editable, activeBoard, viewportCenterRef, mutateBoardById, popToast],
   );
 
   const handlePickVaultFile = useCallback(async () => {
-    if (!adapter.pickVaultFile || !editable || !displayedActiveBoard) return;
+    if (!adapter.pickVaultFile || !editable || !activeBoard) return;
     const chosen = await adapter.pickVaultFile();
     if (chosen) {
       linkVaultPathsToActiveBoard([chosen]);
     }
-  }, [adapter, editable, displayedActiveBoard, linkVaultPathsToActiveBoard]);
+  }, [adapter, editable, activeBoard, linkVaultPathsToActiveBoard]);
 
   const handleDropVaultFiles = useCallback(
     (dataTransfer: DataTransfer | null, worldPos: { x: number; y: number }) => {
-      if (!adapter.resolveDroppedVaultFiles || !editable || !displayedActiveBoard) return;
-      const paths = adapter.resolveDroppedVaultFiles(dataTransfer, displayedActiveBoard.id);
+      if (!adapter.resolveDroppedVaultFiles || !editable || !activeBoard) return;
+      const paths = adapter.resolveDroppedVaultFiles(dataTransfer, activeBoard.id);
       if (paths.length > 0) {
         linkVaultPathsToActiveBoard(paths, worldPos);
       }
     },
-    [adapter, editable, displayedActiveBoard, linkVaultPathsToActiveBoard],
+    [adapter, editable, activeBoard, linkVaultPathsToActiveBoard],
   );
 
   const handleOpenVaultFile = useMemo(() => adapter.openVaultFile?.bind(adapter), [adapter]);
