@@ -686,8 +686,19 @@ describe('Margin and collaborator note actions', () => {
     const initial = setNodeVerdict(makeBoard(), id, 'keep');
     const saved = await mount(initial);
     vi.spyOn(one(card), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 500, 140));
-    expect(one(corner).getAttribute('aria-label')).toBe(id === 'pink' ? 'Delete margin note' : 'Delete collaborator note');
-    expect(one(corner).hasAttribute('data-source-peel')).toBe(false);
+    const button = one(corner);
+    expect(button.localName).toBe('button');
+    expect(button.hasAttribute('data-source-peel')).toBe(false);
+    const labelId = button.getAttribute('aria-labelledby') ?? '';
+    expect(labelId).toMatch(/^\S+$/);
+    const label = one(corner + ' span.sb-sr-only');
+    expect(button.ownerDocument.getElementById(labelId)).toBe(label);
+    expect(label.textContent).toBe(id === 'pink' ? 'Delete margin note' : 'Delete collaborator note');
+    expect(button.querySelector('svg[aria-hidden="true"] path')).not.toBeNull();
+    for (const target of [button, ...button.querySelectorAll('*')]) {
+      expect(target.matches('[aria-label], [title], [data-tip], [data-tooltip-position]')).toBe(false);
+      expect(target.closest('[aria-label]')).toBeNull();
+    }
     expect(one(card + ' .sb-highlight-sticker').textContent).toContain('KEY');
     await pointer(one(corner), 'pointerdown');
     await pointer(window, 'pointerup');
