@@ -1,6 +1,6 @@
 import type { BoardDocument } from './types.ts';
 
-export type ToolMode = 'select' | 'pan' | 'lasso' | 'pen' | 'ellipse' | 'rect' | 'arrow' | 'erase' | 'text' | 'connect';
+export type ToolMode = 'select' | 'pan' | 'lasso' | 'pen' | 'ellipse' | 'rect' | 'arrow' | 'erase' | 'text' | 'connect' | 'connect-dashed';
 
 export interface EvidenceTarget {
   boardId: string;
@@ -74,6 +74,10 @@ export function isEditOnlyTool(tool: ToolMode): boolean {
   return tool !== 'select' && tool !== 'pan';
 }
 
+export function isConnectTool(tool: ToolMode): tool is 'connect' | 'connect-dashed' {
+  return tool === 'connect' || tool === 'connect-dashed';
+}
+
 function showOverlay(state: WorkspaceInteractionState, overlay: OverlaySurface,
   toggle = false): WorkspaceInteractionState {
   return {
@@ -138,11 +142,11 @@ export function workspaceInteractionReducer(state: WorkspaceInteractionState,
       return {
         overlay: { kind: 'none' },
         tool: next,
-        connectFromId: next === 'connect' && tool === 'connect' ? connectFromId : null,
+        connectFromId: isConnectTool(next) && next === tool ? connectFromId : null,
       };
     }
     case 'SET_CONNECT_FROM':
-      if (action.nodeId !== null && (tool !== 'connect' || overlay.kind !== 'none')) return state;
+      if (action.nodeId !== null && (!isConnectTool(tool) || overlay.kind !== 'none')) return state;
       return connectFromId === action.nodeId ? state : { ...state, connectFromId: action.nodeId };
     case 'COMPLETE_CONNECTION':
       return { ...state, tool: 'select', connectFromId: null };
@@ -233,7 +237,7 @@ export function resolveCanvasShortcut(ev: KeyEventLike, ctx: {
   }
   switch (key) {
     case 'p': return { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'pen', editable } };
-    case 'a': return { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'connect', editable } };
+    case 'a': return { kind: 'action', action: { type: 'TOGGLE_TOOL', tool: ev.shiftKey ? 'connect-dashed' : 'connect', editable } };
     case 'i': return { kind: 'action', action: { type: 'TOGGLE_INBOX', editable } };
     default: return null;
   }

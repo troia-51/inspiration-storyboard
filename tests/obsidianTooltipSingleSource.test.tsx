@@ -167,13 +167,13 @@ const webTools: Record<string, string> = {
   'Sketch box': 'Sketch box [R]', 'Sketch arrow': 'Sketch arrow [L]',
   'Text tool': 'Text [T]', Eraser: 'Eraser [E]', 'Undo sketch': 'Undo sketch [⌘Z]',
   'Fit board or step through cards': 'Fit / Step focus [F]', 'Add margin note': 'Add margin note [N]',
-  'Draw curved arrow': 'Connect cards [A]', 'Inbox (1)': 'Inbox (1) [I]',
+  'Draw curved arrow': 'Connect cards [A]', 'Draw dashed arrow': 'Connect cards (dashed) [⇧A]', 'Inbox (1)': 'Inbox (1) [I]',
 };
 
 const shortcutKeys: Record<string, string> = {
   'Select and drag': 'V', 'Pan canvas': 'H', 'Lasso select': 'S', 'Redline pen': 'P', 'Sketch circle': 'O',
   'Sketch box': 'R', 'Sketch arrow': 'L', 'Text tool': 'T', Eraser: 'E',
-  'Fit board or step through cards': 'F', 'Add margin note': 'N', 'Draw curved arrow': 'A', 'Inbox (1)': 'I',
+  'Fit board or step through cards': 'F', 'Add margin note': 'N', 'Draw curved arrow': 'A', 'Draw dashed arrow': '⇧A', 'Inbox (1)': 'I',
 };
 
 function assertWebTooltipSources(root: ParentNode) {

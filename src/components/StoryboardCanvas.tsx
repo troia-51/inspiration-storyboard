@@ -39,7 +39,7 @@ import {
   getArrowMidpoint,
   translateStrokePoints,
 } from '../core/sketchGeometry';
-import type { NoteTarget, ToolMode } from '../core/workspaceOverlay';
+import { isConnectTool, type NoteTarget, type ToolMode } from '../core/workspaceOverlay';
 import { CanvasTextLayer, type CanvasTextLayerProps } from './CanvasTextLayer';
 import { useCanvasCamera } from './useCanvasCamera';
 import { useCanvasHeightCache } from './useCanvasHeightCache';
@@ -94,8 +94,9 @@ interface StoryboardCanvasProps {
     boxes: Readonly<Record<string, EdgeNodeBox>>,
     boardId?: string,
   ) => boolean | void;
-  onAddConnection: (fromId: string, toId: string, label?: string) => void;
+  onAddConnection: (fromId: string, toId: string, label?: string, style?: Connection['style']) => void;
   onUpdateConnectionLabel: (connId: string, label: string, boardId?: string) => void;
+  onUpdateConnectionStyle?: (connId: string, style: 'curved' | 'dashed', boardId?: string) => void;
   onUpdateConnectionBend?: (connId: string, bend?: [number, number], boardId?: string) => void;
   onDeleteConnection: (connId: string) => void;
   onAddJudgmentNote: (x: number, y: number, initial?: Partial<Omit<CopiedJudgmentNote, 'kind'>>) => void;
@@ -152,6 +153,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   onReparentNode,
   onAddConnection,
   onUpdateConnectionLabel,
+  onUpdateConnectionStyle,
   onUpdateConnectionBend,
   onDeleteConnection,
   onAddJudgmentNote,
@@ -247,8 +249,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     (next: ToolMode) => {
       if (onSetTool) onSetTool(next);
       else {
-        setInternalTool(next);
-        if (next !== 'connect') setInternalConnectFrom(null);
+        setInternalTool(prev => {
+          if (!isConnectTool(next) || next !== prev) setInternalConnectFrom(null);
+          return next;
+        });
       }
     },
     [onSetTool],
@@ -820,6 +824,10 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     if (editingStrokeId && !board.strokes?.some(s => s.id === editingStrokeId)) setEditingStrokeId(null);
   }, [board.strokes, selectedStrokeId, editingStrokeId]);
 
+  useEffect(() => {
+    if (selectedEdgeId && !board.connections.some(c => c.id === selectedEdgeId)) setSelectedEdgeId(null);
+  }, [board.connections, selectedEdgeId]);
+
   const beginEdgeEdit = useCallback((edge: Connection) => {
     cancelEdgeEditRef.current = false;
     setSelectedEdgeId(edge.id);
@@ -1052,7 +1060,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     suppressClickRef.current = false;
     if (e.button !== 0 || e.ctrlKey || e.isPrimary === false || overlayOpen) return;
     if (effectiveTool === 'pan' || effectiveTool === 'text' || effectiveTool === 'lasso' || isCanvasSketchTool(effectiveTool)) return;
-    if (effectiveTool === 'connect') {
+    if (isConnectTool(effectiveTool)) {
       e.stopPropagation();
       suppressClickRef.current = true;
       if (!connectFrom) {
@@ -1060,7 +1068,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
       } else if (connectFrom === node.id) {
         setConnectFrom(null);
       } else {
-        onAddConnection(connectFrom, node.id, '');
+        onAddConnection(connectFrom, node.id, '', effectiveTool === 'connect-dashed' ? 'dashed' : 'curved');
         if (onCompleteConnection) onCompleteConnection();
         else {
           setConnectFrom(null);
@@ -1307,7 +1315,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   };
 
   const deleteConnectionProps = buildTooltipProps(tooltipMode, {
-    ariaLabel: 'Delete connection', title: 'Delete connection',
+    ariaLabel: 'Delete connection', title: 'Delete connection', position: 'top',
   });
   const renderEdge = (edge: Connection, index: number) => {
     const routed = sparseRoutes ? sparseRoutes.get(edge.id) : routes[index];
@@ -1315,6 +1323,45 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     const isEditing = edgeEdit?.boardId === board.id && edgeEdit.edgeId === edge.id;
     const isSelected = selectedEdgeId === edge.id;
     const isBending = draggingEdgeBend?.id === edge.id;
+    const isDashed = edge.style === 'dashed';
+    const toggleStyleLabel = isDashed ? 'Switch to solid arrow' : 'Switch to dashed arrow';
+    const styleToggleProps = buildTooltipProps(tooltipMode, {
+      ariaLabel: toggleStyleLabel,
+      title: toggleStyleLabel,
+      position: 'top',
+    });
+    const styleToggleButton = canQuickEdit && onUpdateConnectionStyle && isSelected ? (
+      <button
+        type="button"
+        className={`sb-edge-style-toggle ${isDashed ? 'is-dashed' : ''}`}
+        data-edge-style-toggle={edge.id}
+        data-edge-style={isDashed ? 'dashed' : 'curved'}
+        aria-pressed={isDashed}
+        {...styleToggleProps}
+        onPointerDown={e => e.stopPropagation()}
+        onKeyDown={e => {
+          if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+        }}
+        onClick={e => {
+          e.stopPropagation();
+          onUpdateConnectionStyle(edge.id, isDashed ? 'curved' : 'dashed', board.id);
+        }}
+      >
+        <svg viewBox="0 0 18 12" aria-hidden="true">
+          {isDashed ? (
+            <>
+              <path d="M2 6h12" />
+              <path d="M11 3l3.5 3L11 9" />
+            </>
+          ) : (
+            <>
+              <path d="M2 6h11.5" strokeDasharray="2.6 2.2" />
+              <path d="M11 3l3.5 3L11 9" />
+            </>
+          )}
+        </svg>
+      </button>
+    ) : null;
     // Keep all curves (including bends that cross the screen) in the first
     // frame, but avoid laying out offscreen HTML labels inside SVG.
     const showControls = routed.labelY - 18 <= openingBottom && (Boolean(edge.label) || isEditing || canQuickEdit);
@@ -1416,12 +1463,16 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                   }}
                 >
                   <span aria-label={canQuickEdit ? 'Edit connection label' : undefined}>{edge.label}</span>
+                  {styleToggleButton}
                   {canQuickEdit && (
                     <button
                       type="button"
                       className="sb-edge-del"
                       {...deleteConnectionProps}
                       onPointerDown={e => e.stopPropagation()}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+                      }}
                       onClick={e => {
                         e.stopPropagation();
                         onDeleteConnection(edge.id);
@@ -1431,7 +1482,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                     </button>
                   )}
                 </div>
-              ) : (
+              ) : !isSelected && !isBending ? (
                 <div
                   className="sb-edge-ghost-actions"
                   onPointerDown={e => e.stopPropagation()}
@@ -1445,6 +1496,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                     className="sb-edge-del"
                     {...deleteConnectionProps}
                     onPointerDown={e => e.stopPropagation()}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+                    }}
                     onClick={e => {
                       e.stopPropagation();
                       onDeleteConnection(edge.id);
@@ -1453,7 +1507,35 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                     ×
                   </button>
                 </div>
-              )}
+              ) : null}
+            </div>
+          </foreignObject>
+        )}
+        {showControls && !isEditing && !edge.label && isSelected && !isBending && canQuickEdit && onUpdateConnectionStyle && (
+          <foreignObject x={routed.labelX - 56} y={routed.labelY + 12} width={112} height={28} className="sb-edge-fo">
+            <div className="sb-edge-label-wrap">
+              <div
+                className="sb-edge-selected-capsule"
+                data-edge-actions={edge.id}
+                onPointerDown={e => e.stopPropagation()}
+              >
+                {styleToggleButton}
+                <button
+                  type="button"
+                  className="sb-edge-del"
+                  {...deleteConnectionProps}
+                  onPointerDown={e => e.stopPropagation()}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+                  }}
+                  onClick={e => {
+                    e.stopPropagation();
+                    onDeleteConnection(edge.id);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
             </div>
           </foreignObject>
         )}
@@ -1537,9 +1619,18 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         }}
       />
 
-      {effectiveTool === 'connect' && (
-        <div className="sb-connect-banner" onPointerDown={e => e.stopPropagation()}>
-          {connectFrom ? 'Click a target card to connect (Esc to cancel)' : 'Click a source card, then a target card'}
+      {isConnectTool(effectiveTool) && (
+        <div
+          className={`sb-connect-banner ${effectiveTool === 'connect-dashed' ? 'is-dashed-mode' : ''}`}
+          onPointerDown={e => e.stopPropagation()}
+        >
+          {effectiveTool === 'connect-dashed'
+            ? (connectFrom
+                ? 'Click a target card to connect with dashed arrow (Esc to cancel)'
+                : 'Click a source card, then a target card (dashed)')
+            : (connectFrom
+                ? 'Click a target card to connect (Esc to cancel)'
+                : 'Click a source card, then a target card')}
         </div>
       )}
       {effectiveTool === 'pen' && (
@@ -2093,6 +2184,20 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
                 <path d="M6 18L18 6M10 6h8v8" />
               </svg>
               <span className="sb-tool-key" aria-hidden="true">A</span>
+            </button>
+
+            <button
+              type="button"
+              className={`sb-tool-btn sb-tool-connect-dashed has-shortcut ${effectiveTool === 'connect-dashed' ? 'is-active' : ''}`}
+              {...toolButtonProps('Draw dashed arrow', 'Connect cards (dashed) [⇧A]')}
+              aria-pressed={effectiveTool === 'connect-dashed'}
+              onClick={() => toggleTool('connect-dashed')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5.5 18.5L17.5 6.5" strokeDasharray="3.2 2.8" />
+                <path d="M10.5 6h7.5v7.5" />
+              </svg>
+              <span className="sb-tool-key sb-tool-key-combo" aria-hidden="true">⇧A</span>
             </button>
 
             {onPickVaultFile && (

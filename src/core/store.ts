@@ -168,6 +168,21 @@ export function updateConnectionLabel(board: BoardDocument, connId: string, labe
   return connections === board.connections ? board : { ...board, connections };
 }
 
+export function updateConnectionStyle(
+  board: BoardDocument,
+  connId: string,
+  style: 'curved' | 'dashed',
+): BoardDocument {
+  if (style !== 'curved' && style !== 'dashed') return board;
+  const index = board.connections.findIndex(edge => edge.id === connId);
+  if (index < 0) return board;
+  const edge = board.connections[index];
+  if (edge.style === style || (edge.style === undefined && style === 'curved')) return board;
+  const connections = board.connections.slice();
+  connections[index] = { ...edge, style };
+  return { ...board, connections };
+}
+
 export function updateConnectionBend(
   board: BoardDocument,
   connId: string,
