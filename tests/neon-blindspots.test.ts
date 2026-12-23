@@ -67,62 +67,63 @@ async function mount<P extends object>(
   const fragment = Object.assign(new EventTarget(), { nodeType: 11, ownerDocument: window.document });
   const root = createRoot(fragment as unknown as DocumentFragment);
   roots.push(root);
+  const { WorkspaceTitleEditor } = await import('../src/components/nav/WorkspaceTitleEditor');
+  const { BoardContextMenu } = await import('../src/components/nav/BoardContextMenu');
+  const { StarChorusRating } = await import('../src/components/evidence/StarChorusRating');
+  const { ImageLightbox } = await import('../src/components/evidence/ImageLightbox');
+  const sheets = await import('../src/components/evidence/EvidenceDeckSheets');
+  const inline = new Set<ReactElement['type']>([...canvasLayers, BoardContextMenu, ...Object.values(sheets)]);
+  const nested = new Set<ReactElement['type']>([
+    CardActionShell, WavyHoseNav, WorkspaceTitleEditor, StarChorusRating, ImageLightbox,
+  ]);
   let elements: ReactElement[] = [];
-  let navElements: ReactElement[] = [];
+  const subtrees = new WeakMap<ReactElement, ReactElement[]>();
   function renderComponent(el: ReactElement) {
-    const fn = el.type as FC<Record<string, unknown>>;
+    type Render = FC<Record<string, unknown>>;
+    const component = el.type as Render | { type: Render };
+    const fn = typeof component === 'function' ? component : component.type; // React.memo sheets
     return fn(el.props as Record<string, unknown>) as ReactNode;
   }
   function collectInto(target: ReactElement[], node: ReactNode) {
     Children.forEach(node, child => {
       if (!isValidElement<{ children?: ReactNode }>(child)) return;
       target.push(child);
-      // Expand the four hook-free canvas layers so the probe sees their actual handlers and host refs.
-      collectInto(target, canvasLayers.has(child.type) ? renderComponent(child) : child.props.children);
+      if (nested.has(child.type)) return;
+      collectInto(target, inline.has(child.type) ? renderComponent(child) : child.props.children);
     });
   }
-  function SubProbe({ el }: { el: ReactElement }) {
-    navElements = [];
-    collectInto(navElements, renderComponent(el));
+  // Each stateful child needs its own hook lifetime, including both rating controls.
+  function SubProbe({ el }: { el?: ReactElement }): ReactElement[] {
+    const local: ReactElement[] = [];
     useLayoutEffect(() => {
+      // A render that React discards must not replace the mounted children.
+      if (el) subtrees.set(el, local);
+      else elements = local;
       if (!hosts) return;
-      for (const element of navElements) {
+      for (const element of local) {
         const { className, ref } = element.props as ComponentProps<'div'>;
         if (!ref || typeof ref !== 'object' || !className) continue;
         const host = hosts[className.split(' ')[0]];
         if (host) Object.assign(ref, { current: host });
       }
     });
-    return null;
+    collectInto(local, el ? renderComponent(el) : Component(props()) as ReactNode);
+    return local.filter(child => nested.has(child.type)).map((child, index) =>
+      createElement(SubProbe, { el: child, key: `${(child.type as FC).name}:${child.key ?? index}` }));
   }
-  function Probe() {
-    // Bind opt-in host refs before the component's effects subscribe to the DOM.
-    useLayoutEffect(() => {
-      if (!hosts) return;
-      for (const element of [...elements, ...navElements]) {
-        const { className, ref } = element.props as ComponentProps<'div'>;
-        if (!ref || typeof ref !== 'object' || !className) continue;
-        const host = hosts[className.split(' ')[0]];
-        if (host) Object.assign(ref, { current: host });
-      }
+  function flatten(nodes: ReactElement[]): ReactElement[] {
+    return nodes.flatMap(node => {
+      const children = subtrees.get(node);
+      return children ? [node, ...flatten(children)] : [node];
     });
-    elements = [];
-    const rendered = Component(props()) as ReactNode;
-    if (isValidElement(rendered) && rendered.type === CardActionShell) {
-      return createElement(SubProbe, { el: rendered });
-    }
-    collectInto(elements, rendered);
-    const navEl = elements.find(el => el.type === WavyHoseNav);
-    if (!navEl) navElements = [];
-    return navEl ? createElement(SubProbe, { el: navEl }) : null;
   }
   const refresh = () => act(async () => {
-    const child = createElement(Probe);
+    const child = createElement(SubProbe);
     root.render(strict ? createElement(StrictMode, null, child) : child);
   });
   await refresh();
   function all<T extends ElementType>(type: T) {
-    return [...elements, ...navElements].filter(el => el.type === type).map(el => el.props as ComponentProps<T>);
+    return flatten(elements).filter(el => el.type === type).map(el => el.props as ComponentProps<T>);
   }
   function one<T extends ElementType>(type: T, match?: (props: ComponentProps<T>) => boolean) {
     const found = all(type).filter(props => !match || match(props));
@@ -130,7 +131,7 @@ async function mount<P extends object>(
     return found[0];
   }
   const detach = () => act(async () => { root.render(null); });
-  return { all, one, refresh, detach, elements: () => [...elements, ...navElements] };
+  return { all, one, refresh, detach, elements: () => flatten(elements) };
 }
 
 async function editor(

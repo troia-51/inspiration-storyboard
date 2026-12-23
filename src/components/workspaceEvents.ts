@@ -47,6 +47,18 @@ export function isComposingEvent(e: CompositionSignals & { nativeEvent?: Composi
   return e.isComposing || e.keyCode === 229 || e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229;
 }
 
+export function hasActiveInlineCanvasEditor(shell: HTMLElement | null): boolean {
+  return Boolean(shell?.querySelector?.('[data-free-text-editor], .sb-edge-input'));
+}
+
+export function hasOpenHoseContextMenu(shell: HTMLElement | null): boolean {
+  return Boolean(shell?.querySelector?.('.sb-hose-ctx-menu'));
+}
+
+export function hasOpenImageLightbox(shell: HTMLElement | null): boolean {
+  return Boolean(shell?.querySelector?.('[data-image-lightbox]'));
+}
+
 export function isEditingTarget(target: EventTarget | null): boolean {
   const node = target as Node | null;
   // Text nodes may belong to a different Obsidian window.

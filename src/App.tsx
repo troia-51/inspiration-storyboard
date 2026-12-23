@@ -6,21 +6,12 @@ import { orderBoards } from './core/boardOrder';
 import { afterPaint } from './core/boardSwitchCache';
 import {
   findBoardNode, findFreeNotePosition, openingBoard, readBoardSlugFromHash,
-  syncBoardHashIfPresent, uniqueBoardSlug,
+  syncBoardHashIfPresent,
 } from './core/boardUrlHash';
-import {
-  computeDropWorldPosition,
-  computeSmartCenterPlacement,
-  INBOX_DRAG_THRESHOLD,
-  isPointInsideRect,
-  shouldStartInboxDrag,
-} from './core/inboxDrag';
 import { findLinkedSourceItem } from './core/noteInspector';
 import { addFreeText, deleteFreeText, moveFreeText, resizeFreeText, updateFreeText } from './core/freeText';
 import { translateLassoSelection } from './core/lassoSelection';
-import { isObsidianLocalLink } from './core/obsidianLinkParser';
 import {
-  clearRedoForBoard,
   latestUndoForBoard,
   pushUndoEntry,
   type BoardRedoEntry,
@@ -34,13 +25,10 @@ import {
   addConnection,
   addJudgmentNote,
   addStroke,
-  addVaultLinkItem,
   deleteConnection,
   deleteNode,
   deleteStrokes,
   moveNode,
-  renameBoard,
-  rewriteVaultLinkPath,
   setBoardPublished,
   setItemRating,
   setNodeVerdict,
@@ -53,18 +41,11 @@ import {
   updateJudgmentNote,
 } from './core/store';
 import {
-  groupBoardsByProject,
-  type ProjectKey,
-} from './core/projects';
-import {
-  normalizeSiteTitle,
   type BoardDocument,
   type CanvasItem,
   type CanvasTextItem,
   type Connection,
-  type InboxItem,
   type RedlineStroke,
-  type SiteConfig,
   type StarRating,
   type Verdict,
   type WorkspaceState,
@@ -82,10 +63,15 @@ import {
 import { StoryboardCanvas, type CanvasActions } from './components/StoryboardCanvas';
 import { useBoardPersistence } from './components/useBoardPersistence';
 import { useBoardTabDrag } from './components/useBoardTabDrag';
-import { useBoardUndoRedo, type BoardDeleteFlight } from './components/useBoardUndoRedo';
-import { fileToDataUrl, useCanvasPaste } from './components/useCanvasPaste';
+import { useBoardUndoRedo } from './components/useBoardUndoRedo';
+import { useInboxCapture } from './components/useInboxCapture';
+import { useInboxDragController } from './components/useInboxDragController';
 import { useSilentCardRefresh } from './components/useSilentCardRefresh';
-import { isEditingTarget, isEventOwnedByShell, registerWorkspaceShell } from './components/workspaceEvents';
+import { useWorkspaceBoards } from './components/useWorkspaceBoards';
+import {
+  hasActiveInlineCanvasEditor, hasOpenHoseContextMenu, hasOpenImageLightbox,
+  isComposingEvent, isEditingTarget, isEventOwnedByShell, registerWorkspaceShell,
+} from './components/workspaceEvents';
 import { EvidenceDrawer } from './components/EvidenceDrawer';
 import type { CopiedAINote } from './components/NoteContextMenu';
 import { NoteInspector } from './components/NoteInspector';
@@ -154,25 +140,12 @@ export const App: React.FC<AppProps> = ({
     workspaceInteractionReducer,
     INITIAL_INTERACTION_STATE,
   );
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ message: string; anchor: 'left' | 'right' } | null>(null);
-  const sessionCapturedIdsRef = useRef(new Set<string>());
-  const [freshCapturedId, setFreshCapturedId] = useState<string | null>(null);
-  const freshCapturedTimerRef = useRef<number | null>(null);
-  const [siteTitleError, setSiteTitleError] = useState<string | null>(null);
   const [mobileLinkedBoard, setMobileLinkedBoard] = useState<{ boardId: string | null; seq: number }>({
     boardId: null,
     seq: 0,
   });
-  const [newBoardTitle, setNewBoardTitle] = useState('');
-  const [activeProjectKey, setActiveProjectKey] = useState<ProjectKey>('.');
-  const [newBoardTargetProject, setNewBoardTargetProject] = useState<ProjectKey>('.');
-  const [projectRevision, setProjectRevision] = useState(0);
-  const inFlightDeleteRef = useRef(new Map<string, BoardDeleteFlight>());
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
   const [dragPreview, setDragPreview] = useState<{
     boardId: string;
     nodeId: string;
@@ -186,12 +159,6 @@ export const App: React.FC<AppProps> = ({
 
   const viewportCenterRef = useRef({ x: 180, y: 180 });
   const canvasActionsRef = useRef<CanvasActions | null>(null);
-  const [inboxDrag, setInboxDrag] = useState<{
-    item: InboxItem;
-    attachGhost: React.RefCallback<HTMLDivElement>;
-  } | null>(null);
-  const cancelInboxDragRef = useRef<(() => void) | null>(null);
-  const suppressedInboxPinRef = useRef<string | null>(null);
   const workspaceRef = useRef<WorkspaceState | null>(workspace);
   const overlayKindRef = useRef(rawInteraction.overlay.kind);
   const undoStackRef = useRef<WorkspaceUndoEntry[]>([]);
@@ -199,15 +166,9 @@ export const App: React.FC<AppProps> = ({
   const [, setUndoVersion] = useState(0);
   const bumpUndoVersion = useCallback(() => setUndoVersion(v => v + 1), []);
   const siteQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const titleRevisionRef = useRef(0);
-  const confirmedTitleRef = useRef<string | null>(null);
   const confirmedBoardOrderRef = useRef<string[]>([]);
   const confirmedServerBoardOrderRef = useRef<string[] | undefined>(undefined);
   const activeBoardIdRef = useRef<string | null>(activeBoardId);
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const titleComposingRef = useRef(false);
-  const cancelTitleRef = useRef(false);
-  const pendingTitleBlurRef = useRef(false);
 
   workspaceRef.current = workspace;
 
@@ -224,25 +185,6 @@ export const App: React.FC<AppProps> = ({
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const cancelFreshTimer = useCallback(() => {
-    if (freshCapturedTimerRef.current !== null) {
-      window.clearTimeout(freshCapturedTimerRef.current);
-      freshCapturedTimerRef.current = null;
-    }
-  }, []);
-
-  const markFreshCaptured = (itemId: string) => {
-    sessionCapturedIdsRef.current.add(itemId);
-    setFreshCapturedId(itemId);
-    cancelFreshTimer();
-    freshCapturedTimerRef.current = window.setTimeout(() => {
-      freshCapturedTimerRef.current = null;
-      setFreshCapturedId(null);
-    }, 200);
-  };
-
-  useEffect(() => cancelFreshTimer, [cancelFreshTimer]);
-
   const editable = workspace?.mode === 'local';
   const {
     tabDrag, siteOrderError, boardTabsRef, cancelActiveTabDragRef, suppressedTabClickSlugRef,
@@ -251,7 +193,6 @@ export const App: React.FC<AppProps> = ({
     editable, isMobile, adapterRef, workspaceRef, setWorkspace, popToast,
     siteQueueRef, confirmedBoardOrderRef, confirmedServerBoardOrderRef,
   });
-  const siteError = siteOrderError ?? siteTitleError;
 
   const workspaceReady = workspace !== null;
   useEffect(() => {
@@ -334,7 +275,7 @@ export const App: React.FC<AppProps> = ({
         !pendingBoardRef.current.has(boardId) && !inFlightSaveRef.current.has(boardId) &&
         !saveTimersRef.current.has(boardId) && !boardQueueRef.current.has(boardId) &&
         !deletedBoardRef.current.has(boardId) &&
-        !appShellRef.current?.querySelector('[data-free-text-editor], .sb-edge-input');
+        !hasActiveInlineCanvasEditor(appShellRef.current);
       if (!clean()) return;
       cancel?.();
       cancel = afterPaint(() => {
@@ -402,99 +343,6 @@ export const App: React.FC<AppProps> = ({
     }
   }, [disableHashSync, workspace, workspace?.site.title]);
 
-  useEffect(() => {
-    if (!editingTitle || isMobile || !editable) {
-      titleComposingRef.current = false;
-      pendingTitleBlurRef.current = false;
-      cancelTitleRef.current = false;
-      if ((isMobile || !editable) && editingTitle) {
-        setEditingTitle(false);
-      }
-      return;
-    }
-    const input = titleInputRef.current;
-    if (input) {
-      input.focus?.();
-      input.select?.();
-    }
-  }, [editingTitle, isMobile, editable]);
-
-  const startEditTitle = useCallback(() => {
-    const current = workspaceRef.current;
-    if (!current || current.mode !== 'local') return;
-    cancelTitleRef.current = false;
-    titleComposingRef.current = false;
-    pendingTitleBlurRef.current = false;
-    setTitleDraft(current.site.title);
-    setEditingTitle(true);
-  }, []);
-
-  const commitSiteTitle = useCallback(
-    (raw: string) => {
-      setEditingTitle(false);
-      const current = workspaceRef.current;
-      if (!current || current.mode !== 'local') return;
-      const nextTitle = normalizeSiteTitle(raw);
-      if (!nextTitle || nextTitle === current.site.title) return;
-
-      const rev = titleRevisionRef.current + 1;
-      titleRevisionRef.current = rev;
-      const optimisticSite: SiteConfig = { ...current.site, title: nextTitle };
-      workspaceRef.current = { ...current, site: optimisticSite };
-      setWorkspace(prev => (prev ? { ...prev, site: { ...prev.site, title: nextTitle } } : prev));
-
-      const op = async () => {
-        try {
-          const saved = await adapterRef.current.saveSite({ title: nextTitle });
-          confirmedTitleRef.current = saved.title;
-          if (titleRevisionRef.current === rev) {
-            if (workspaceRef.current) {
-              workspaceRef.current = {
-                ...workspaceRef.current,
-                site: { ...workspaceRef.current.site, title: saved.title },
-              };
-            }
-            setWorkspace(prev => {
-              if (!prev) return prev;
-              const updated = {
-                ...prev,
-                site: { ...prev.site, title: saved.title },
-              };
-              workspaceRef.current = updated;
-              return updated;
-            });
-            setSiteTitleError(null);
-            popToast('Workspace renamed!');
-          }
-        } catch (err) {
-          if (titleRevisionRef.current === rev) {
-            const rollbackTitle = confirmedTitleRef.current;
-            if (rollbackTitle !== null) {
-              if (workspaceRef.current) {
-                workspaceRef.current = {
-                  ...workspaceRef.current,
-                  site: { ...workspaceRef.current.site, title: rollbackTitle },
-                };
-              }
-              setWorkspace(prev => {
-                if (!prev) return prev;
-                const reverted = {
-                  ...prev,
-                  site: { ...prev.site, title: rollbackTitle },
-                };
-                workspaceRef.current = reverted;
-                return reverted;
-              });
-            }
-            setSiteTitleError(err instanceof Error ? err.message : 'Failed to rename workspace');
-          }
-        }
-      };
-      siteQueueRef.current = siteQueueRef.current.then(op, op);
-    },
-    [popToast],
-  );
-
   const activeBoard: BoardDocument | null = useMemo(() => {
     if (!workspace || workspace.boards.length === 0) return null;
     return workspace.boards.find(b => b.id === activeBoardId) ?? workspace.boards[0];
@@ -528,24 +376,6 @@ export const App: React.FC<AppProps> = ({
 
   const overlayKind = interaction.overlay.kind;
   overlayKindRef.current = overlayKind;
-
-  useLayoutEffect(() => {
-    if (statusMsg || siteError || externalNotice) setNotice(null);
-    else if (overlayKind === 'inbox') setNotice(prev => prev?.anchor === 'left' ? null : prev);
-  }, [overlayKind, statusMsg, siteError, externalNotice]);
-
-  useEffect(() => {
-    // A pending capture can also finish after the user has closed the Inbox.
-    if (overlayKind === 'inbox') return;
-    sessionCapturedIdsRef.current.clear();
-    cancelFreshTimer();
-    setFreshCapturedId(null);
-  }, [overlayKind, freshCapturedId, cancelFreshTimer]);
-
-  useLayoutEffect(() => {
-    suppressedInboxPinRef.current = null;
-    return () => cancelInboxDragRef.current?.();
-  }, [activeBoard?.id, interaction.overlay.kind, editable, isMobile, busy]);
 
   // Keep reducer state synchronized with reconciliation so Escape never consumes a press on stale state
   useEffect(() => {
@@ -593,13 +423,52 @@ export const App: React.FC<AppProps> = ({
     targetItem: workspaceAdapter === adapter ? selectedContext.item : null, mutateBoardById,
   });
 
-  const { recordStroke, demoteCard, handleUndoStroke, handleRedoBoard } = useBoardUndoRedo({
-    adapter, adapterRef, activeBoardId, activeBoardIdRef, workspaceRef, setWorkspace, setActiveBoardId,
-    setStatusMsg, dispatchInteraction, popToast, disableHashSync, canvasActionsRef,
-    undoStackRef, redoStackRef, bumpUndoVersion, inFlightDeleteRef, confirmedBoardOrderRef,
-    boardRevisionRef, deletedBoardRef, enqueueBoardOp, withSavedBoard, adoptBoard,
-    discardBoardSaves, mutateBoardById, persistSiteBoardOrder,
+  const {
+    busy, beginBusyAction, endBusyAction, freshCapturedId,
+    handleCaptureUrl, handlePasteImageFile, handlePromoteInbox, handleDeleteInbox,
+  } = useInboxCapture({
+    adapter, adapterRef, workspaceRef, setWorkspace, editable, activeBoard, activeBoardIdRef,
+    appShellRef, viewportCenterRef, overlayKind, overlayKindRef, dispatchInteraction,
+    popToast, clearNotice: () => setNotice(null), setStatusMsg, withSavedBoard, adoptBoard, mutateBoardById,
   });
+
+  const { inboxDrag, startInboxDrag, handlePinClick, clearSuppressedPin } = useInboxDragController({
+    appShellRef, canvasActionsRef, activeBoardId: activeBoard?.id ?? null,
+    overlayKind, editable, isMobile, busy, onPromote: handlePromoteInbox,
+  });
+
+  const clearBoardDragPreview = useCallback((boardId?: string) => {
+    if (boardId === undefined) setDragPreview(null);
+    else setDragPreview(prev => (prev?.boardId === boardId ? null : prev));
+  }, []);
+
+  const boardOperations = {
+    adapter, adapterRef, activeBoardIdRef, workspaceRef, setWorkspace, setActiveBoardId,
+    setStatusMsg, dispatchInteraction, popToast, disableHashSync, canvasActionsRef,
+    undoStackRef, redoStackRef, bumpUndoVersion, confirmedBoardOrderRef, persistSiteBoardOrder,
+    deletedBoardRef, enqueueBoardOp, withSavedBoard, adoptBoard, discardBoardSaves, mutateBoardById,
+  };
+  const {
+    siteTitleError, confirmedTitleRef, commitSiteTitle, inFlightDeleteRef,
+    newBoardTitle, setNewBoardTitle, setNewBoardTargetProject, handleCreateBoard, handleDeleteBoard,
+    projectGroups, activeProjectKey, handleSelectProject, handleCreateProject,
+    handleRenameBoard, handleMoveBoardToProject, handleRevealBoard,
+    handlePickVaultFile, handleDropVaultFiles, handleOpenVaultFile,
+  } = useWorkspaceBoards({
+    ...boardOperations, workspace, activeBoard, displayedActiveBoard, editable, showPublishState,
+    onActiveBoardChangeRef, boardIntentSeqRef, siteQueueRef, viewportCenterRef, clearBoardDragPreview,
+    pendingBoardRef, inFlightSaveRef, scheduleBoardSave, beginBusyAction, endBusyAction,
+  });
+  const { recordStroke, demoteCard, handleUndoStroke, handleRedoBoard } = useBoardUndoRedo({
+    ...boardOperations, activeBoardId, boardRevisionRef, inFlightDeleteRef,
+  });
+
+  const siteError = siteOrderError ?? siteTitleError;
+
+  useLayoutEffect(() => {
+    if (statusMsg || siteError || externalNotice) setNotice(null);
+    else if (overlayKind === 'inbox') setNotice(prev => prev?.anchor === 'left' ? null : prev);
+  }, [overlayKind, statusMsg, siteError, externalNotice]);
 
   const addStaggeredPinkNote = useCallback(
     (baseX?: number, baseY?: number, initial?: { text?: string; verdict?: Verdict; width?: number }) => {
@@ -641,14 +510,14 @@ export const App: React.FC<AppProps> = ({
   useEffect(() => {
     if (!workspace) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (isComposingEvent(e)) return;
       if (!isEventOwnedByShell(appShellRef.current, e)) return;
-      if (e.key === 'Enter' || e.key === ' ') suppressedInboxPinRef.current = null;
-      if (e.key === 'Escape' && appShellRef.current?.querySelector?.('.sb-hose-ctx-menu')) return;
+      if (e.key === 'Enter' || e.key === ' ') clearSuppressedPin();
+      if (e.key === 'Escape' && hasOpenHoseContextMenu(appShellRef.current)) return;
       const editing = isEditingTarget(e.target);
       if (interaction.overlay.kind === 'note') return;
       if (interaction.overlay.kind === 'evidence' && (
-        appShellRef.current?.querySelector?.('[data-image-lightbox]') ||
+        hasOpenImageLightbox(appShellRef.current) ||
         ((e.metaKey || e.ctrlKey) && e.key === '0')
       )) return;
 
@@ -723,6 +592,7 @@ export const App: React.FC<AppProps> = ({
     workspace,
     editable,
     cancelActiveTabDragRef,
+    clearSuppressedPin,
     interaction.overlay.kind,
     activeBoard,
     addStaggeredPinkNote,
@@ -731,605 +601,6 @@ export const App: React.FC<AppProps> = ({
     mutateActiveBoard,
     popToast,
   ]);
-
-  const beginBusyAction = () => {
-    if (busyRef.current) return false;
-    busyRef.current = true;
-    setBusy(true);
-    setStatusMsg(null);
-    return true;
-  };
-
-  const endBusyAction = () => {
-    busyRef.current = false;
-    setBusy(false);
-  };
-
-  const runCapture = async (capture: () => Promise<void>, fallback: string) => {
-    if (!editable || !beginBusyAction()) return false;
-    try {
-      await capture();
-      return true;
-    } catch (err) {
-      setNotice(null);
-      setStatusMsg(err instanceof Error && err.message.trim() ? err.message : fallback);
-      return false;
-    } finally {
-      endBusyAction();
-    }
-  };
-
-  const prependInboxItem = (created: InboxItem) => {
-    setWorkspace(prev => {
-      if (!prev) return prev;
-      const next = { ...prev, inbox: [created, ...prev.inbox] };
-      workspaceRef.current = next;
-      return next;
-    });
-  };
-
-  const handlePasteImageFile = async (file: File, caption?: string, onSuccess?: () => void) => {
-    const startedFromOverlay = overlayKindRef.current;
-    await runCapture(async () => {
-      const input = { dataUrl: await fileToDataUrl(file), caption };
-      const created = await adapterRef.current.pasteImage(input);
-      prependInboxItem(created);
-      markFreshCaptured(created.id);
-      onSuccess?.();
-      if (startedFromOverlay === 'none' && overlayKindRef.current === 'none') {
-        dispatchInteraction({ type: 'OPEN_INBOX', editable: true });
-      }
-      popToast('Image in Inbox!', 'right');
-    }, 'Failed to paste image');
-  };
-
-  const handlePasteObsidianLink = (text: string, fromInbox = false) => runCapture(async () => {
-    if (!adapter.resolveVaultNoteLink) throw new Error('Open this board in Obsidian to link a vault note.');
-    if (!activeBoard) throw new Error('Open a board before linking a vault note.');
-    const { id } = activeBoard;
-    const result = await adapter.resolveVaultNoteLink(text, id);
-    if (!result.ok) throw new Error(result.message);
-    const { snapshot } = result;
-    if (!appShellRef.current || adapterRef.current !== adapter || activeBoardIdRef.current !== id) {
-      throw new Error('The active board changed. Paste the link again.');
-    }
-    const added = mutateBoardById(id, b => {
-      const pos = computeSmartCenterPlacement(viewportCenterRef.current, b.items);
-      return addVaultLinkItem(b, snapshot.path, pos, undefined, snapshot).board;
-    }, true, 'Linked vault note');
-    if (!added) throw new Error('Could not add this vault file to the board.');
-    popToast(fromInbox ? 'Vault note linked!' : 'Vault note added to board!', fromInbox ? 'right' : 'left');
-  }, 'Could not read the vault note');
-
-  useCanvasPaste(appShellRef, {
-    editable, overlayKind: interaction.overlay.kind, onPasteImageFile: handlePasteImageFile,
-    onPasteObsidianLink: handlePasteObsidianLink,
-  });
-
-  const handleCaptureUrl = async (url: string): Promise<boolean> => {
-    if (isObsidianLocalLink(url)) {
-      const fromInbox = overlayKindRef.current === 'inbox';
-      const added = await handlePasteObsidianLink(url, fromInbox);
-      if (added && overlayKindRef.current === 'inbox') dispatchInteraction({ type: 'CLOSE_OVERLAY' });
-      return added;
-    }
-    return runCapture(async () => {
-      const created = await adapter.captureUrl(url);
-      prependInboxItem(created);
-      markFreshCaptured(created.id);
-      popToast('Link in Inbox!', 'right');
-    }, 'Failed to fetch URL');
-  };
-
-  const handlePromoteInbox = async (inboxItemId: string, exactPos?: { x: number; y: number }) => {
-    if (!editable || !activeBoard || !beginBusyAction()) return;
-    try {
-      const wasCapturedInSession = sessionCapturedIdsRef.current.has(inboxItemId);
-      const boardId = activeBoard.id;
-      const { x, y } = exactPos ?? computeSmartCenterPlacement(viewportCenterRef.current, activeBoard.items);
-      const promoted = await withSavedBoard(boardId, async (before, revBefore) => {
-        const res = await adapter.promoteInbox(inboxItemId, boardId, x, y);
-        if (adapter !== adapterRef.current) return;
-        adoptBoard(before, res.board, revBefore, live => {
-          const pin = res.board.items.find(item => item.id === inboxItemId);
-          return !pin || live.items.some(item => item.id === inboxItemId) ? live
-            : { ...live, items: [...live.items, pin], updatedAt: res.board.updatedAt };
-        }, res.inbox);
-      });
-      if (!promoted) {
-        setNotice(null);
-        return;
-      }
-      const shell = appShellRef.current;
-      const focused = shell?.ownerDocument?.activeElement;
-      if (shell && overlayKindRef.current === 'inbox' && activeBoardIdRef.current === boardId &&
-          (!focused || focused === shell.ownerDocument.body || shell.contains(focused))) {
-        shell.focus?.({ preventScroll: true });
-      }
-      sessionCapturedIdsRef.current.delete(inboxItemId);
-      dispatchInteraction({ type: 'PROMOTE_INBOX_ITEM', focusOnCanvas: true });
-      if (!wasCapturedInSession) popToast('Peel corner left to return', 'right');
-    } catch (err) {
-      setNotice(null);
-      setStatusMsg(err instanceof Error && err.message.trim() ? err.message : 'Could not pin onto canvas');
-    } finally {
-      endBusyAction();
-    }
-  };
-
-  const startInboxDrag = (item: InboxItem, e: React.PointerEvent, panelRect: DOMRect | null) => {
-    const shell = appShellRef.current;
-    if (!shell || !activeBoard || busy || cancelInboxDragRef.current) return;
-    if (e.pointerType === 'touch' && !e.isPrimary) return;
-    const shellBounds = () => shell.getBoundingClientRect();
-    const row = e.currentTarget;
-    const fromPin = Boolean((e.target as Element).closest('.sb-pocket-pin'));
-    const drag = {
-      item, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY,
-      clientX: e.clientX, clientY: e.clientY, active: false, panelRect,
-    };
-    suppressedInboxPinRef.current = null;
-    let ghost: HTMLDivElement | null = null;
-
-    // Move only the preview on each pointer sample, leaving the board and its cards untouched.
-    function positionGhost() {
-      if (!ghost) return;
-      const rect = shellBounds();
-      ghost.style.left = `${drag.clientX - rect.left}px`;
-      ghost.style.top = `${drag.clientY - rect.top}px`;
-    }
-
-    function onMove(ev: PointerEvent) {
-      if (ev.pointerId !== drag.pointerId) return;
-      drag.clientX = ev.clientX;
-      drag.clientY = ev.clientY;
-      if (!drag.active) {
-        // Pin includes the six-pixel boundary in its click tolerance.
-        const started = fromPin
-          ? Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) > INBOX_DRAG_THRESHOLD
-          : shouldStartInboxDrag(drag.startX, drag.startY, ev.clientX, ev.clientY);
-        if (!started) return;
-        drag.active = true;
-        if (fromPin) suppressedInboxPinRef.current = item.id;
-        try {
-          row.setPointerCapture?.(drag.pointerId);
-        } catch {
-          // Window listeners still handle pointers without capture support.
-        }
-        setInboxDrag({ item, attachGhost: el => { ghost = el; positionGhost(); } });
-      }
-      ev.preventDefault();
-      positionGhost();
-    }
-
-    function finish() {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onCancel);
-      window.removeEventListener('blur', finish);
-      window.removeEventListener('keydown', onEscape, true);
-      cancelInboxDragRef.current = null;
-      if (row.hasPointerCapture?.(drag.pointerId)) row.releasePointerCapture(drag.pointerId);
-      if (drag.active) setInboxDrag(null);
-    }
-
-    function onCancel(ev: PointerEvent) {
-      if (ev.pointerId === drag.pointerId) finish();
-    }
-
-    function onEscape(ev: KeyboardEvent) {
-      if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229) return;
-      if (!isEventOwnedByShell(shell, ev)) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      finish();
-    }
-
-    function onUp(ev: PointerEvent) {
-      if (ev.pointerId !== drag.pointerId) return;
-      finish();
-      const { clientX, clientY } = ev;
-      if (!drag.active || isPointInsideRect(clientX, clientY, drag.panelRect) ||
-          !isPointInsideRect(clientX, clientY, shellBounds())) return;
-      const world = canvasActionsRef.current?.clientToWorld(clientX, clientY);
-      if (world) void handlePromoteInbox(drag.item.id, computeDropWorldPosition(world, drag.item.sourceKind));
-    }
-
-    cancelInboxDragRef.current = finish;
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onCancel);
-    window.addEventListener('blur', finish);
-    window.addEventListener('keydown', onEscape, true);
-  };
-
-  const handleDeleteInbox = async (inboxItemId: string) => {
-    if (!editable || !beginBusyAction()) return;
-    try {
-      await adapterRef.current.deleteInboxItem(inboxItemId);
-      sessionCapturedIdsRef.current.delete(inboxItemId);
-      setWorkspace(prev => {
-        if (!prev) return prev;
-        const next = { ...prev, inbox: prev.inbox.filter(i => i.id !== inboxItemId) };
-        workspaceRef.current = next;
-        return next;
-      });
-    } catch (err) {
-      setNotice(null);
-      setStatusMsg(err instanceof Error && err.message.trim() ? err.message : 'Delete failed');
-    } finally {
-      endBusyAction();
-    }
-  };
-
-  const handleCreateBoard = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const title = newBoardTitle.trim();
-    if (!title || !editable || !beginBusyAction()) return;
-    const startedIntentSeq = boardIntentSeqRef.current;
-    try {
-      const existing = new Set<string>();
-      for (const b of workspaceRef.current?.boards ?? []) {
-        existing.add(b.slug);
-        existing.add(b.id);
-      }
-      const createPayload = {
-        slug: uniqueBoardSlug(title, existing),
-        title,
-        published: false,
-        ...(newBoardTargetProject !== '.' ? { projectKey: newBoardTargetProject } : {}),
-      };
-      const created = await adapterRef.current.createBoard(createPayload);
-      deletedBoardRef.current.delete(created.id);
-      if (!confirmedBoardOrderRef.current.includes(created.slug)) {
-        confirmedBoardOrderRef.current = [...confirmedBoardOrderRef.current, created.slug];
-      }
-      // Purge any stale undo entries left over from a previously deleted board with the same id/slug
-      undoStackRef.current = undoStackRef.current.filter(entry => {
-        if (entry.kind === 'board-delete') {
-          return entry.board.id !== created.id && entry.board.slug !== created.slug;
-        }
-        return entry.boardId !== created.id;
-      });
-      redoStackRef.current = clearRedoForBoard(redoStackRef.current, created.id);
-      canvasActionsRef.current?.evictBoardCache(created.id);
-      setUndoVersion(v => v + 1);
-      setWorkspace(prev => {
-        if (!prev) return prev;
-        const next = { ...prev, boards: [...prev.boards, created] };
-        workspaceRef.current = next;
-        return next;
-      });
-      setNewBoardTitle('');
-      if (boardIntentSeqRef.current === startedIntentSeq) {
-        activeBoardIdRef.current = created.id;
-        setActiveBoardId(created.id);
-        if (!disableHashSync) {
-          syncBoardHashIfPresent(created.slug, confirmedBoardOrderRef.current[0] === created.slug);
-        }
-        dispatchInteraction({ type: 'SWITCH_BOARD', boardId: created.id });
-      }
-      popToast(showPublishState ? 'New draft board created!' : 'New board created!');
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Could not create board');
-    } finally {
-      endBusyAction();
-    }
-  };
-
-  const handleDeleteBoard = useCallback(
-    async (boardId: string) => {
-      const current = workspaceRef.current;
-      if (!current || current.mode !== 'local' || current.boards.length <= 1) return;
-      const idx = current.boards.findIndex(b => b.id === boardId);
-      if (idx < 0) return;
-      const target = current.boards[idx];
-      const deletedSnapshot = structuredClone(target);
-      const prevOrder = current.boards.map(b => b.slug);
-
-      const hadPendingEdit = pendingBoardRef.current.has(boardId);
-      const saving = inFlightSaveRef.current.get(boardId);
-      discardBoardSaves(boardId);
-
-      const deletingActive = activeBoardIdRef.current === boardId;
-      const remaining = current.boards.filter(b => b.id !== boardId);
-      const nextActive = deletingActive ? (remaining[Math.min(idx, remaining.length - 1)] ?? null) : null;
-      const nextOrder = remaining.map(b => b.slug);
-
-      canvasActionsRef.current?.evictBoardCache(boardId);
-      confirmedBoardOrderRef.current = nextOrder;
-      const nextWorkspace: WorkspaceState = { ...current, boards: remaining };
-      workspaceRef.current = nextWorkspace;
-      setWorkspace(prev => (prev ? { ...prev, boards: prev.boards.filter(b => b.id !== boardId) } : prev));
-      setDragPreview(prev => (prev?.boardId === boardId ? null : prev));
-
-      let deleteIntentSeq = boardIntentSeqRef.current;
-      if (deletingActive && nextActive) {
-        boardIntentSeqRef.current += 1;
-        deleteIntentSeq = boardIntentSeqRef.current;
-        activeBoardIdRef.current = nextActive.id;
-        setActiveBoardId(nextActive.id);
-        if (!disableHashSync) {
-          syncBoardHashIfPresent(nextActive.slug, confirmedBoardOrderRef.current[0] === nextActive.slug);
-        }
-        dispatchInteraction({ type: 'SWITCH_BOARD', boardId: nextActive.id });
-      }
-
-      // Purge board-scoped snapshot/stroke entries for this deleted board so a later same-ID board never inherits them
-      undoStackRef.current = undoStackRef.current.filter(
-        e => e.kind === 'board-delete' || e.boardId !== boardId,
-      );
-      redoStackRef.current = clearRedoForBoard(redoStackRef.current, boardId);
-
-      const undoEntry: WorkspaceUndoEntry = {
-        kind: 'board-delete',
-        board: deletedSnapshot,
-        prevOrder,
-        prevIndex: idx,
-        label: `Deleted "${deletedSnapshot.title}"`,
-      };
-      undoStackRef.current = pushUndoEntry(undoStackRef.current, undoEntry);
-      setUndoVersion(v => v + 1);
-
-      const flight = {
-        cancelledByUndo: false,
-        succeeded: null as boolean | null,
-      };
-      inFlightDeleteRef.current.set(boardId, flight);
-
-      await enqueueBoardOp(boardId, async () => {
-        try {
-          await adapter.deleteBoard(boardId);
-          // Otherwise restoreBoard must merge the unsaved snapshot with the trashed file.
-          if (!hadPendingEdit && (!saving || await saving)) {
-            undoEntry.board = adapter.getLastDeletedBoard?.(boardId) ?? deletedSnapshot;
-          }
-          flight.succeeded = true;
-          if (!flight.cancelledByUndo) {
-            inFlightDeleteRef.current.delete(boardId);
-            persistSiteBoardOrder(nextOrder);
-            setStatusMsg(null);
-            popToast(`Deleted "${deletedSnapshot.title}" · ⌘Z to undo`);
-          }
-        } catch (err) {
-          flight.succeeded = false;
-          deletedBoardRef.current.delete(boardId);
-          if (flight.cancelledByUndo) {
-            // Undo already optimistically restored the board while delete failed (file still on disk!)
-            const live = workspaceRef.current?.boards.find(b => b.id === boardId);
-            if (live && (hadPendingEdit || saving)) scheduleBoardSave(live, false);
-            return;
-          }
-          inFlightDeleteRef.current.delete(boardId);
-          undoStackRef.current = undoStackRef.current.filter(e => e !== undoEntry);
-          setUndoVersion(v => v + 1);
-          confirmedBoardOrderRef.current = prevOrder;
-          setWorkspace(prev => {
-            if (!prev) return prev;
-            if (prev.boards.some(b => b.id === deletedSnapshot.id)) return prev;
-            const restored = {
-              ...prev,
-              boards: orderBoards([...prev.boards, deletedSnapshot], prevOrder),
-            };
-            workspaceRef.current = restored;
-            return restored;
-          });
-          if (hadPendingEdit || saving) {
-            scheduleBoardSave(deletedSnapshot, false);
-          }
-          if (deletingActive && boardIntentSeqRef.current === deleteIntentSeq) {
-            activeBoardIdRef.current = deletedSnapshot.id;
-            setActiveBoardId(deletedSnapshot.id);
-          }
-          setStatusMsg(err instanceof Error ? err.message : 'Could not delete board');
-        }
-      });
-    },
-    [
-      adapter,
-      deletedBoardRef,
-      discardBoardSaves,
-      disableHashSync,
-      enqueueBoardOp,
-      inFlightSaveRef,
-      pendingBoardRef,
-      persistSiteBoardOrder,
-      popToast,
-      scheduleBoardSave,
-    ],
-  );
-
-  const projectGroups = useMemo(() => {
-    void projectRevision;
-    const boards = workspace?.boards ?? [];
-    const defaultTitle = workspace?.site.title || 'Workspace';
-    const extraProjects = adapter.listProjects?.() ?? [];
-    return groupBoardsByProject(
-      boards,
-      board => adapter.getBoardProjectKey?.(board.id) ?? '.',
-      defaultTitle,
-      'Storyboard',
-      extraProjects,
-    );
-  }, [workspace?.boards, workspace?.site.title, adapter, projectRevision]);
-
-  const activeBoardProjectKey: ProjectKey | null = useMemo(() => {
-    void projectRevision;
-    if (!activeBoard) return null;
-    return adapter.getBoardProjectKey?.(activeBoard.id) ?? '.';
-  }, [activeBoard?.id, adapter, projectRevision]);
-
-  // Keep activeProjectKey aligned only when the active board or its own project changes
-  // (never snap away from an empty project the user just created or swiped to).
-  useEffect(() => {
-    if (!activeBoardProjectKey) return;
-    setActiveProjectKey(prev => (prev === activeBoardProjectKey ? prev : activeBoardProjectKey));
-  }, [activeBoard?.id, activeBoardProjectKey]);
-
-  // Live Obsidian Vault rename sync: keep linked local .md cards updated when renamed in Obsidian
-  useEffect(() => {
-    if (!adapter.subscribeVaultRename) return;
-    return adapter.subscribeVaultRename((oldPath, newPath) => {
-      const current = workspaceRef.current;
-      if (!current) return;
-      for (const b of current.boards) {
-        const next = rewriteVaultLinkPath(b, oldPath, newPath);
-        if (next !== b) {
-          mutateBoardById(b.id, live => rewriteVaultLinkPath(live, oldPath, newPath), true);
-        }
-      }
-      setProjectRevision(v => v + 1);
-    });
-  }, [adapter, mutateBoardById]);
-
-  const handleSelectProject = useCallback(
-    (nextKey: ProjectKey) => {
-      setActiveProjectKey(nextKey);
-      const group = projectGroups.find(p => p.key === nextKey);
-      if (!group || group.boards.length === 0) return;
-      if (activeBoard && group.boards.some(b => b.id === activeBoard.id)) return;
-      const target = group.boards[0];
-      boardIntentSeqRef.current += 1;
-      if (!disableHashSync) {
-        syncBoardHashIfPresent(target.slug, confirmedBoardOrderRef.current[0] === target.slug);
-      }
-      activeBoardIdRef.current = target.id;
-      setDragPreview(null);
-      setActiveBoardId(target.id);
-      dispatchInteraction({ type: 'SWITCH_BOARD', boardId: target.id });
-    },
-    [projectGroups, activeBoard, disableHashSync],
-  );
-
-  const handleCreateProject = useCallback(
-    async (name: string) => {
-      if (!adapter.createProject) return;
-      try {
-        const createdKey = await adapter.createProject(name);
-        setProjectRevision(v => v + 1);
-        setActiveProjectKey(createdKey);
-        setNewBoardTargetProject(createdKey);
-        popToast(`Created project folder ${name}`);
-      } catch (err) {
-        setStatusMsg(err instanceof Error ? err.message : 'Could not create project folder');
-      }
-    },
-    [adapter, popToast],
-  );
-
-  const handleRenameBoard = useCallback(
-    async (boardId: string, nextTitle: string) => {
-      const clean = nextTitle.trim();
-      if (!clean || !editable) return;
-      try {
-        const renamed = await withSavedBoard(boardId, async (before, rev) => {
-          if (adapter.renameBoardFile) {
-            const updated = await adapter.renameBoardFile(boardId, clean);
-            if (adapter !== adapterRef.current) return;
-            redoStackRef.current = clearRedoForBoard(redoStackRef.current, boardId);
-            adoptBoard(before, updated, rev, live => ({ ...live, title: updated.title, updatedAt: updated.updatedAt }));
-          } else {
-            mutateBoardById(boardId, b => renameBoard(b, clean), true, 'Renamed board');
-          }
-        });
-        if (!renamed) return;
-        if (adapter.renameBoardFile) {
-          setProjectRevision(v => v + 1);
-          if (activeBoardIdRef.current === boardId) {
-            onActiveBoardChangeRef.current?.(boardId);
-          }
-        }
-        popToast(`Renamed to ${clean}`);
-      } catch (err) {
-        setStatusMsg(err instanceof Error ? err.message : 'Could not rename board');
-      }
-    },
-    [adapter, adoptBoard, editable, mutateBoardById, popToast, withSavedBoard],
-  );
-
-  const handleMoveBoardToProject = useCallback(
-    async (boardId: string, targetProject: ProjectKey) => {
-      if (!adapter.moveBoardToProject) return;
-      try {
-        const moved = await withSavedBoard(boardId, async () => { await adapter.moveBoardToProject!(boardId, targetProject); });
-        if (!moved) return;
-        setProjectRevision(v => v + 1);
-        setActiveProjectKey(targetProject);
-        if (activeBoardIdRef.current === boardId) {
-          onActiveBoardChangeRef.current?.(boardId);
-        }
-        const destName = targetProject === '.' ? (workspaceRef.current?.site.title || 'Workspace') : targetProject.slice(2);
-        popToast(`Moved board to ${destName}`);
-      } catch (err) {
-        setStatusMsg(err instanceof Error ? err.message : 'Could not move board');
-      }
-    },
-    [adapter, popToast, withSavedBoard],
-  );
-
-  const handleRevealBoard = useCallback(
-    async (boardId: string) => {
-      if (!adapter.revealBoardInVault) return;
-      const ok = await adapter.revealBoardInVault(boardId);
-      if (ok) popToast('Revealed .storyboard.md in Vault');
-    },
-    [adapter, popToast],
-  );
-
-  const linkVaultPathsToActiveBoard = useCallback(
-    (paths: readonly string[], anchorWorld?: { x: number; y: number }) => {
-      if (!editable || !displayedActiveBoard || paths.length === 0) return;
-      const targetBoardId = displayedActiveBoard.id;
-      const basePos =
-        anchorWorld ??
-        computeSmartCenterPlacement(viewportCenterRef.current, displayedActiveBoard.items);
-      let addedCount = 0;
-      mutateBoardById(
-        targetBoardId,
-        b => {
-          let next = b;
-          paths.forEach((p, idx) => {
-            const res = addVaultLinkItem(next, p, {
-              x: Math.round(basePos.x + idx * 28),
-              y: Math.round(basePos.y + idx * 24),
-            });
-            if (res.item) {
-              next = res.board;
-              addedCount += 1;
-            }
-          });
-          return next;
-        },
-        true,
-        paths.length === 1 ? 'Linked local file' : `Linked ${paths.length} local files`,
-      );
-      if (addedCount > 0) {
-        popToast(addedCount === 1 ? 'Linked local Vault file!' : `Linked ${addedCount} Vault files!`);
-      }
-    },
-    [editable, displayedActiveBoard, mutateBoardById, popToast],
-  );
-
-  const handlePickVaultFile = useCallback(async () => {
-    if (!adapter.pickVaultFile || !editable || !displayedActiveBoard) return;
-    const chosen = await adapter.pickVaultFile();
-    if (chosen) {
-      linkVaultPathsToActiveBoard([chosen]);
-    }
-  }, [adapter, editable, displayedActiveBoard, linkVaultPathsToActiveBoard]);
-
-  const handleDropVaultFiles = useCallback(
-    (dataTransfer: DataTransfer | null, worldPos: { x: number; y: number }) => {
-      if (!adapter.resolveDroppedVaultFiles || !editable || !displayedActiveBoard) return;
-      const paths = adapter.resolveDroppedVaultFiles(dataTransfer, displayedActiveBoard.id);
-      if (paths.length > 0) {
-        linkVaultPathsToActiveBoard(paths, worldPos);
-      }
-    },
-    [adapter, editable, displayedActiveBoard, linkVaultPathsToActiveBoard],
-  );
-
-  const handleOpenVaultFile = useMemo(() => adapter.openVaultFile?.bind(adapter), [adapter]);
 
   if (loadError) {
     return (
@@ -1491,16 +762,7 @@ export const App: React.FC<AppProps> = ({
         showPublishState={showPublishState}
         newBoardOpen={overlayKind === 'new-board'}
         workspaceTitle={workspace.site.title}
-        editingTitle={editingTitle}
-        titleDraft={titleDraft}
-        titleInputRef={titleInputRef}
-        titleComposingRef={titleComposingRef}
-        pendingTitleBlurRef={pendingTitleBlurRef}
-        cancelTitleRef={cancelTitleRef}
-        onStartEditTitle={startEditTitle}
-        onTitleDraftChange={setTitleDraft}
         onCommitSiteTitle={commitSiteTitle}
-        onCancelEditTitle={() => setEditingTitle(false)}
         onSelectProject={handleSelectProject}
         onSelectBoard={(b, e) => {
           const isKeyboardClick = e.detail === 0;
@@ -1922,14 +1184,7 @@ export const App: React.FC<AppProps> = ({
           onStartDragItem={startInboxDrag}
           draggingItemId={inboxDrag?.item.id}
           freshCapturedId={freshCapturedId}
-          onPromote={async id => {
-            // A browser may synthesize a click after pointerup, even on a cancelled drag.
-            if (suppressedInboxPinRef.current === id) {
-              suppressedInboxPinRef.current = null;
-              return;
-            }
-            await handlePromoteInbox(id);
-          }}
+          onPromote={handlePinClick}
           onDelete={handleDeleteInbox}
         />
       )}
