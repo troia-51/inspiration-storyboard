@@ -41,6 +41,12 @@ export function isEventOwnedByShell(shell: HTMLElement | null, e: Event): boolea
   return !group || group.shells.size === 1 || group.last === shell;
 }
 
+type CompositionSignals = { isComposing?: boolean; keyCode?: number };
+
+export function isComposingEvent(e: CompositionSignals & { nativeEvent?: CompositionSignals }): boolean {
+  return e.isComposing || e.keyCode === 229 || e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229;
+}
+
 export function isEditingTarget(target: EventTarget | null): boolean {
   const node = target as Node | null;
   // Text nodes may belong to a different Obsidian window.

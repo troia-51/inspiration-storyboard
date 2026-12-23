@@ -1,5 +1,7 @@
 import type { BoardDocument } from './types.ts';
 
+export { normalizeVaultLinkPath } from './types.ts';
+
 /**
  * Project folder identity relative to the configured boardsFolder.
  * '.' = boards sitting directly inside boardsFolder (the Default Project).
@@ -61,22 +63,6 @@ export async function allocateUniqueStoryboardPath(
     const path = `${base}${i === 1 ? '' : ' ' + i}.storyboard.md`;
     if (!await exists(path)) return path;
   }
-}
-
-/**
- * Validate a single Vault-relative file path for local Markdown / file linking.
- * Rejects traversal, absolute root, Windows drive letters, backslashes, control chars,
- * and Obsidian wikilink/URI delimiters.
- */
-export function normalizeVaultLinkPath(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 512) return null;
-  if (trimmed.startsWith('/') || /^[a-zA-Z]:/.test(trimmed)) return null;
-  if (/[\\\x00-\x1f\x7f-\x9f|?#\[\]]|%(?:25|2e|2f|3a|5c)/i.test(trimmed)) return null;
-  const parts = trimmed.split('/');
-  if (parts.some(part => !part || part === '.' || part === '..')) return null;
-  return parts.join('/');
 }
 
 function validateProjectName(clean: string): string | null {

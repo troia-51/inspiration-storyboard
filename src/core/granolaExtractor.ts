@@ -1,4 +1,4 @@
-import type { ExtractedArticle } from './articleExtractor.ts';
+import type { ExtractedArticle } from './articleText.ts';
 import { count, isPublicHttpUrl, list, text } from './sourceUrlParsers.ts';
 import { isHttpUrl, isRecord } from './types.ts';
 
@@ -183,7 +183,7 @@ function findNote({ jsonRows, resolve }: NonNullable<ReturnType<typeof readFligh
   return { body, document, metadata: metadata ?? {} };
 }
 
-type ArticleTools = Pick<typeof import('./articleExtractor.ts'), 'conciseText' | 'truncateBody' | 'fencedCode'> & {
+type ArticleTools = Pick<typeof import('./articleText.ts'), 'conciseText' | 'truncateBody' | 'fencedCode'> & {
   pageUrl: string;
   maxChars: number;
   maxImages: number;
