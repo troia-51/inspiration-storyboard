@@ -253,7 +253,7 @@ describe('Round 15 · pointer, keyboard and tool boundaries', () => {
     });
     observer.observe(host, { childList: true, subtree: true });
     try {
-      expect(obsidianTooltipFor(button)).toBe('Peel The original left to return to Inbox');
+      expectSilentPeel(button, 'Peel The original left to return to Inbox');
       const pointer = (target: EventTarget, type: string, x: number) => act(async () => {
         target.dispatchEvent(new PointerEvent(type, {
           bubbles: true, cancelable: true, pointerId: 3, pointerType: 'mouse',
@@ -380,6 +380,21 @@ function hover(target: Element) {
   return tooltip;
 }
 
+const peelButtons = 'button.sb-peel-corner[data-source-peel], button.sb-peel-corner[data-note-peel]';
+function expectSilentPeel(button: Element, name?: string) {
+  expect(button.matches(peelButtons)).toBe(true);
+  const id = button.getAttribute('aria-labelledby') ?? '';
+  expect(id).toMatch(/^\S+$/);
+  const label = one('span.sb-sr-only', button);
+  expect(button.ownerDocument.getElementById(id)).toBe(label);
+  expect(label.textContent).toEqual(name ?? expect.stringMatching(/\S/));
+  expect(button.querySelector('svg[aria-hidden="true"] path')).not.toBeNull();
+  for (const target of [button, ...button.querySelectorAll('*')]) {
+    expect(target.matches('[aria-label], [title], [data-tip], [data-tooltip-position]')).toBe(false);
+    expect(hover(target)).toBeNull();
+  }
+}
+
 const controls = [
   'button', 'a[href]', 'input', 'textarea', 'select', 'label.sb-pocket-upload', '[role="button"]',
   'hose-button', 'hose-rating', 'hose-tabs', 'hose-toggle', 'hose-tooltip', 'hose-toast',
@@ -388,6 +403,10 @@ function auditControls() {
   const elements = all(controls);
   expect(elements.length).toBeGreaterThan(0);
   for (const el of elements) {
+    if (el.matches(peelButtons)) {
+      expectSilentPeel(el);
+      continue;
+    }
     const hint = el.getAttribute('aria-label');
     const context = el.outerHTML.slice(0, 160);
     expect(hint?.trim(), context).toBeTruthy();
@@ -442,7 +461,7 @@ describe('Round 15 · Obsidian hover targets', () => {
     expect(hover(one('.x-verified-icon path'))).toBe('Verified');
     expect(hover(one('.x-mention-text'))).toBeNull();
     expect(hover(one('.x-link-text'))).toBeNull();
-    expect(hover(one(quick))).toBe('Peel The original left to return to Inbox');
+    expectSilentPeel(one(quick), 'Peel The original left to return to Inbox');
     await click(one('.x-card-text'));
     expect(all('.sb-tear-plate img').map(hover)).toEqual([
       'Open image 1 for The original', 'Open image 2 for The original',
@@ -512,8 +531,8 @@ describe('Round 15 · Obsidian hover targets', () => {
       '.sb-edge-path.is-dashed', '[data-stroke-id="line"]']) {
       expect(hover(one(selector)), selector).toBeNull();
     }
-    expect(hover(one('.sb-ai-del'))).toBe('Delete collaborator note');
-    expect(hover(one('.sb-judgment-del'))).toBe('Delete margin note');
+    expectSilentPeel(one('.sb-ai-del[data-note-peel="ai"]'), 'Delete collaborator note');
+    expectSilentPeel(one('.sb-judgment-del[data-note-peel="pink"]'), 'Delete margin note');
     expect(hover(one('.sb-judgment-input'))).toBe('Edit margin note');
     expect(hover(one('.sb-tool-inbox .sb-tool-badge'))).toBe('Inbox (1)');
     expect(hover(one('.sb-tool-btn.pen-nib svg'))).toBe('Redline pen');
@@ -574,7 +593,7 @@ describe('Round 15 · Obsidian hover targets', () => {
     expect(one('.sb-action-status').textContent).toMatch(/peel.*left.*return/i);
     expect(all('[data-inbox-panel]')).toHaveLength(0);
     const pinned = one('.tool-select [data-source-peel="pin"]');
-    expect(hover(pinned)).toBe('Peel Fresh link left to return to Inbox');
+    expectSilentPeel(pinned, 'Peel Fresh link left to return to Inbox');
     const before = v.saved();
     await triggerPeelKey(pinned);
     expect(v.saved().items).toEqual(board().items);

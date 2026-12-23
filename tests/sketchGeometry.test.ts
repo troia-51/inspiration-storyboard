@@ -416,9 +416,12 @@ describe('sketch shortcuts', () => {
     });
 
   it('respects the Shift rules for editing shortcuts', () => {
-    for (const key of 'pkai') {
+    for (const key of 'pki') {
       expect(resolveCanvasShortcut({ key, shiftKey: true }, canvas)).toStrictEqual(resolveCanvasShortcut({ key }, canvas));
     }
+    expect(resolveCanvasShortcut({ key: 'a', shiftKey: true }, canvas)).toStrictEqual({
+      kind: 'action', action: { type: 'TOGGLE_TOOL', tool: 'connect-dashed', editable: true },
+    });
     for (const key of 'orletn') {
       expect(resolveCanvasShortcut({ key, shiftKey: true }, canvas), key).toBeNull();
     }

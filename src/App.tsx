@@ -47,6 +47,7 @@ import {
   updateAINote,
   updateConnectionBend,
   updateConnectionLabel,
+  updateConnectionStyle,
   updateStroke,
   updateItem,
   updateJudgmentNote,
@@ -60,6 +61,7 @@ import {
   type BoardDocument,
   type CanvasItem,
   type CanvasTextItem,
+  type Connection,
   type InboxItem,
   type RedlineStroke,
   type SiteConfig,
@@ -82,6 +84,7 @@ import { useBoardPersistence } from './components/useBoardPersistence';
 import { useBoardTabDrag } from './components/useBoardTabDrag';
 import { useBoardUndoRedo, type BoardDeleteFlight } from './components/useBoardUndoRedo';
 import { fileToDataUrl, useCanvasPaste } from './components/useCanvasPaste';
+import { useSilentCardRefresh } from './components/useSilentCardRefresh';
 import { isEditingTarget, isEventOwnedByShell, registerWorkspaceShell } from './components/workspaceEvents';
 import { EvidenceDrawer } from './components/EvidenceDrawer';
 import type { CopiedAINote } from './components/NoteContextMenu';
@@ -138,6 +141,8 @@ export const App: React.FC<AppProps> = ({
   const tabsLabelId = useId();
   const appShellRef = useRef<HTMLDivElement | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(() => adapter.peekCachedWorkspace?.() ?? null);
+  // A replacement adapter can render before its workspace replaces the previous selection.
+  const [workspaceAdapter, setWorkspaceAdapter] = useState<WorkspaceAdapter | null>(workspace ? adapter : null);
   const initialRef = useRef<{ adapter: WorkspaceAdapter; workspace: WorkspaceState | null; initialLoad?: Promise<WorkspaceState> } | null>(
     { adapter, workspace, initialLoad },
   );
@@ -310,6 +315,7 @@ export const App: React.FC<AppProps> = ({
       confirmedBoardOrderRef.current = next.boards.map(b => b.slug);
       workspaceRef.current = next;
       setWorkspace(next);
+      setWorkspaceAdapter(adapter);
       const { id, linkedId } = openingBoard(next.boards, resolveInitialBoardIdRef.current(), disableHashSync);
       activeBoardIdRef.current = id;
       setActiveBoardId(id);
@@ -349,6 +355,7 @@ export const App: React.FC<AppProps> = ({
     } else {
       activeBoardIdRef.current = null;
       setWorkspace(null);
+      setWorkspaceAdapter(null);
       const loader = initial?.initialLoad ?? adapter.loadWorkspace();
       void loader.then(applyWorkspace).catch(err => {
         if (!alive) return;
@@ -579,6 +586,11 @@ export const App: React.FC<AppProps> = ({
   } = useBoardPersistence({
     adapter, adapterRef, activeBoardId, workspaceRef, setWorkspace, setStatusMsg, overlayKindRef,
     undoStackRef, redoStackRef, setUndoVersion, onRegisterFlush,
+  });
+
+  useSilentCardRefresh({
+    editable, adapter, adapterRef, targetBoardId: selectedContext.board?.id ?? null,
+    targetItem: workspaceAdapter === adapter ? selectedContext.item : null, mutateBoardById,
   });
 
   const { recordStroke, demoteCard, handleUndoStroke, handleRedoBoard } = useBoardUndoRedo({
@@ -1630,13 +1642,24 @@ export const App: React.FC<AppProps> = ({
             popToast('Linked as child!');
             return true;
           }}
-          onAddConnection={(fromId, toId, label) => {
-            mutateActiveBoard(b => addConnection(b, fromId, toId, label, 'curved'), true, 'Added connection');
-            popToast('Connected with curve!');
+          onAddConnection={(fromId, toId, label, style: Connection['style'] = 'curved') => {
+            const changed = mutateBoardById(
+              displayedActiveBoard.id,
+              b => addConnection(b, fromId, toId, label, style),
+              true,
+              style === 'dashed' ? 'Added dashed connection' : 'Added connection',
+            );
+            if (changed) popToast(style === 'dashed' ? 'Connected with dashed arrow!' : 'Connected with curve!');
           }}
           onUpdateConnectionLabel={(connId, label, boardId = displayedActiveBoard.id) => {
             if (boardId !== activeBoardIdRef.current) return;
             mutateBoardById(boardId, b => updateConnectionLabel(b, connId, label), true, 'Edited link label');
+          }}
+          onUpdateConnectionStyle={(connId, style, boardId = displayedActiveBoard.id) => {
+            if (boardId !== activeBoardIdRef.current) return;
+            const message = style === 'dashed' ? 'Switched to dashed arrow' : 'Switched to solid arrow';
+            const changed = mutateBoardById(boardId, b => updateConnectionStyle(b, connId, style), true, message);
+            if (changed) popToast(message);
           }}
           onUpdateConnectionBend={(connId, bend, boardId = displayedActiveBoard.id) => {
             if (boardId !== activeBoardIdRef.current) return;

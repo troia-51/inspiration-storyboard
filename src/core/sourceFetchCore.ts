@@ -6,7 +6,9 @@ import { count, detectSourceKind, isPublicHttpUrl, list, parseGitHubTarget, pars
 import { isHttpUrl, isRecord, type GitHubData, type InboxItem, type SourceKind, type XPostData } from './types.ts';
 
 type CaptureHost = 'server' | 'vault';
-const imageFailureNote = 'Some images failed to download. Try pasting a screenshot.';
+export const GITHUB_RATE_LIMIT_NOTE_PREFIX = 'GitHub API access was limited.';
+export const IMAGE_CAPTURE_FAILURE_NOTE = 'Some images failed to download. Try pasting a screenshot.';
+export const PAGE_CAPTURE_FAILURE_NOTE = 'We saved the link but could not load the page. Paste text or a screenshot to add context.';
 
 export function assetFilename(hash: string, extension: string) {
   return hash + '.' + extension;
@@ -264,7 +266,7 @@ async function githubPreview(io: CaptureIO, ...paths: string[]) {
       // An entity may have no preview. Try the repository preview if available.
     }
   }
-  return { notes: imageFailureNote };
+  return { notes: IMAGE_CAPTURE_FAILURE_NOTE };
 }
 
 async function captureBlob(target: Extract<GitHubTarget, { kind: 'blob' }>, io: CaptureIO): Promise<Partial<InboxItem>> {
@@ -324,8 +326,8 @@ async function captureGitHub(
     else githubData.number = target.number;
     return {
       ...page, githubData, notes: kind === 'repo'
-        ? 'GitHub API access was limited. Repository statistics are unavailable.'
-        : 'GitHub API access was limited. Saved the page preview.',
+        ? GITHUB_RATE_LIMIT_NOTE_PREFIX + ' Repository statistics are unavailable.'
+        : GITHUB_RATE_LIMIT_NOTE_PREFIX + ' Saved the page preview.',
     };
   }
   if (kind === 'repo') {
@@ -448,7 +450,7 @@ export async function captureUrl(raw: string, id: string, host: CaptureHost, tra
       if (vault && !(error instanceof HttpError && error.status === 404)) throw error;
       if (vault && target) byUrl.set(target.href, undefined);
     }
-    if (!optional) item.notes = imageFailureNote;
+    if (!optional) item.notes = IMAGE_CAPTURE_FAILURE_NOTE;
   }
 
   try {
@@ -481,7 +483,7 @@ export async function captureUrl(raw: string, id: string, host: CaptureHost, tra
     }));
   } catch (error) {
     if (vault) throw error;
-    item.notes = 'We saved the link but could not load the page. Paste text or a screenshot to add context.';
+    item.notes = PAGE_CAPTURE_FAILURE_NOTE;
     return item;
   }
 }

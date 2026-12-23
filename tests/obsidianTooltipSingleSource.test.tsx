@@ -123,6 +123,15 @@ function expectNames(selector: string, names: string[]) {
   expect.soft(actual.sort(), selector).toEqual([...names].sort());
 }
 
+function expectPeelNames(kind: 'source' | 'note', names: Record<string, string>) {
+  const attr = `data-${kind}-peel`;
+  expect(host.querySelectorAll(`[${attr}]`)).toHaveLength(Object.keys(names).length);
+  for (const [id, name] of Object.entries(names)) {
+    const button = one(`button.sb-peel-corner[${attr}="${id}"]`);
+    expect(button.querySelector('span.sb-sr-only')?.textContent, id).toBe(name);
+  }
+}
+
 // The same controls survive many overlay changes. Count each name once per rule
 // and report all failures after visiting every state, without printing the DOM.
 function record(rule: string, element: Element) {
@@ -140,6 +149,19 @@ function finishAudit() {
 const topButtons = '.sb-toolbar button, .sb-zoom-pill button, .sb-note-inspector-dock button, .sb-fan-dock button, .sb-image-dock button';
 function assertControlLabels(root: ParentNode) {
   for (const el of root.querySelectorAll('button, a[href], input, textarea, .sb-pocket-upload, hose-rating')) {
+    if (el.matches('button.sb-peel-corner[data-source-peel], button.sb-peel-corner[data-note-peel]')) {
+      const labelId = el.getAttribute('aria-labelledby');
+      const label = el.querySelector('span.sb-sr-only');
+      if (!labelId || /\s/.test(labelId) || !label?.textContent?.trim() || el.ownerDocument.getElementById(labelId) !== label) {
+        record('Invalid peel label', el);
+      }
+      if (!el.querySelector('svg[aria-hidden="true"] path')) record('Missing peel icon path', el);
+      for (const target of [el, ...el.querySelectorAll('*')]) {
+        if (target.matches('[aria-label], [title], [data-tip], [data-tooltip-position]')) record('Unexpected peel hint', target);
+        if (target.closest('[aria-label]')) record('Unexpected peel tooltip', target);
+      }
+      continue;
+    }
     if (el.matches('[data-note-inspector] textarea')) {
       const labelId = el.getAttribute('aria-labelledby');
       if (!labelId || !el.ownerDocument.getElementById(labelId)?.textContent?.trim()) record('Missing editor label', el);
@@ -167,13 +189,13 @@ const webTools: Record<string, string> = {
   'Sketch box': 'Sketch box [R]', 'Sketch arrow': 'Sketch arrow [L]',
   'Text tool': 'Text [T]', Eraser: 'Eraser [E]', 'Undo sketch': 'Undo sketch [⌘Z]',
   'Fit board or step through cards': 'Fit / Step focus [F]', 'Add margin note': 'Add margin note [N]',
-  'Draw curved arrow': 'Connect cards [A]', 'Inbox (1)': 'Inbox (1) [I]',
+  'Draw curved arrow': 'Connect cards [A]', 'Draw dashed arrow': 'Connect cards (dashed) [⇧A]', 'Inbox (1)': 'Inbox (1) [I]',
 };
 
 const shortcutKeys: Record<string, string> = {
   'Select and drag': 'V', 'Pan canvas': 'H', 'Lasso select': 'S', 'Redline pen': 'P', 'Sketch circle': 'O',
   'Sketch box': 'R', 'Sketch arrow': 'L', 'Text tool': 'T', Eraser: 'E',
-  'Fit board or step through cards': 'F', 'Add margin note': 'N', 'Draw curved arrow': 'A', 'Inbox (1)': 'I',
+  'Fit board or step through cards': 'F', 'Add margin note': 'N', 'Draw curved arrow': 'A', 'Draw dashed arrow': '⇧A', 'Inbox (1)': 'I',
 };
 
 function assertWebTooltipSources(root: ParentNode) {
@@ -188,7 +210,7 @@ function assertWebTooltipSources(root: ParentNode) {
   const titled = [
     '.sb-ink-btn', '.sb-zoom-pill button', '.sb-hose-nav-overlay button', '[data-note-inspector] button',
     '[data-inbox-panel] button', '.sb-pocket-upload', '[data-evidence-drawer] button', '.sb-tear-plate',
-    '.sb-peel-corner', '.sb-card-plunger', '.sb-edge-del', '.sb-tear-orig-link',
+    '.sb-card-plunger', '.sb-edge-del', '.sb-tear-orig-link',
   ];
   for (const el of root.querySelectorAll(titled.join(','))) {
     if (!el.getAttribute('title')?.trim()) record('Missing web title', el);
@@ -224,8 +246,11 @@ function checkCanvas(embedded: boolean) {
   expectNames('.sb-edge-pill .sb-edge-del', ['Delete connection']);
   expectNames('.sb-edge-ghost-actions .sb-edge-del', ['Delete connection']);
   expectNames('.sb-edge-pill span', ['Edit connection label']);
-  expectNames('[data-source-peel]', ['Peel Field notes left to return to Inbox', 'Peel Reference left to remove from board']);
-  expectNames('[data-note-peel]', ['Delete collaborator note', 'Delete margin note']);
+  expectPeelNames('source', {
+    post: 'Peel Field notes left to return to Inbox',
+    local: 'Peel Reference left to remove from board',
+  });
+  expectPeelNames('note', { blue: 'Delete collaborator note', pink: 'Delete margin note' });
   expectNames('[data-source-plunger]', [plunger, plunger]);
   expectNames('[data-note-plunger]', [plunger, plunger]);
   if (embedded) expectNames('.vault-note-link-btn', ['Open Notes/Reference.md in Obsidian']);

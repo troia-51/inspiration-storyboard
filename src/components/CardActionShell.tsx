@@ -1,5 +1,4 @@
 import React from 'react';
-import { buildTooltipProps, useTooltipHostMode } from '../api/TooltipHostContext';
 import type { Verdict } from '../core/types';
 import { VerdictPlunger } from './VerdictPlunger';
 
@@ -30,10 +29,9 @@ interface CardActionShellProps {
 
 export function CardActionShell({
   as: Card = 'article', nodeId, cardKind, cardWidth = 340, verdict = 'none', className,
-  unitClassName, peelClassName, peelAttr = 'source', plungerScope = 'source', peelAriaLabel, peelTitle,
+  unitClassName, peelClassName, peelAttr = 'source', plungerScope = 'source', peelAriaLabel,
   onPeel, onSetVerdict, onPointerDown, onClick, onContextMenu, afterCard, children,
 }: CardActionShellProps) {
-  const tooltipMode = useTooltipHostMode();
   const cardRef = React.useRef<HTMLElement>(null);
   const [peelState, setPeelState] = React.useState<{ progress: number; arcY: number; releasing?: boolean } | null>(null);
   const cleanupRef = React.useRef<(() => void) | null>(null);
@@ -114,6 +112,7 @@ export function CardActionShell({
     ? `polygon(0% 0%, ${peelTx.toFixed(1)}% 0%, ${peelMx.toFixed(1)}% 50%, ${peelBx.toFixed(1)}% 100%, 0% 100%)`
     : undefined;
   const peelGradId = React.useId();
+  const peelLabelId = React.useId();
 
   const unitClass = [
     unitClassName,
@@ -151,13 +150,14 @@ export function CardActionShell({
             className={['sb-peel-corner', peelClassName].filter(Boolean).join(' ')}
             data-source-peel={peelAttr === 'source' ? nodeId : undefined}
             data-note-peel={peelAttr === 'note' ? nodeId : undefined}
-            {...buildTooltipProps(tooltipMode, { ariaLabel: peelAriaLabel, title: peelTitle })}
+            aria-labelledby={peelLabelId}
             onPointerDown={handlePeelPointerDown}
             onClick={e => {
               e.stopPropagation();
               if (e.detail === 0 && !cleanupRef.current) onPeel();
             }}
           >
+            <span id={peelLabelId} className="sb-sr-only">{peelAriaLabel}</span>
             <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
               <path className="sb-peel-corner-bg" d="M2 0 L32 0 L32 30 Q20 12 2 0 Z" />
               <path className="sb-peel-corner-fold" d="M2 0 Q10 14 2 22 Q16 14 32 30 Q20 12 2 0 Z" />

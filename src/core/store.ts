@@ -1,9 +1,11 @@
 import { roundCoordinate } from './canvasCoordinates.ts';
+import { isGranolaNoteUrl } from './granolaExtractor.ts';
+import { GITHUB_RATE_LIMIT_NOTE_PREFIX, IMAGE_CAPTURE_FAILURE_NOTE, PAGE_CAPTURE_FAILURE_NOTE } from './sourceFetchCore.ts';
 import type {
   AINoteCard, BoardDocument, CanvasItem, CanvasNode, Connection, InboxItem,
   JudgmentNoteCard, RedlineStroke, SourceKind, StarRating, Verdict,
 } from './types.ts';
-import { isCanvasItem, isRedlineStroke, isStarRating, isValidBoardSlug, isValidId, isVerdict } from './types.ts';
+import { isCanvasItem, isHttpUrl, isRecord, isRedlineStroke, isStarRating, isValidBoardSlug, isValidId, isVerdict } from './types.ts';
 import { INBOX_CARD_WIDTH } from './inboxDrag.ts';
 import { fileTitleFromVaultPath, normalizeVaultLinkPath } from './projects.ts';
 
@@ -91,6 +93,116 @@ export function updateItem(board: BoardDocument, itemId: string, patch: Patch<Ca
   return items === board.items ? board : { ...board, items };
 }
 
+function hasText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+export function shouldSilentRefreshItem(item: CanvasItem): boolean {
+  if (item.vaultLink || !isHttpUrl(item.url) || item.sourceKind === 'screenshot') return false;
+  if (isGranolaNoteUrl(item.url)) return true;
+  switch (item.sourceKind) {
+    case 'other': return !hasText(item.articleData?.content);
+    case 'github': return !hasText(item.githubData?.body);
+    case 'x': return !hasText(item.xData?.text);
+    default: return false;
+  }
+}
+
+// Capture transports can reorder fields or omit undefined values during serialization.
+function sameCardValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a)) {
+    return Array.isArray(b) && a.length === b.length && a.every((value, i) => sameCardValue(value, b[i]));
+  }
+  if (!isRecord(a) || !isRecord(b)) return false;
+  for (const key of Object.keys(a)) {
+    if (!sameCardValue(a[key], Object.hasOwn(b, key) ? b[key] : undefined)) return false;
+  }
+  return Object.keys(b).every(key => b[key] === undefined || Object.hasOwn(a, key));
+}
+
+export function applyRecapturedItem(board: BoardDocument, itemId: string, captured: InboxItem): BoardDocument {
+  const index = board.items.findIndex(entry => entry.id === itemId);
+  const item = board.items[index];
+  if (!item || item.vaultLink || !item.url || captured.notes === PAGE_CAPTURE_FAILURE_NOTE) return board;
+  const url = item.url.trim();
+  if (captured.url !== undefined && (typeof captured.url !== 'string' || captured.url.trim() !== url)) return board;
+
+  const { articleData, githubData, xData, pinterestData } = captured;
+  const githubRateLimited = Boolean(captured.notes?.startsWith(GITHUB_RATE_LIMIT_NOTE_PREFIX));
+  const preservedGitHub = githubRateLimited ? item.githubData : undefined;
+  if (preservedGitHub && !hasText(githubData?.body)) return board;
+  if ((hasText(item.articleData?.content) && !hasText(articleData?.content)) ||
+    (hasText(item.githubData?.body) && !hasText(githubData?.body)) ||
+    (hasText(item.xData?.text) && !hasText(xData?.text)) ||
+    (item.sourceKind === 'github' && item.githubData && !githubData) ||
+    (item.sourceKind === 'x' && item.xData && !xData)) return board;
+
+  // Start with the live card so edits made during the request survive.
+  const merged = { ...item };
+  if (!item.tags.length && captured.tags?.length) merged.tags = [...captured.tags];
+  if (item.sourceKind === 'other' && !item.screenshotData && captured.sourceKind !== 'screenshot') {
+    merged.sourceKind = captured.sourceKind;
+  }
+  const hasNonUrlTitle = hasText(item.title) && !isHttpUrl(item.title.trim());
+  const keepGitHubTitle = preservedGitHub && hasNonUrlTitle;
+  if (!keepGitHubTitle && hasText(captured.title) && (!isHttpUrl(captured.title.trim()) || !hasNonUrlTitle)) {
+    merged.title = captured.title;
+  }
+  if (hasText(captured.description) && (!preservedGitHub || !hasText(item.description))) {
+    merged.description = captured.description;
+  }
+
+  const imageFailed = captured.notes === IMAGE_CAPTURE_FAILURE_NOTE;
+  if (articleData && hasText(articleData.content)) {
+    // Optional inline image failures leave no capture note.
+    merged.articleData = articleData.mediaAssets?.length === 0 && item.articleData?.mediaAssets.length &&
+      (imageFailed || articleData.content === item.articleData.content)
+      ? { ...articleData, mediaAssets: item.articleData.mediaAssets }
+      : articleData;
+  }
+  if (githubData) {
+    const ogAsset = githubData.ogAsset ?? item.githubData?.ogAsset;
+    merged.githubData = preservedGitHub ? {
+      ...preservedGitHub, body: githubData.body, truncated: githubData.truncated, ogAsset,
+      description: hasText(preservedGitHub.description) ? preservedGitHub.description : githubData.description,
+    } : { ...githubData, ogAsset };
+  }
+  let thumbnailAsset = captured.thumbnailAsset;
+  if (xData) {
+    merged.xData = { ...xData };
+    if (imageFailed && item.xData) {
+      if (!hasText(xData.avatarAsset)) merged.xData.avatarAsset = item.xData.avatarAsset;
+      if ((xData.mediaAssets?.length ?? 0) < item.xData.mediaAssets.length) {
+        merged.xData.mediaAssets = item.xData.mediaAssets;
+      }
+      const coverAsset = item.xData.article?.coverAsset;
+      if (xData.article && !hasText(xData.article.coverAsset) && hasText(coverAsset)) {
+        merged.xData.article = { ...xData.article, coverAsset };
+      }
+      if (thumbnailAsset && thumbnailAsset === xData.mediaAssets?.[0] && !hasText(xData.article?.coverAsset)) {
+        thumbnailAsset = merged.xData.article?.coverAsset ?? merged.xData.mediaAssets[0];
+      }
+    }
+  }
+  if (!item.screenshotData || item.thumbnailAsset !== item.screenshotData.imageAsset) {
+    merged.thumbnailAsset = thumbnailAsset ?? item.thumbnailAsset;
+  }
+  if (pinterestData) {
+    const { imageAsset, description } = pinterestData;
+    merged.pinterestData = {
+      ...pinterestData,
+      imageAsset: hasText(imageAsset) ? imageAsset : item.pinterestData?.imageAsset,
+      description: hasText(description) ? description : item.pinterestData?.description,
+    };
+  }
+
+  if (!isCanvasItem(merged) || sameCardValue(item, merged)) return board;
+  const items = board.items.slice();
+  items[index] = merged;
+  return { ...board, items };
+}
+
 export function setItemVerdict(board: BoardDocument, itemId: string, verdict: Verdict): BoardDocument {
   return updateItem(board, itemId, { verdict });
 }
@@ -166,6 +278,21 @@ export function addConnection(board: BoardDocument, fromId: string, toId: string
 export function updateConnectionLabel(board: BoardDocument, connId: string, label: string): BoardDocument {
   const connections = patchById(board.connections, connId, { label });
   return connections === board.connections ? board : { ...board, connections };
+}
+
+export function updateConnectionStyle(
+  board: BoardDocument,
+  connId: string,
+  style: 'curved' | 'dashed',
+): BoardDocument {
+  if (style !== 'curved' && style !== 'dashed') return board;
+  const index = board.connections.findIndex(edge => edge.id === connId);
+  if (index < 0) return board;
+  const edge = board.connections[index];
+  if (edge.style === style || (edge.style === undefined && style === 'curved')) return board;
+  const connections = board.connections.slice();
+  connections[index] = { ...edge, style };
+  return { ...board, connections };
 }
 
 export function updateConnectionBend(
