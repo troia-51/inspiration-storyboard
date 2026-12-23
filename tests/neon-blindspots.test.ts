@@ -11,6 +11,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import * as client from '../src/api/client';
 import { StoryboardCanvas } from '../src/components/StoryboardCanvas';
+import { CanvasEdgesLayer } from '../src/components/canvas/CanvasEdgesLayer';
+import { CanvasNodesLayer } from '../src/components/canvas/CanvasNodesLayer';
+import { CanvasStrokesLayer } from '../src/components/canvas/CanvasStrokesLayer';
+import { CanvasToolbar } from '../src/components/canvas/CanvasToolbar';
 import { WavyHoseNav } from '../src/components/WavyHoseNav';
 import { EvidenceDrawer } from '../src/components/EvidenceDrawer';
 import { VerdictPlunger } from '../src/components/VerdictPlunger';
@@ -38,6 +42,7 @@ function board(slug: string): BoardDocument {
   };
 }
 
+const canvasLayers = new Set<ReactElement['type']>([CanvasEdgesLayer, CanvasNodesLayer, CanvasStrokesLayer, CanvasToolbar]);
 const roots: Root[] = [];
 afterEach(async () => {
   await act(async () => { for (const root of roots.splice(0)) root.unmount(); });
@@ -64,17 +69,21 @@ async function mount<P extends object>(
   roots.push(root);
   let elements: ReactElement[] = [];
   let navElements: ReactElement[] = [];
+  function renderComponent(el: ReactElement) {
+    const fn = el.type as FC<Record<string, unknown>>;
+    return fn(el.props as Record<string, unknown>) as ReactNode;
+  }
   function collectInto(target: ReactElement[], node: ReactNode) {
     Children.forEach(node, child => {
       if (!isValidElement<{ children?: ReactNode }>(child)) return;
       target.push(child);
-      collectInto(target, child.props.children);
+      // Expand the four hook-free canvas layers so the probe sees their actual handlers and host refs.
+      collectInto(target, canvasLayers.has(child.type) ? renderComponent(child) : child.props.children);
     });
   }
   function SubProbe({ el }: { el: ReactElement }) {
-    const fn = el.type as FC<Record<string, unknown>>;
     navElements = [];
-    collectInto(navElements, fn(el.props as Record<string, unknown>) as ReactNode);
+    collectInto(navElements, renderComponent(el));
     useLayoutEffect(() => {
       if (!hosts) return;
       for (const element of navElements) {

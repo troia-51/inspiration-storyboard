@@ -2,7 +2,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_STROKE_POINTS,
+  applyBatchDeltaToNodeBoxes,
   boardContentHeight,
+  buildBaseNodeBoxes,
   computeNodeSignatures,
   downsampleStrokePoints,
   getMeasuredHeight,
@@ -41,6 +43,51 @@ describe('canvas sketch helpers', () => {
       expect(getMeasuredHeight({}, id, 220)).toBe(220);
       expect(getMeasuredHeight({ [id]: 0 }, id, 220)).toBe(0);
     }
+  });
+
+  it('builds prototype-free node boxes in paint order with per-kind height defaults', () => {
+    const item: CanvasItem = {
+      id: '__proto__', x: 1, y: 2, width: 300, sourceKind: 'other', title: 'Desk',
+      createdAt: '', tags: [], verdict: 'none',
+    };
+    const ai: AINoteCard = {
+      id: 'constructor', x: 3, y: 4, width: 260,
+      breakdown: { sourceKind: 'other', keyTakeaway: 'fast', tradeoff: 'cost', whenToUse: 'now' },
+    };
+    const note = { id: '2', x: 5, y: 6, width: 220, text: 'keep' };
+    const board = { items: [item, { ...item, id: '10' }], aiNotes: [ai], judgmentNotes: [note] };
+    const { nodeBoxes, paintOrder } = buildBaseNodeBoxes(board, { '10': 0 });
+    expect(Object.getPrototypeOf(nodeBoxes)).toBeNull();
+    expect(paintOrder).toEqual(['__proto__', '10', 'constructor', '2']);
+    expect(paintOrder.map(id => nodeBoxes[id])).toEqual([
+      { id: '__proto__', kind: 'item', x: 1, y: 2, width: 300, height: 240 },
+      { id: '10', kind: 'item', x: 1, y: 2, width: 300, height: 0 },
+      { id: 'constructor', kind: 'ai', x: 3, y: 4, width: 260, height: 180 },
+      { id: '2', kind: 'judgment', x: 5, y: 6, width: 220, height: 140 },
+    ]);
+    const measured = buildBaseNodeBoxes(board, { ['__proto__']: 321, constructor: 222, '2': 123 });
+    expect(paintOrder.map(id => measured.nodeBoxes[id].height)).toEqual([321, 240, 222, 123]);
+  });
+
+  it('reuses the base boxes when idle or moving only free text', () => {
+    const { nodeBoxes } = buildBaseNodeBoxes({ items: [], aiNotes: [], judgmentNotes: [] }, {});
+    expect(applyBatchDeltaToNodeBoxes(nodeBoxes, null)).toBe(nodeBoxes);
+    expect(applyBatchDeltaToNodeBoxes(nodeBoxes, { nodeIds: new Set(), dx: 3, dy: 4 })).toBe(nodeBoxes);
+  });
+
+  it('rounds only the translated boxes, ignoring missing IDs and preserving the original geometry', () => {
+    const note = { id: '__proto__', x: 1.12, y: -3.45, width: 220, text: 'keep' };
+    const { nodeBoxes } = buildBaseNodeBoxes({
+      items: [], aiNotes: [], judgmentNotes: [note, { ...note, id: 'still' }],
+    }, {});
+    const moved = applyBatchDeltaToNodeBoxes(nodeBoxes, {
+      nodeIds: new Set(['__proto__', 'missing']), dx: 2.24, dy: -1.22,
+    });
+    expect(Object.getPrototypeOf(moved)).toBeNull();
+    expect(moved['__proto__']).toEqual({ id: '__proto__', kind: 'judgment', x: 3.4, y: -4.7, width: 220, height: 140 });
+    expect(nodeBoxes['__proto__']).toMatchObject({ x: 1.12, y: -3.45 });
+    expect(moved.still).toBe(nodeBoxes.still);
+    expect(Object.hasOwn(moved, 'missing')).toBe(false);
   });
 
   it('keeps short strokes intact and preserves ordered endpoints above the cap', () => {
