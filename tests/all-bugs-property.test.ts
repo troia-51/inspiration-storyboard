@@ -342,9 +342,7 @@ property('a pip jump keeps the next mouse drag or native swipe under user contro
     return createElement(WavyHoseNav, {
       projects, activeProjectKey: active, activeBoardId: null, totalBoardCount: 0, editable: true,
       tabsLabelId: 'pages', showPublishState: false, newBoardOpen: false, workspaceTitle: 'Desk',
-      editingTitle: false, titleDraft: '', titleInputRef: { current: null }, titleComposingRef: { current: false },
-      pendingTitleBlurRef: { current: false }, cancelTitleRef: { current: false }, onSelectProject: select,
-      onStartEditTitle: noop, onTitleDraftChange: noop, onCommitSiteTitle: noop, onCancelEditTitle: noop,
+      onSelectProject: select, onCommitSiteTitle: noop,
       onSelectBoard: noop, onToggleNewBoard: noop, onReorderBoard: noop,
     });
   }

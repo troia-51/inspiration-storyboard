@@ -1,5 +1,37 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { isComposingEvent } from '../src/components/workspaceEvents.ts';
+import {
+  hasActiveInlineCanvasEditor, hasOpenHoseContextMenu, hasOpenImageLightbox, isComposingEvent,
+} from '../src/components/workspaceEvents.ts';
+
+describe('workspace DOM boundaries', () => {
+  it.each([
+    ['<div data-free-text-editor></div>', hasActiveInlineCanvasEditor],
+    ['<input class="sb-edge-input">', hasActiveInlineCanvasEditor],
+    ['<div class="sb-hose-ctx-menu"></div>', hasOpenHoseContextMenu],
+    ['<div data-image-lightbox></div>', hasOpenImageLightbox],
+  ] as const)('detects %s only in its own shell', (markup, matches) => {
+    const shell = document.createElement('div');
+    const sibling = document.createElement('div');
+    const pane = document.createElement('section');
+    pane.innerHTML = markup;
+    sibling.append(pane);
+    document.body.append(shell, sibling);
+    try {
+      expect(matches(null)).toBe(false);
+      expect(matches(shell)).toBe(false);
+      expect(matches(sibling)).toBe(true);
+      shell.append(pane);
+      expect(matches(sibling)).toBe(false);
+      for (const predicate of [hasActiveInlineCanvasEditor, hasOpenHoseContextMenu, hasOpenImageLightbox]) {
+        expect(predicate(shell)).toBe(predicate === matches);
+      }
+    } finally {
+      shell.remove();
+      sibling.remove();
+    }
+  });
+});
 
 describe('isComposingEvent', () => {
   const normalKey = { isComposing: false, keyCode: 13 };

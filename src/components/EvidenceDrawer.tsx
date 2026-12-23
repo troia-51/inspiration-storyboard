@@ -12,12 +12,10 @@ import {
 } from '../core/indexDeck';
 import {
   buildCardPaperGeometry,
-  clampStarRating,
   defaultCardRating,
-  getChorusCaption,
   seedFromItemId,
 } from '../core/risoPaper';
-import { paintPausedRating, pauseRubberHose, type HoseRatingElement } from '../core/rubberHoseBridge';
+import { pauseRubberHose } from '../core/rubberHoseBridge';
 import { useAssetResolver } from '../api/AssetResolverContext';
 import { buildTooltipProps, useTooltipHostMode } from '../api/TooltipHostContext';
 import {
@@ -28,12 +26,22 @@ import {
   type StarRating,
   type Verdict,
 } from '../core/types';
-import { formatCompactCount, formatShortDate } from './SourceCard';
-import { AINoteView } from './NoteCard';
-import { InspectorClose, useInspectorKeys, ZoomControls } from './InspectorControls';
+import { formatShortDate } from './SourceCard';
+import { useInspectorKeys, ZoomControls } from './InspectorControls';
 import { useDeckSwipe } from './useDeckSwipe';
 import { VerdictPlunger } from './VerdictPlunger';
-import { isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
+import {
+  CollaboratorRead,
+  Cutouts,
+  PaperFiling,
+  SourceGallery,
+  SourcePaper,
+  SourceProse,
+  SourceTitleContent,
+} from './evidence/EvidenceDeckSheets';
+import { ImageLightbox } from './evidence/ImageLightbox';
+import { StarChorusRating } from './evidence/StarChorusRating';
+import { isComposingEvent, isEditingTarget, isEventOwnedByShell } from './workspaceEvents';
 
 type ClipCategory = 'PRINCIPLE' | 'ANTI-PATTERN' | 'TEST-NEXT';
 
@@ -70,258 +78,6 @@ function parseStampedNote(text: string) {
   const quoted = /^“([\s\S]*)”$/.exec(m[2]);
   return { cat: m[1], body: m[2], quote: quoted ? quoted[1] : null };
 }
-
-interface StarChorusRatingProps {
-  rating: StarRating;
-  editable: boolean;
-  compact?: boolean;
-  label: string;
-  onChange?: (next: StarRating) => void;
-}
-
-const StarChorusRating: React.FC<StarChorusRatingProps> = ({
-  rating,
-  editable,
-  compact = false,
-  label,
-  onChange,
-}) => {
-  const ref = useRef<HoseRatingElement | null>(null);
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
-
-  const hoseKey = `${editable ? 'edit' : 'ro'}:${label}`;
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const syncValue = () => {
-      if (el.ready && el.set) {
-        el.set(rating, true);
-        paintPausedRating(el);
-      } else {
-        // Never assign el.value before customElements.define() upgrades the element,
-        // or the own data property would permanently shadow HoseRating.prototype.value.
-        el.setAttribute('value', String(rating));
-      }
-    };
-    syncValue();
-    let cancelled = false;
-    if (typeof customElements !== 'undefined' && !customElements.get('hose-rating')) {
-      void customElements.whenDefined('hose-rating').then(() => {
-        if (!cancelled) syncValue();
-      });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [rating, hoseKey]);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || !editable) return;
-    const handleChange = () => {
-      const next = clampStarRating(Number(el.value));
-      onChangeRef.current?.(next);
-    };
-    el.addEventListener('change', handleChange);
-    return () => el.removeEventListener('change', handleChange);
-  }, [editable, hoseKey]);
-
-  const caption = !editable && rating === 0 ? 'All 5 asleep' : getChorusCaption(rating);
-
-  return (
-    <div
-      className={`sb-star-chorus ${compact ? 'is-compact' : 'is-pad'}`}
-      data-star-chorus={compact ? 'compact' : 'pad'}
-      data-rating={rating}
-    >
-      <div className="sb-star-chorus-stage">
-        <hose-rating
-          key={hoseKey}
-          ref={ref}
-          value={String(rating)}
-          label={label}
-          aria-label={editable ? label : `${label} (read-only)`}
-          disabled={!editable || undefined}
-        />
-      </div>
-      <span className="sb-star-chorus-caption">{caption}</span>
-    </div>
-  );
-};
-
-function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
-  const tooltipMode = useTooltipHostMode();
-  const dialog = useRef<HTMLDivElement>(null);
-  const viewport = useRef<HTMLDivElement>(null);
-  const labelId = useId();
-  const [zoom, setZoom] = useState(DEFAULT_INSPECTOR_ZOOM);
-  const [aspect, setAspect] = useState(1);
-  const enlarged = zoom > DEFAULT_INSPECTOR_ZOOM;
-  const toggleLabel = enlarged ? 'Reset image zoom to 100%' : 'Zoom image to 175%';
-
-  useInspectorKeys(dialog, setZoom, { onEscape: onClose });
-  useLayoutEffect(() => {
-    dialog.current?.focus({ preventScroll: true });
-  }, []);
-  useLayoutEffect(() => {
-    const el = viewport.current;
-    if (!el) return;
-    el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
-    el.scrollTop = (el.scrollHeight - el.clientHeight) / 2;
-  }, [zoom, aspect]);
-
-  return (
-    <div
-      ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={labelId}
-      className="sb-image-lightbox" data-image-lightbox
-      style={{ '--sb-image-zoom': zoom, '--sb-image-aspect': aspect } as React.CSSProperties}
-      onClick={e => {
-        if (e.target === e.currentTarget || e.target === viewport.current) onClose();
-      }}
-    >
-      <span className="sb-sr-only" id={labelId}>Image viewer · {alt}</span>
-      <div ref={viewport} className="sb-image-viewport">
-        <button
-          type="button" className="sb-image-toggle"
-          {...buildTooltipProps(tooltipMode, { ariaLabel: toggleLabel, title: toggleLabel })}
-          aria-pressed={enlarged}
-          onClick={() => setZoom(enlarged ? DEFAULT_INSPECTOR_ZOOM : 1.75)}
-        >
-          <img
-            src={src} alt={alt} draggable={false}
-            onLoad={({ currentTarget: image }) => {
-              if (image.naturalHeight) setAspect(image.naturalWidth / image.naturalHeight);
-            }}
-          />
-        </button>
-      </div>
-      <div className="sb-image-dock">
-        <ZoomControls zoom={zoom} setZoom={setZoom} />
-        <InspectorClose label="Close image lightbox" tooltipPosition="top" onClose={onClose} />
-      </div>
-    </div>
-  );
-}
-
-const SourcePaper = React.memo(function SourcePaper({ tornPath, verdict }: { tornPath: string; verdict: Verdict }) {
-  return (
-    <svg
-      className="sb-riso-paper-svg"
-      viewBox="0 0 780 590"
-      preserveAspectRatio="none"
-      aria-hidden="true"
-      data-torn-edge-svg
-    >
-      {verdict === 'keep' && (
-        <path
-          d={tornPath}
-          className="sb-riso-keep-halo"
-        />
-      )}
-      <path
-        d={tornPath}
-        className={`sb-riso-paper-fill ${verdict === 'reject' ? 'is-reject' : ''}`}
-      />
-    </svg>
-  );
-});
-
-const SourceGallery = React.memo(function SourceGallery({ children }: { children: React.ReactElement[] }) {
-  if (!children.length) return null;
-  return <div className={`sb-tear-gallery count-${Math.min(children.length, 2)}`}>{children}</div>;
-});
-
-const SourceProse = React.memo(function SourceProse({ item, rawBody, truncated = false, children }: {
-  item: CanvasItem;
-  rawBody: string;
-  truncated?: boolean;
-  children: React.ReactElement[];
-}) {
-  const screenshotCaption =
-    item.screenshotData?.caption &&
-    item.screenshotData.caption.trim().length > 0 &&
-    item.screenshotData.caption.trim() !== item.title.trim() &&
-    item.screenshotData.caption.trim() !== rawBody.trim()
-      ? item.screenshotData.caption
-      : null;
-
-  return (
-    <>
-      {screenshotCaption && <p className="sb-tear-caption">{screenshotCaption}</p>}
-      {children.length > 0 && <div className="sb-drawer-fulltext sb-tear-prose">{children}</div>}
-      {truncated && (
-        <p className="sb-doc-truncated-note">
-          Showing the first 120,000 characters. Open Original ↗ to read the rest.
-        </p>
-      )}
-    </>
-  );
-});
-
-const CollaboratorRead = React.memo(function CollaboratorRead({ linkedAI, slug }: {
-  linkedAI: BoardDocument['aiNotes'];
-  slug: string;
-}) {
-  return linkedAI.length > 0 ? (
-    <div className="sb-drawer-stack">
-      {linkedAI.map(note => (
-        <AINoteView key={note.id} note={note} />
-      ))}
-    </div>
-  ) : (
-    <div className="sb-fan-empty">
-      No collaborator read attached to this card yet. Ask your local coding agent to annotate this item in{' '}
-      <code>content/boards/{slug}.json</code>.
-    </div>
-  );
-});
-
-const Cutouts = React.memo(function Cutouts({ editable, hasParagraphs, children }: {
-  editable: boolean;
-  hasParagraphs: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="sb-cutouts-stack">
-      {children ?? (
-        <div className="sb-pin-empty">
-          {hasParagraphs ? (
-            <>
-              Click any paragraph or <strong>CLIP ✂</strong> on the source to highlight & save a quote
-              {editable ? ' onto the board' : ' here'}.
-            </>
-          ) : (
-            <>
-              No text paragraphs to clip{editable ? '. Use + Margin Note below to jot your take.' : '.'}
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-});
-
-const PaperFiling = React.memo(function PaperFiling({ item, children }: { item: CanvasItem; children: React.ReactNode }) {
-  if (!children && !item.tags.length && !item.notes) return null;
-  return (
-    <div className="sb-paper-filing">
-      {children ?? (
-        <>
-          {item.tags.length > 0 && (
-            <div className="sb-tag-row">
-              {item.tags.map(t => (
-                <span key={t} className="sb-tag-plain">#{t}</span>
-              ))}
-            </div>
-          )}
-          {item.notes && <p className="sb-filing-note">{item.notes}</p>}
-        </>
-      )}
-    </div>
-  );
-});
 
 interface EvidenceDrawerProps {
   item: CanvasItem | null;
@@ -587,71 +343,8 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   }, [editable, onClipQuote, whoLabel, flipDeck]);
 
   const sourceTitle = useMemo(() => item && (
-    <>
-      {item.xData?.avatarAsset && (
-        <img
-          className="sb-fan-avatar"
-          src={resolveAsset(item.xData.avatarAsset) ?? item.xData.avatarAsset}
-          alt={item.xData.authorName}
-        />
-      )}
-      <div className="sb-fan-title-col">
-        <h2 className="sb-tear-title">{item.xData?.article?.title || item.title}</h2>
-        {item.xData && (
-          <div className="sb-fan-metrics">
-            <span>Replies {formatCompactCount(item.xData.metrics.replies)}</span>
-            <span>Reposts {formatCompactCount(item.xData.metrics.reposts)}</span>
-            <span>Likes {formatCompactCount(item.xData.metrics.likes)}</span>
-            <span>Views {formatCompactCount(item.xData.metrics.views)}</span>
-          </div>
-        )}
-        {item.githubData && (
-          <div className="sb-fan-metrics">
-            {item.githubData.entityKind === 'issue' && (
-              <span className="sb-doc-meta-pill">ISSUE #{item.githubData.number}</span>
-            )}
-            {item.githubData.entityKind === 'pr' && (
-              <span className="sb-doc-meta-pill">PR #{item.githubData.number}</span>
-            )}
-            {item.githubData.state && (
-              <span className={`gh-state-pill is-${item.githubData.state}`}>
-                {item.githubData.state.toUpperCase()}
-              </span>
-            )}
-            {item.githubData.entityKind === 'blob' && (
-              <>
-                <span className="sb-doc-meta-pill">FILE</span>
-                {item.githubData.filePath && <span className="sb-doc-meta-path">{item.githubData.filePath}</span>}
-                {item.githubData.ref && <span>@{item.githubData.ref}</span>}
-              </>
-            )}
-            {item.githubData.author && <span>@{item.githubData.author}</span>}
-            {(item.githubData.entityKind === undefined ||
-              item.githubData.entityKind === 'repo' ||
-              item.githubData.stars > 0) && (
-              <span>★ {formatCompactCount(item.githubData.stars)}</span>
-            )}
-            {item.githubData.language && <span>{item.githubData.language}</span>}
-            {item.githubData.forks !== undefined && item.githubData.forks > 0 && (
-              <span>Forks {formatCompactCount(item.githubData.forks)}</span>
-            )}
-            {(!item.githubData.entityKind || item.githubData.entityKind === 'repo') && item.githubData.body && (
-              <span className="sb-doc-meta-pill">README</span>
-            )}
-          </div>
-        )}
-        {item.articleData && (item.articleData.author || item.articleData.publishedAt || item.articleData.siteName) && (
-          <div className="sb-fan-metrics">
-            {item.articleData.author && <span>By {item.articleData.author}</span>}
-            {item.articleData.siteName && item.articleData.siteName !== whoLabel && (
-              <span>{item.articleData.siteName}</span>
-            )}
-            {item.articleData.publishedAt && <span>{formatShortDate(item.articleData.publishedAt)}</span>}
-          </div>
-        )}
-      </div>
-    </>
-  ), [item, resolveAsset]);
+    <SourceTitleContent item={item} whoLabel={whoLabel} resolveAsset={resolveAsset} />
+  ), [item, whoLabel, resolveAsset]);
 
   const gallery = useMemo(() => {
     if (!item) return [];
@@ -924,12 +617,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
           }}
           onKeyDown={e => {
             if (e.key === 'Enter') {
-              const isComposing =
-                tagComposingRef.current ||
-                Boolean(e.nativeEvent?.isComposing) ||
-                e.keyCode === 229 ||
-                (e.nativeEvent as KeyboardEvent | undefined)?.keyCode === 229;
-              if (isComposing) return;
+              if (tagComposingRef.current || isComposingEvent(e)) return;
               e.preventDefault();
               if (!tagDirtyRef.current) return;
               tagDirtyRef.current = false;

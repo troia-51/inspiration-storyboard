@@ -12,22 +12,9 @@ export interface PasteImageInput {
   sourceKind?: SourceKind;
 }
 
-export interface WorkspaceAdapter {
+export interface CoreWorkspaceAdapter {
   loadWorkspace(): Promise<WorkspaceState>;
-  peekCachedWorkspace?(): WorkspaceState | null;
-  revalidateWorkspace?(canApply?: () => boolean): Promise<{
-    changed: boolean;
-    workspace: WorkspaceState;
-    /** Adopt a verified disk baseline only when the pane adopts its workspace. */
-    commit?: () => boolean;
-  } | null>;
-  getPendingBoard?(board: BoardDocument): { board: BoardDocument; recovered: boolean } | undefined;
-  keepPendingDraft?(board: BoardDocument): void;
-  preloadWorkspace?(): Promise<WorkspaceState>;
-  getLayoutCache?(): BoardLayoutCache | null;
   saveBoard(board: BoardDocument): Promise<BoardDocument>;
-  /** The pane kept editing the submitted snapshot without adopting the save result. */
-  onSaveSuperseded?(submitted: BoardDocument): void;
   createBoard(input: {
     slug: string;
     title: string;
@@ -36,7 +23,6 @@ export interface WorkspaceAdapter {
     projectKey?: ProjectKey;
   }): Promise<BoardDocument>;
   deleteBoard(id: string): Promise<void>;
-  getLastDeletedBoard?(boardId: string): BoardDocument | null;
   restoreBoard(board: BoardDocument): Promise<BoardDocument>;
   saveSite(patch: SitePatch): Promise<SiteConfig>;
   captureUrl(url: string): Promise<InboxItem>;
@@ -50,24 +36,52 @@ export interface WorkspaceAdapter {
     board: BoardDocument; inbox: InboxItem[]; before?: BoardDocument; inboxItemId?: string;
   }>;
   resolveAssetUrl?(assetPath: string): string;
-  openAsMarkdown?(boardId: string): void;
   /** Whether to show public/draft publishing controls (web static export only; false in local Obsidian vaults). */
   supportsPublishToggle?: boolean;
-  /** Optional Obsidian / Project folder capabilities */
-  getBoardProjectKey?(boardId: string): ProjectKey | null;
-  getBoardFilePath?(boardId: string): string | null;
-  listProjects?(): ProjectKey[];
-  createProject?(name: string): Promise<ProjectKey>;
-  renameBoardFile?(boardId: string, nextTitle: string): Promise<BoardDocument>;
-  moveBoardToProject?(boardId: string, targetProject: ProjectKey): Promise<string>;
-  revealBoardInVault?(boardId: string): Promise<boolean>;
-  pickVaultFile?(): Promise<string | null>;
-  resolveDroppedVaultFiles?(dataTransfer: DataTransfer | null, activeBoardId?: string): string[];
-  resolveVaultNoteLink?(rawInput: string, activeBoardId?: string): Promise<VaultNoteCaptureResult>;
-  openVaultFile?(vaultPath: string): Promise<void>;
-  vaultFileExists?(vaultPath: string): boolean;
-  subscribeVaultRename?(listener: (oldPath: string, newPath: string) => void): () => void;
 }
+
+export interface WorkspaceCacheCapabilities {
+  peekCachedWorkspace(): WorkspaceState | null;
+  revalidateWorkspace(canApply?: () => boolean): Promise<{
+    changed: boolean;
+    workspace: WorkspaceState;
+    /** Adopt a verified disk baseline only when the pane adopts its workspace. */
+    commit?: () => boolean;
+  } | null>;
+  getPendingBoard(board: BoardDocument): { board: BoardDocument; recovered: boolean } | undefined;
+  keepPendingDraft(board: BoardDocument): void;
+  preloadWorkspace(): Promise<WorkspaceState>;
+  getLayoutCache(): BoardLayoutCache | null;
+  /** The pane kept editing the submitted snapshot without adopting the save result. */
+  onSaveSuperseded(submitted: BoardDocument): void;
+  getLastDeletedBoard(boardId: string): BoardDocument | null;
+}
+
+export interface VaultProjectCapabilities {
+  openAsMarkdown(boardId: string): void;
+  getBoardProjectKey(boardId: string): ProjectKey | null;
+  getBoardFilePath(boardId: string): string | null;
+  listProjects(): ProjectKey[];
+  createProject(name: string): Promise<ProjectKey>;
+  renameBoardFile(boardId: string, nextTitle: string): Promise<BoardDocument>;
+  moveBoardToProject(boardId: string, targetProject: ProjectKey): Promise<string>;
+  revealBoardInVault(boardId: string): Promise<boolean>;
+}
+
+export interface VaultLinkCapabilities {
+  pickVaultFile(): Promise<string | null>;
+  resolveDroppedVaultFiles(dataTransfer: DataTransfer | null, activeBoardId?: string): string[];
+  resolveVaultNoteLink(rawInput: string, activeBoardId?: string): Promise<VaultNoteCaptureResult>;
+  openVaultFile(vaultPath: string): Promise<void>;
+  vaultFileExists(vaultPath: string): boolean;
+  subscribeVaultRename(listener: (oldPath: string, newPath: string) => void): () => void;
+}
+
+export interface WorkspaceAdapter extends
+  CoreWorkspaceAdapter,
+  Partial<WorkspaceCacheCapabilities>,
+  Partial<VaultProjectCapabilities>,
+  Partial<VaultLinkCapabilities> {}
 
 function webAssetUrl(path: string) {
   return normalizeAssetPath(path) ?? path;
