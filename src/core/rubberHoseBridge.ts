@@ -1,5 +1,4 @@
-import { roundCoordinate } from './canvasCoordinates.ts';
-import type { DetailedHTMLProps, HTMLAttributes } from 'react';
+export { smoothStrokeSvgPath } from './sketchGeometry.ts';
 
 const controls = [
   'button',
@@ -167,50 +166,4 @@ export function formatHoseToastMessage(raw: string, maxLen = 42): string {
     }
   }
   return text;
-}
-
-function svgPoint(x: number, y: number): string {
-  return `${roundCoordinate(x)} ${roundCoordinate(y)}`;
-}
-
-export function smoothStrokeSvgPath(points: ReadonlyArray<readonly [number, number]>): string {
-  if (!points.length) return '';
-  let path = `M ${svgPoint(...points[0])}`;
-  for (let i = 1; i < points.length - 1; i++) {
-    const [x, y] = points[i];
-    const [nextX, nextY] = points[i + 1];
-    path += ` Q ${svgPoint(x, y)} ${svgPoint(x / 2 + nextX / 2, y / 2 + nextY / 2)}`;
-  }
-  if (points.length > 1) path += ` L ${svgPoint(...points[points.length - 1])}`;
-  return path;
-}
-
-type HoseProps<T extends HTMLElement = HTMLElement> = DetailedHTMLProps<HTMLAttributes<T>, T>;
-
-declare module 'react' {
-  namespace JSX {
-    interface IntrinsicElements {
-      'hose-button': HoseProps<HoseButtonElement> & { type?: 'button' | 'submit'; disabled?: boolean };
-      'hose-toggle': HoseProps<HoseToggleElement> & {
-        checked?: boolean; label?: string; disabled?: boolean; name?: string; value?: string;
-        onchange?: (event: CustomEvent) => void;
-      };
-      'hose-tabs': HoseProps<HoseTabsElement> & {
-        label?: string; value?: string; index?: number; selected?: number;
-        onchange?: (event: CustomEvent<{ index: number; value: string; label: string }>) => void;
-      };
-      'hose-toast': HoseProps<HoseToastElement> & { duration?: number | string; stay?: boolean };
-      'hose-tooltip': HoseProps<HoseTooltipElement> & { text?: string; label?: string };
-      'hose-checkbox': HoseProps<HoseCheckboxElement> & { checked?: boolean; label?: string; disabled?: boolean };
-      'hose-slider': HoseProps<HoseSliderElement> & {
-        min?: number | string; max?: number | string; value?: number | string; label?: string; disabled?: boolean;
-      };
-      'hose-rating': HoseProps<HoseRatingElement> & {
-        max?: number | string; value?: number | string; label?: string; disabled?: boolean;
-      };
-      'hose-progress': HoseProps<HoseProgressElement> & {
-        value?: number | string; max?: number | string; label?: string;
-      };
-    }
-  }
 }

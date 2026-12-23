@@ -1,6 +1,5 @@
 import { seedFromItemId as deriveStrokeSeed } from './risoPaper.ts';
 import { roundCoordinate } from './canvasCoordinates.ts';
-import { smoothStrokeSvgPath } from './rubberHoseBridge.ts';
 import type { RedlineStroke, SketchKind } from './types.ts';
 
 export const CURATED_SKETCH_INKS = [
@@ -115,6 +114,19 @@ export function constrainShapeEndpoint(kind: Exclude<SketchKind, 'freehand'>, st
 
 function svgPoint([x, y]: Point): string {
   return `${roundCoordinate(x)} ${roundCoordinate(y)}`;
+}
+
+export function smoothStrokeSvgPath(points: readonly Point[]): string {
+  if (!points.length) return '';
+  let path = `M ${svgPoint(points[0])}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const point = points[i];
+    const [x, y] = point;
+    const [nextX, nextY] = points[i + 1];
+    path += ` Q ${svgPoint(point)} ${svgPoint([x / 2 + nextX / 2, y / 2 + nextY / 2])}`;
+  }
+  if (points.length > 1) path += ` L ${svgPoint(points[points.length - 1])}`;
+  return path;
 }
 
 export function getRoundedRectRadius(width: number, height: number): number {

@@ -1,5 +1,3 @@
-import { normalizeVaultLinkPath } from './projects.ts';
-
 export type SourceKind = 'x' | 'pinterest' | 'github' | 'screenshot' | 'other';
 export type Verdict = 'none' | 'keep' | 'reject';
 export type StarRating = 0 | 1 | 2 | 3 | 4 | 5;
@@ -366,6 +364,22 @@ export function isStarRating(value: unknown): value is StarRating {
 
 export function isVerdict(value: unknown): value is Verdict {
   return value === 'none' || value === 'keep' || value === 'reject';
+}
+
+/**
+ * Validate a single Vault-relative file path for local Markdown / file linking.
+ * Rejects traversal, absolute root, Windows drive letters, backslashes, control chars,
+ * and Obsidian wikilink/URI delimiters.
+ */
+export function normalizeVaultLinkPath(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  if (trimmed.startsWith('/') || /^[a-zA-Z]:/.test(trimmed)) return null;
+  if (/[\\\x00-\x1f\x7f-\x9f|?#\[\]]|%(?:25|2e|2f|3a|5c)/i.test(trimmed)) return null;
+  const parts = trimmed.split('/');
+  if (parts.some(part => !part || part === '.' || part === '..')) return null;
+  return parts.join('/');
 }
 
 export function isVaultLink(value: unknown): value is VaultLink {
