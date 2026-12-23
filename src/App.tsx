@@ -47,6 +47,7 @@ import {
   updateAINote,
   updateConnectionBend,
   updateConnectionLabel,
+  updateConnectionStyle,
   updateStroke,
   updateItem,
   updateJudgmentNote,
@@ -60,6 +61,7 @@ import {
   type BoardDocument,
   type CanvasItem,
   type CanvasTextItem,
+  type Connection,
   type InboxItem,
   type RedlineStroke,
   type SiteConfig,
@@ -1640,13 +1642,24 @@ export const App: React.FC<AppProps> = ({
             popToast('Linked as child!');
             return true;
           }}
-          onAddConnection={(fromId, toId, label) => {
-            mutateActiveBoard(b => addConnection(b, fromId, toId, label, 'curved'), true, 'Added connection');
-            popToast('Connected with curve!');
+          onAddConnection={(fromId, toId, label, style: Connection['style'] = 'curved') => {
+            const changed = mutateBoardById(
+              displayedActiveBoard.id,
+              b => addConnection(b, fromId, toId, label, style),
+              true,
+              style === 'dashed' ? 'Added dashed connection' : 'Added connection',
+            );
+            if (changed) popToast(style === 'dashed' ? 'Connected with dashed arrow!' : 'Connected with curve!');
           }}
           onUpdateConnectionLabel={(connId, label, boardId = displayedActiveBoard.id) => {
             if (boardId !== activeBoardIdRef.current) return;
             mutateBoardById(boardId, b => updateConnectionLabel(b, connId, label), true, 'Edited link label');
+          }}
+          onUpdateConnectionStyle={(connId, style, boardId = displayedActiveBoard.id) => {
+            if (boardId !== activeBoardIdRef.current) return;
+            const message = style === 'dashed' ? 'Switched to dashed arrow' : 'Switched to solid arrow';
+            const changed = mutateBoardById(boardId, b => updateConnectionStyle(b, connId, style), true, message);
+            if (changed) popToast(message);
           }}
           onUpdateConnectionBend={(connId, bend, boardId = displayedActiveBoard.id) => {
             if (boardId !== activeBoardIdRef.current) return;

@@ -64,7 +64,7 @@ describe('Obsidian canvas typography', () => {
 
   it('separates arrow headings, connection labels, notes, captions and stickers', () => {
     expect(properties('.sb-stroke-label-pill')).toMatchObject({ 'font-size': '28.5px', 'font-weight': '700' });
-    expect(properties('.sb-edge-pill')['font-size']).toBe('14.5px');
+    expect(properties('.sb-edge-pill')).toMatchObject({ 'font-size': '28.5px', 'font-weight': '700', 'line-height': '1.22' });
     expect(properties('.sb-ai-prose p')).toMatchObject({ 'font-size': '20px', 'line-height': '1.46' });
     for (const selector of [...judgments, '.sb-judgment-grow > .sb-judgment-input']) {
       expect(properties(selector), selector).toMatchObject({ 'font-size': '24px', 'line-height': '1.29' });
@@ -74,7 +74,9 @@ describe('Obsidian canvas typography', () => {
   });
 
   it('uses automatic heights for connection and arrow label inputs in Obsidian', () => {
-    expect(properties('.sb-edge-input')).toMatchObject({ height: 'auto', 'line-height': '1.25' });
+    expect(properties('.sb-edge-input')).toMatchObject({
+      height: 'auto', 'font-size': '26px', 'font-weight': '700', 'line-height': '1.22',
+    });
     expect(properties('.sb-stroke-label-input')).toMatchObject({
       height: 'auto', 'font-size': '26px', 'font-weight': '700', 'line-height': '1.22',
     });
@@ -174,7 +176,7 @@ describe('canvas label geometry', () => {
     expect(document.activeElement).toBe(input);
   });
 
-  it('keeps an ordinary connection label 36px tall with its handle 24px above the center', async () => {
+  it('centers the 440×56 connection label box and keeps the bend handle 36px above its center', async () => {
     const height = 140;
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(height);
     const note = { id: 'a', x: 0, y: 80, width: 200, text: 'Note' };
@@ -186,10 +188,11 @@ describe('canvas label geometry', () => {
     const pill = one('.sb-edge-pill[data-edge-label="link"]');
     expect(pill.classList.contains('sb-stroke-label-pill')).toBe(false);
     const box = pill.closest('foreignObject')!;
-    expect(box.getAttribute('height')).toBe('36');
-    expect(Number(box.getAttribute('y')) + 18).toBe(labelY);
+    expect(box.getAttribute('width')).toBe('440');
+    expect(box.getAttribute('height')).toBe('56');
+    expect(Number(box.getAttribute('y')) + 28).toBe(labelY);
     await select('[data-edge-hit="link"]');
     const handle = one<SVGCircleElement>('[data-edge-bend-handle="link"]');
-    expect(Number(handle.getAttribute('cy'))).toBe(labelY - 24);
+    expect(Number(handle.getAttribute('cy'))).toBe(labelY - 36);
   });
 });
