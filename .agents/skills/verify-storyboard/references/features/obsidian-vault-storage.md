@@ -1,36 +1,33 @@
 # Obsidian vault storage and Markdown format
 
-Vault persistence (`src/core/storyboardMarkdown.ts`, `src/obsidian/vaultAdapter.ts`, `src/obsidian/obsidianFetchers.ts`, `scripts/install-obsidian-vault.mjs`): lossless `.storyboard.md` round-trips, 3-way merge, conflict protection, and offline attachments.
+Lossless `.storyboard.md` vault persistence (`src/core/storyboardMarkdown.ts`, `frontmatterYaml.ts`, `boardDataJson.ts`, `storyboardBoardCache.ts`; `src/obsidian/vaultAdapter.ts`, `boardMerge.ts`, `boardLineage.ts`, `vaultHostBridge.ts`, `vaultLinkRenames.ts`, `obsidianFetchers.ts`, `main.ts`, `StoryboardView.tsx`; `src/components/useBoardPersistence.ts`; `scripts/install-obsidian-vault.mjs`).
 
 ## Sub-features
 
-- storyboard-markdown-format: stores YAML frontmatter (`storyboard-plugin: parsed`, IDs, slug, published, preserved custom YAML), readable bullet index (including `## Margin Notes` and optional `## Canvas Text`), `## Embedded Files` wikilinks, and lossless `## Board Data` JSON fence.
-- serialized-vault-adapter: per-board and workspace write queues (`hostQueues`) prevent overlapping writes across multiple panes sharing one `ObsidianVaultHost`.
-- four-layer-hot-cache-invalidation: `StoryboardBoardCache` + `BoardLayoutCache` stay consistent under external edits and Obsidian Sync via (1) `vault.on('modify'|'delete'|'rename'|'create')` instant eviction (with exact-size self-write token suppression only when `vault.process` actually mutates bytes), (2) synchronous `TFile.stat` (`mtime` + `size`) stamp guard, (3) post-paint `revalidateWorkspace()` raw disk comparison, and (4) `vault.process` 3-way merge / conflict guard on every save.
-- three-way-board-merge: `mergeBoard` reconciles concurrent edits by stable node/edge/stroke/text `id` and throws on true field conflicts instead of silently clobbering disk edits.
-- conflict-corrupt-recovery: unresolved Git/Sync conflict markers or malformed JSON mark the file protected, block overwrites, and render `Read-only recovery mode` with `Open as Markdown`.
-- obsidian-url-and-image-capture: `obsidianFetchers.ts` fetches X/GitHub/OG via Obsidian `requestUrl`, enforces `12 MiB` cap + SSRF host block, validates image magic bytes, and deduplicates attachments by SHA-256 (with pure-JS fallback when SubtleCrypto is unavailable).
-- vault-installer-migration: `scripts/install-obsidian-vault.mjs` copies plugin files without overwriting `data.json`, migrates `content/boards/*.json` + assets idempotently, and enables the plugin in `community-plugins.json`.
+- storyboard-markdown-format: offset-preserving YAML frontmatter (`storyboard-plugin: parsed`, `schema-version: 1`, preserved custom YAML/comments/multiline tags via `frontmatterYaml.ts`), readable bullet index (`## Clipped Cards`, `## AI Reads`, `## Margin Notes`, optional `## Canvas Text`, optional `## Linked Files` `- link-<id>: [[path#heading|alias]]`, `## Embedded Files` + `vaultAssetPlaceholders`), and `%%`-fenced `## Board Data` JSON validated by strict duplicate-key/unsafe-integer scanner (`boardDataJson.ts`).
+- serialized-persistence-and-queues: client `useBoardPersistence` (`380ms` debounce, `flushAll`, `withSavedBoard`, `adoptBoard`) feeds per-board/index/asset/settings queues (`hostQueues` + `settingsQueue`), with failed-save draft preservation (`pendingDrafts` + `keepPendingDraft`/`getPendingBoard`).
+- three-way-merge-lineage-and-identity: `boardLineage` tracks per-pane merge baselines (`onSaveSuperseded`), `mergeBoard` (`boardMerge.ts`) reconciles concurrent edits by `id` (guarding order conflicts, duplicate IDs, dangling edges, and private Vault-note `sourceItemId` leaks), and `vaultHostBridge` (`requireCurrentFile`/`isSameFile`) rejects stale saves/deletes/moves after `TFile` replacement.
+- four-layer-hot-cache-and-sync-recovery: `StoryboardBoardCache` + `BoardLayoutCache` stay coherent via (1) `vault.on('modify'|'delete'|'rename'|'create')` eviction (self-write suppression requires matching `TFile` identity **and** exact UTF-8 byte size, released when `vault.process` settles), (2) `TFile.stat` (`mtime`+`size`) stamp check, (3) post-paint `revalidateWorkspace()`, and (4) `vault.process` 3-way merge/conflict guard. Unresolved conflict markers (excluding Setext H1 `=======` and fenced examples) or invalid JSON enter `Read-only recovery mode` with `Open as Markdown` and auto-recover on live `vault.on('modify')` once Sync repairs the file. Vault renames update board paths, caches, assets, and card wikilinks (`vaultLinkRenames.ts`).
+- obsidian-url-and-image-capture: `obsidianFetchers.ts` + `sourceFetchCore.ts` fetch X/GitHub/Blog/Granola/Pinterest/OG via `requestUrl`, enforce `12 MiB` cap + SSRF host block + magic-byte validation (no AVIF), and deduplicate attachments by SHA-256 (with pure-JS fallback).
+- vault-installer-migration: `scripts/install-obsidian-vault.mjs` copies plugin assets without overwriting `data.json`, migrates `content/boards/*.json` + assets idempotently (skipping seed boards already moved into Project subfolders unless `--force-boards`), and updates `community-plugins.json` atomically.
 
 ## How to get to it (user POV)
 
-Boards live as `<Title>.storyboard.md` inside the configured `Storyboards folder` (default `Storyboard`), with cached media under `Attachments subfolder` (`Attachment transfer🚒/Storyboard`). Editing notes/cards saves automatically; editing custom YAML or notes outside managed sections in Markdown preserves them. If a file has sync conflict markers, opening it shows a red alert and an `Open as Markdown` recovery button.
+Boards live as `<Title>.storyboard.md` in `Storyboards folder` (`Storyboard`, or one-level Project subfolders) with attachments under `Attachments subfolder` (`Attachment transfer🚒/Storyboard`). Custom YAML and prose outside `# Storyboard Data` survive edits. Conflicted/corrupt files show a read-only recovery screen with `Open as Markdown` and recover automatically once repaired on disk.
 
 ## Driving it with Playwright & Vitest
 
 ```bash
-npm test -- tests/marginNoteParity.test.ts tests/storyboardMarkdown.test.ts tests/vaultAdapter.test.ts tests/obsidianFetchers.test.ts tests/obsidianPlugin-blindspots.test.ts tests/obsidianHotCache.test.ts
-npm run build:obsidian
+npm test -- tests/marginNoteParity.test.ts tests/storyboardMarkdown.test.ts tests/vaultAdapter.test.ts tests/vaultAdapterModules.test.ts tests/obsidianFetchers.test.ts tests/obsidianHotCache.test.ts tests/obsidianMainModules.test.ts tests/obsidianPlugin-blindspots.test.ts tests/wave2-save-queue-safety.test.tsx tests/wave3-merge-and-id-safety.test.ts tests/wave4-markdown-lossless.test.ts tests/wave5-obsidian-identity.test.ts
+npm run build:obsidian && node .agents/skills/verify-storyboard/scripts/verify-live.mjs --mode=obsidian
 ```
 
-- Persistence round-trip: `storyboardMarkdown.test.ts` and `vaultAdapter.test.ts` cover custom frontmatter preservation, wikilink asset rewriting, concurrent multi-pane merges, board delete -> undo restore, and refusal to overwrite corrupt/conflicted files.
-- Installer check: run `node scripts/install-obsidian-vault.mjs "<tempTestVault>"` on a disposable vault folder containing `.obsidian/`, verify `main.js`, `styles.css`, `manifest.json`, `rubber-hose-ui/`, migrated `.storyboard.md`, and `community-plugins.json` without touching an existing `data.json`.
+- Installer idempotency: `--mode=obsidian` runs `install-obsidian-vault.mjs` twice against a disposable `os.tmpdir()` vault and verifies `main.js`, `styles.css`, `manifest.json`, `rubber-hose-ui/`, preserved `data.json`, single `community-plugins.json` entry, and `.storyboard.md` markers (`storyboard-plugin: parsed`, `schema-version: 1`, `%%\n## Board Data`).
 
 ## Gotchas
 
-- Marked collaborator reads and margin notes show `keep` or `reject` in `## AI Reads` or `## Margin Notes` and in the `## Board Data` JSON. Clearing a mark removes the `verdict` key.
-- Passing `--force-boards` to `install-obsidian-vault.mjs` overwrites existing `.storyboard.md` files in the target vault; omit it for normal upgrades or use a disposable test vault.
-- Duplicate `storyboard-id` across two `.storyboard.md` files in `boardsFolder` flags the duplicate as a corrupt notice rather than silently merging boards.
-- Pasted post text containing `%%`, Markdown headings, fences, or conflict markers is sanitized in the readable bullet section so it cannot corrupt parser boundaries.
-- `VaultAdapter` never deletes binary attachments on card removal so `⌘Z` undo and Markdown wikilinks remain intact.
-- `cacheEntry` never caches a board with pending unpersisted `linkRenames` or mismatched post-save `stat.size`, and `scanWorkspace` bounds mid-read invalidation retries so continuous external sync cannot starve the `'index'` queue.
+- Never pass `--force-boards` to any real Obsidian vault and never install into `/Users/troia/Haku & Troia 🧠` from a dev branch (staging vault `/Users/troia/Downloads/Storyboard-Dev-Vault` or `os.tmpdir()` only).
+- Marked notes serialize `keep`/`reject` in `## AI Reads` / `## Margin Notes` and `## Board Data`; clearing a mark omits `verdict`.
+- Duplicate `storyboard-id` across files in `boardsFolder` surfaces a corrupt notice rather than silently merging boards; `saveBoard` skips caching when post-save `freshFile.stat.size !== expectedSize` or `linkRenames` are pending.
+- Pasted text containing `%%`, headings, fences, or conflict markers is sanitized in readable sections; `VaultAdapter` never deletes binary attachments on card removal so `⌘Z` and Markdown wikilinks stay valid.
+- Real multi-device Obsidian Sync race timing is manual; Wave 2–5 Vitest suites cover the deterministic merge, queue, identity, and recovery invariants.
