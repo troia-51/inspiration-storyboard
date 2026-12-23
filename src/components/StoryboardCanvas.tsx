@@ -1364,8 +1364,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     ) : null;
     // Keep all curves (including bends that cross the screen) in the first
     // frame, but avoid laying out offscreen HTML labels inside SVG.
-    const showControls = routed.labelY - 18 <= openingBottom && (Boolean(edge.label) || isEditing || canQuickEdit);
-    const bendHandleY = edge.label || isEditing ? routed.labelY - 24 : routed.labelY;
+    const showControls = routed.labelY - 28 <= openingBottom && (Boolean(edge.label) || isEditing || canQuickEdit);
+    const bendHandleY = edge.label || isEditing ? routed.labelY - 36 : routed.labelY;
 
     return (
       <g
@@ -1426,7 +1426,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
           </circle>
         )}
         {showControls && (
-          <foreignObject x={routed.labelX - 96} y={routed.labelY - 18} width={192} height={36} className="sb-edge-fo">
+          <foreignObject x={routed.labelX - 220} y={routed.labelY - 28} width={440} height={56} className="sb-edge-fo">
             <div className="sb-edge-label-wrap">
               {isEditing && editable ? (
                 <input
