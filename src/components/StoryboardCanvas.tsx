@@ -37,7 +37,10 @@ import {
   constrainShapeEndpoint,
   deriveStrokeSeed,
   getArrowMidpoint,
+  getNormalizedShapeBounds,
+  resizeShapePoints,
   translateStrokePoints,
+  type ShapeResizeHandle,
 } from '../core/sketchGeometry';
 import { isConnectTool, type NoteTarget, type ToolMode } from '../core/workspaceOverlay';
 import { CanvasTextLayer, type CanvasTextLayerProps } from './CanvasTextLayer';
@@ -210,6 +213,11 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const cancelStrokeEditRef = useRef(false);
   const [draggingStrokeBend, setDraggingStrokeBend] = useState<{ id: string; mid: [number, number] } | null>(null);
   const [draggingStrokeMove, setDraggingStrokeMove] = useState<Pick<RedlineStroke, 'id' | 'points'> | null>(null);
+  const [draggingStrokeResize, setDraggingStrokeResize] = useState<{
+    id: string;
+    handle: ShapeResizeHandle;
+    points: [[number, number], [number, number]];
+  } | null>(null);
   const activeStrokeDragCleanupRef = useRef<(() => void) | null>(null);
   const userTouchedCameraRef = useRef(false);
   const activeBoardIdRef = useRef(board.id);
@@ -1029,6 +1037,117 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
   const startStrokeMoveDrag = createStrokeDragHandler('move');
   const startStrokeBendDrag = createStrokeDragHandler('bend');
 
+  const startStrokeResizeDrag = (
+    stroke: RedlineStroke,
+    handle: ShapeResizeHandle,
+    e: React.PointerEvent<SVGElement>,
+  ) => {
+    if (
+      !canQuickEdit ||
+      !onUpdateStroke ||
+      overlayOpen ||
+      (stroke.kind !== 'rect' && stroke.kind !== 'ellipse') ||
+      stroke.points.length < 2 ||
+      e.button !== 0 ||
+      e.isPrimary === false
+    ) return;
+    if (activeStrokeDragCleanupRef.current) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const target = e.currentTarget;
+    const shell = containerRef.current?.closest<HTMLElement>('.sb-app-shell') ?? containerRef.current;
+    const active = target.ownerDocument.activeElement as HTMLElement | null;
+    if (
+      active &&
+      active !== shell &&
+      typeof active.blur === 'function' &&
+      (!shell?.contains(active) || isInteractiveSpaceTarget(active))
+    ) {
+      active.blur();
+    }
+    shell?.focus({ preventScroll: true });
+    target.ownerDocument.getSelection()?.removeAllRanges();
+    setSelectedStrokeId(stroke.id);
+    setSelectedEdgeId(null);
+
+    const { pointerId, clientX: originX, clientY: originY } = e;
+    const dragBoardId = activeBoardIdRef.current;
+    const originalPair: [[number, number], [number, number]] = [
+      [stroke.points[0][0], stroke.points[0][1]],
+      [stroke.points[stroke.points.length - 1][0], stroke.points[stroke.points.length - 1][1]],
+    ];
+    const originalBounds = getNormalizedShapeBounds(originalPair);
+    if (!originalBounds) return;
+    const [downWorldX, downWorldY] = clientToWorldExact(originX, originY);
+    const grabOffsetX = handle.includes('w')
+      ? originalBounds.minX - downWorldX
+      : handle.includes('e')
+        ? originalBounds.maxX - downWorldX
+        : 0;
+    const grabOffsetY = handle.includes('n')
+      ? originalBounds.minY - downWorldY
+      : handle.includes('s')
+        ? originalBounds.maxY - downWorldY
+        : 0;
+    const origNorm: [[number, number], [number, number]] = [
+      [Math.round(originalBounds.minX), Math.round(originalBounds.minY)],
+      [Math.round(originalBounds.maxX), Math.round(originalBounds.maxY)],
+    ];
+    let moved = false;
+    let cleaned = false;
+
+    const resizedAt = (ev: PointerEvent): [[number, number], [number, number]] => {
+      const [wx, wy] = clientToWorldExact(ev.clientX, ev.clientY);
+      return resizeShapePoints(originalPair, handle, [wx + grabOffsetX, wy + grabOffsetY], {
+        shiftKey: Boolean(ev.shiftKey),
+      });
+    };
+    const hasChanged = (next: [[number, number], [number, number]]) =>
+      next[0][0] !== origNorm[0][0] ||
+      next[0][1] !== origNorm[0][1] ||
+      next[1][0] !== origNorm[1][0] ||
+      next[1][1] !== origNorm[1][1];
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (dragBoardId !== activeBoardIdRef.current) return cleanup();
+      if (!moved && Math.hypot(ev.clientX - originX, ev.clientY - originY) < 2) return;
+      moved = true;
+      setDraggingStrokeResize({ id: stroke.id, handle, points: resizedAt(ev) });
+    };
+    const onEnd = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const didMove = moved || Math.hypot(ev.clientX - originX, ev.clientY - originY) >= 2;
+      cleanup();
+      if (ev.type !== 'pointerup' || !didMove || dragBoardId !== activeBoardIdRef.current) return;
+      const nextPoints = resizedAt(ev);
+      if (hasChanged(nextPoints)) {
+        onUpdateStroke(stroke.id, { points: nextPoints }, 'Resized shape');
+      }
+    };
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      activeStrokeDragCleanupRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      window.removeEventListener('blur', cleanup);
+      target.removeEventListener('lostpointercapture', onEnd);
+      try {
+        if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId);
+      } catch {}
+      setDraggingStrokeResize(null);
+    };
+    activeStrokeDragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+    window.addEventListener('blur', cleanup);
+    target.addEventListener('lostpointercapture', onEnd);
+    try { target.setPointerCapture?.(pointerId); } catch {}
+  };
+
   const buildLiveNodeBoxes = (overrideDragged?: { id: string; x: number; y: number }): Record<string, EdgeNodeBox> => {
     const base = nodeBoxesRef.current;
     const boxes: Record<string, EdgeNodeBox> = Object.create(null);
@@ -1100,6 +1219,8 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     }
     e.stopPropagation();
     e.preventDefault?.();
+    setSelectedStrokeId(null);
+    setSelectedEdgeId(null);
     if (typeof window !== 'undefined') {
       window.getSelection?.()?.removeAllRanges?.();
     }
@@ -1547,7 +1668,9 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
     () =>
       (board.strokes ?? []).flatMap(raw => {
         let st = raw;
-        if (draggingStrokeMove?.id === raw.id) {
+        if (draggingStrokeResize?.id === raw.id) {
+          st = { ...raw, points: draggingStrokeResize.points };
+        } else if (draggingStrokeMove?.id === raw.id) {
           st = { ...raw, points: draggingStrokeMove.points };
         } else if (draggingStrokeBend?.id === raw.id && raw.points.length >= 2) {
           st = { ...raw, points: [raw.points[0], draggingStrokeBend.mid, raw.points[raw.points.length - 1]] };
@@ -1556,7 +1679,7 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
         const mid = st.kind === 'arrow' ? getArrowMidpoint(st) : null;
         return d ? [{ raw, st, d, mid }] : [];
       }),
-    [board.strokes, draggingStrokeMove, draggingStrokeBend],
+    [board.strokes, draggingStrokeResize, draggingStrokeMove, draggingStrokeBend],
   );
 
   const renderCamera = worldRef.current ? cameraRef.current : viewport;
@@ -1750,11 +1873,17 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
             const isEditing = editingStrokeId === st.id;
             const isBending = draggingStrokeBend?.id === st.id;
             const isMoving = draggingStrokeMove?.id === st.id;
+            const isResizing = draggingStrokeResize?.id === st.id;
             const bendY = isArrow && (st.label || isEditing) ? mid[1] - 32 : (mid?.[1] ?? 0);
             return (
               <g
                 key={st.id}
-                className={['sb-stroke-group', (isSelected || isBending) && 'is-selected', isMoving && 'is-dragging'].filter(Boolean).join(' ')}
+                className={[
+                  'sb-stroke-group',
+                  (isSelected || isBending || isResizing) && 'is-selected',
+                  isMoving && 'is-dragging',
+                  isResizing && 'is-resizing',
+                ].filter(Boolean).join(' ')}
               >
                 {canQuickEdit && (
                   <path
@@ -1874,6 +2003,86 @@ export const StoryboardCanvas: React.FC<StoryboardCanvasProps> = ({
               </g>
             );
           })}
+          {canQuickEdit && !overlayOpen && onUpdateStroke && (() => {
+            const targetId = draggingStrokeResize?.id ?? selectedStrokeId;
+            if (!targetId) return null;
+            const entry = renderedStrokes.find(
+              item => item.st.id === targetId && (item.st.kind === 'rect' || item.st.kind === 'ellipse') && item.st.points.length >= 2,
+            );
+            if (!entry) return null;
+            const shapeBounds = getNormalizedShapeBounds(entry.st.points);
+            if (!shapeBounds) return null;
+            const invScale = 1 / Math.max(0.05, renderCamera.scale);
+            const framePad = 6 * invScale;
+            const handleSize = 8 * invScale;
+            const hitSize = 18 * invScale;
+            const handleRadius = 2 * invScale;
+            const frameRect = {
+              x: shapeBounds.minX - framePad,
+              y: shapeBounds.minY - framePad,
+              width: shapeBounds.width + framePad * 2,
+              height: shapeBounds.height + framePad * 2,
+            };
+            const isResizing = draggingStrokeResize?.id === entry.st.id;
+            // Render edge handles before corner handles so corners win pointer hit-testing on tiny shapes.
+            const resizeHandles: Array<{ handle: ShapeResizeHandle; cx: number; cy: number }> = [
+              { handle: 'n', cx: frameRect.x + frameRect.width / 2, cy: frameRect.y },
+              { handle: 'e', cx: frameRect.x + frameRect.width, cy: frameRect.y + frameRect.height / 2 },
+              { handle: 's', cx: frameRect.x + frameRect.width / 2, cy: frameRect.y + frameRect.height },
+              { handle: 'w', cx: frameRect.x, cy: frameRect.y + frameRect.height / 2 },
+              { handle: 'nw', cx: frameRect.x, cy: frameRect.y },
+              { handle: 'ne', cx: frameRect.x + frameRect.width, cy: frameRect.y },
+              { handle: 'se', cx: frameRect.x + frameRect.width, cy: frameRect.y + frameRect.height },
+              { handle: 'sw', cx: frameRect.x, cy: frameRect.y + frameRect.height },
+            ];
+            return (
+              <g className="sb-stroke-selection-layer" data-stroke-selection-layer={entry.st.id}>
+                <rect
+                  x={roundCoordinate(frameRect.x)}
+                  y={roundCoordinate(frameRect.y)}
+                  width={roundCoordinate(frameRect.width)}
+                  height={roundCoordinate(frameRect.height)}
+                  rx={roundCoordinate(2 * invScale)}
+                  ry={roundCoordinate(2 * invScale)}
+                  className="sb-stroke-selection-box"
+                  data-stroke-selection-box={entry.st.id}
+                  aria-hidden="true"
+                />
+                {resizeHandles.map(({ handle, cx, cy }) => {
+                  const activeHandle = isResizing && draggingStrokeResize?.handle === handle;
+                  return (
+                    <g key={handle} className="sb-stroke-resize-handle-group">
+                      <rect
+                        x={roundCoordinate(cx - hitSize / 2)}
+                        y={roundCoordinate(cy - hitSize / 2)}
+                        width={roundCoordinate(hitSize)}
+                        height={roundCoordinate(hitSize)}
+                        className={`sb-stroke-resize-hit handle-${handle}`}
+                        data-stroke-resize-hit={handle}
+                        onPointerDown={e => startStrokeResizeDrag(entry.raw, handle, e)}
+                      />
+                      <rect
+                        x={roundCoordinate(cx - handleSize / 2)}
+                        y={roundCoordinate(cy - handleSize / 2)}
+                        width={roundCoordinate(handleSize)}
+                        height={roundCoordinate(handleSize)}
+                        rx={roundCoordinate(handleRadius)}
+                        ry={roundCoordinate(handleRadius)}
+                        className={[
+                          'sb-stroke-resize-handle',
+                          `handle-${handle}`,
+                          activeHandle && 'is-dragging',
+                        ].filter(Boolean).join(' ')}
+                        data-stroke-resize-handle={handle}
+                        data-stroke-resize-stroke={entry.st.id}
+                        onPointerDown={e => startStrokeResizeDrag(entry.raw, handle, e)}
+                      />
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })()}
           {liveStroke && liveStroke.points.length >= 2 && (() => {
             const d = buildSketchPath({
               id: 'live-sketch',

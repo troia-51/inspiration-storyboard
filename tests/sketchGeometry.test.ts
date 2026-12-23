@@ -3,7 +3,8 @@ import { buildPublicSnapshot } from '../src/core/publishFilter';
 import { smoothStrokeSvgPath } from '../src/core/rubberHoseBridge';
 import {
   buildEraserTrailPath, buildSketchPath, constrainShapeEndpoint, CURATED_SKETCH_INKS, deriveStrokeSeed,
-  SeededRandom, segmentToSegmentDistance, strokeIntersectsEraserSegment as hit,
+  getNormalizedShapeBounds, getRoundedRectRadius, resizeShapePoints, SeededRandom, segmentToSegmentDistance,
+  strokeIntersectsEraserSegment as hit,
 } from '../src/core/sketchGeometry';
 import type { EraserTrailSample } from '../src/core/sketchGeometry';
 import { addStroke, createBoard, deleteStrokes, restoreStrokes } from '../src/core/store';
@@ -76,6 +77,175 @@ describe('shape constraints', () => {
   });
 });
 
+describe('normalized shape bounds', () => {
+  it('normalizes each axis independently using only the first and last points', () => {
+    for (const points of [
+      [[-1.5, 3], [20, 15]], [[20, 15], [-1.5, 3]],
+      [[20, 3], [-1.5, 15]], [[-1.5, 15], [500, -400], [20, 3]],
+    ] as const) {
+      const before = structuredClone(points);
+      expect(getNormalizedShapeBounds(points)).toEqual({
+        minX: -1.5, minY: 3, maxX: 20, maxY: 15, width: 21.5, height: 12,
+      });
+      expect(points).toEqual(before);
+    }
+  });
+
+  it('keeps zero extents but rejects incomplete, non-finite or overflowing bounds', () => {
+    expect(getNormalizedShapeBounds([[4, 9], [4, 9]])).toEqual({
+      minX: 4, minY: 9, maxX: 4, maxY: 9, width: 0, height: 0,
+    });
+    const max = Number.MAX_VALUE;
+    for (const points of [
+      [], [[0, 0]], [[NaN, 0], [1, 2]], [[0, 0], [1, Infinity]],
+      [[max, 0], [-max, 2]], [[0, -max], [1, max]],
+    ] as const) {
+      expect(getNormalizedShapeBounds(points)).toBeNull();
+    }
+  });
+});
+
+describe('shape resizing', () => {
+  const box = [[20, 30], [140, 90]] as const;
+  const reversed = [box[1], box[0]] as const;
+
+  it.each([
+    ['nw', [5, 10], [[5, 10], [140, 90]]],
+    ['n', [200, 10], [[20, 10], [140, 90]]],
+    ['ne', [170, 10], [[20, 10], [170, 90]]],
+    ['e', [170, -50], [[20, 30], [170, 90]]],
+    ['se', [170, 105], [[20, 30], [170, 105]]],
+    ['s', [-50, 105], [[20, 30], [140, 105]]],
+    ['sw', [5, 105], [[5, 30], [140, 105]]],
+    ['w', [5, 150], [[5, 30], [140, 90]]],
+  ] as const)('moves only the %s sides for either point order without mutating inputs', (handle, target, expected) => {
+    for (const original of [box, reversed]) {
+      const points = structuredClone(original), pointer = structuredClone(target);
+      expect(resizeShapePoints(points, handle, pointer)).toEqual(expected);
+      if (handle.length === 1) {
+        expect(resizeShapePoints(points, handle, pointer, { shiftKey: true })).toEqual(expected);
+      }
+      expect(points).toEqual(original);
+      expect(pointer).toEqual(target);
+    }
+  });
+
+  it.each([
+    ['n', [0, 120], [[20, 90], [140, 120]]],
+    ['e', [-10, 0], [[-10, 30], [20, 90]]],
+    ['s', [0, 10], [[20, 10], [140, 30]]],
+    ['w', [160, 0], [[140, 30], [160, 90]]],
+  ] as const)('flips the %s edge past its fixed opposite even with Shift', (handle, target, expected) => {
+    for (const shiftKey of [false, true]) {
+      expect(resizeShapePoints(reversed, handle, target, { shiftKey })).toEqual(expected);
+    }
+  });
+
+  it('tracks the pointer on both sides of the minimum width and back without moving the anchor', () => {
+    for (const [x, left, right] of [
+      [29, 20, 29], [21, 20, 28], [20, 20, 28], [19, 12, 20], [11, 11, 20], [-10, -10, 20], [35, 20, 35],
+    ]) {
+      expect(resizeShapePoints(box, 'e', [x, 200])).toEqual([[left, 30], [right, 90]]);
+    }
+  });
+
+  it('flips a corner horizontally, along both axes, vertically and back in one drag', () => {
+    for (const [target, expected] of [
+      [[-10, 80], [[-10, 30], [20, 80]]],
+      [[-15, 10], [[-15, 10], [20, 30]]],
+      [[50, 5], [[20, 5], [50, 30]]],
+      [[60, 55], [[20, 30], [60, 55]]],
+    ] as const) {
+      expect(resizeShapePoints(box, 'se', target)).toEqual(expected);
+    }
+  });
+
+  it.each([
+    ['nw', 140, 90, -1, -1], ['ne', 20, 90, 1, -1],
+    ['se', 20, 30, 1, 1], ['sw', 140, 30, -1, 1],
+  ] as const)('locks the 2:1 aspect ratio at %s through flips and minimum sizes', (handle, x, y, sx, sy) => {
+    // Distances are measured outward from the fixed corner. Negative values cross that axis.
+    function check(dx: number, dy: number, width: number, height: number, minSize?: number) {
+      const target = [x + sx * dx, y + sy * dy] as const;
+      const farX = x + sx * width, farY = y + sy * height;
+      expect(resizeShapePoints(reversed, handle, target, { shiftKey: true, minSize })).toEqual([
+        [Math.min(x, farX), Math.min(y, farY)], [Math.max(x, farX), Math.max(y, farY)],
+      ]);
+    }
+    check(160, 10, 160, 80);
+    check(10, 70, 140, 70);
+    check(-80, 5, -80, 40);
+    check(5, -50, 100, -50);
+    check(-10, -20, -40, -20);
+    check(0, 0, 16, 8);
+    check(-1, -1, -24, -12, 12);
+  });
+
+  it('protects the shorter side of a tall shape and uses a square for a collapsed shape with Shift', () => {
+    expect(resizeShapePoints([[0, 0], [40, 120]], 'se', [2, 1], { shiftKey: true })).toEqual([[0, 0], [8, 24]]);
+    expect(resizeShapePoints([[0, 0], [0, 120]], 'se', [10, 20], { shiftKey: true })).toEqual([[0, 0], [20, 20]]);
+  });
+
+  it('clamps both moved dimensions to whole pixels, including fractional or invalid limits', () => {
+    expect(resizeShapePoints(box, 'nw', [139, 89])).toEqual([[132, 82], [140, 90]]);
+    expect(resizeShapePoints(box, 'sw', [141, 31], { minSize: 12.5 })).toEqual([[140, 30], [153, 43]]);
+    expect(resizeShapePoints(box, 's', [10, 30], { minSize: 0 })).toEqual([[20, 30], [140, 31]]);
+    for (const minSize of [Infinity, NaN]) {
+      expect(resizeShapePoints(box, 'ne', [21, 89], { minSize })).toEqual([[20, 82], [28, 90]]);
+    }
+  });
+
+  it('rounds moved, fixed, untouched and fallback coordinates near zero without returning -0', () => {
+    const nearZero = [[-0.2, -0.2], [140, 90]] as const;
+    for (const resized of [
+      resizeShapePoints(box, 'nw', nearZero[0]),
+      resizeShapePoints(nearZero, 'e', nearZero[1]),
+      resizeShapePoints(nearZero, 's', nearZero[1]),
+      resizeShapePoints(nearZero, 'nw', [NaN, 0]),
+    ]) {
+      for (const coord of resized.flat()) expect(Object.is(coord, -0)).toBe(false);
+      expect(resized).toEqual([[0, 0], [140, 90]]);
+    }
+  });
+
+  it('returns safe normalized points for invalid inputs or overflowing extents', () => {
+    for (const target of [[NaN, 10], [80, -Infinity], [Infinity, 20]] as const) {
+      expect(resizeShapePoints(reversed, 'nw', target)).toEqual(box);
+    }
+    expect(resizeShapePoints([[140, 90], [NaN, -Infinity]], 'se', [80, 10])).toEqual([[0, 0], [140, 90]]);
+    const max = Number.MAX_VALUE;
+    expect(resizeShapePoints([[max, 30], [-max, 90]], 's', [0, 150])).toEqual([[-max, 30], [max, 90]]);
+    const wide = [[0, 0], [1e308, 1]] as const;
+    expect(resizeShapePoints(wide, 'se', [1, 10], { shiftKey: true })).toEqual(wide);
+  });
+
+  it('preserves a representable minimum at coordinates where adding eight rounds back to the anchor', () => {
+    const large = 1e20;
+    const [start, end] = resizeShapePoints([[large, large], [large + 1e6, large + 1e6]], 'se', [large, large]);
+    expect(start).toEqual([large, large]);
+    expect(end.every(Number.isFinite)).toBe(true);
+    expect(end[0] - start[0]).toBeGreaterThanOrEqual(8);
+    expect(end[1] - start[1]).toBeGreaterThanOrEqual(8);
+  });
+});
+
+describe('rounded rectangle radius', () => {
+  it('takes a quarter of the shorter side up to 32px', () => {
+    expect(getRoundedRectRadius(2, 2)).toBe(0.5);
+    expect(getRoundedRectRadius(200, 80)).toBe(20);
+    expect(getRoundedRectRadius(45, 120)).toBe(11.25);
+    expect(getRoundedRectRadius(128, 128)).toBe(32);
+    expect(getRoundedRectRadius(800, 600)).toBe(32);
+  });
+
+  it('returns zero if either dimension is invalid', () => {
+    for (const invalid of [0, -1, NaN, Infinity, -Infinity]) {
+      expect(getRoundedRectRadius(80, invalid)).toBe(0);
+      expect(getRoundedRectRadius(invalid, 80)).toBe(0);
+    }
+  });
+});
+
 describe('sketch SVG paths', () => {
   it('delegates both legacy and explicit freehand paths without changing any coordinates', () => {
     const points: RedlineStroke['points'] = [[-1.82, 1], [9, 10.67], [5.6, 0], [18, -23]];
@@ -117,13 +287,46 @@ describe('sketch SVG paths', () => {
     }
   });
 
-  it('uses two cubic passes on each of four edges and limits jitter on tiny boxes', () => {
-    const path = buildSketchPath({ id: 'box', points: [[2, 2], [0, 0]], kind: 'rect' });
-    expect(path.match(/M /g)).toHaveLength(8);
-    expect(path.match(/C /g)).toHaveLength(8);
-    for (const n of path.match(/-?\d+(?:\.\d+)?/g)!.map(Number)) {
-      expect(n).toBeGreaterThanOrEqual(-0.4);
-      expect(n).toBeLessThanOrEqual(2.4);
+  it('draws two distinct, continuous closed passes through the inset edges and rounded corners', () => {
+    const box = stroke('box', { kind: 'rect', seed: 42, points: [[160, 100], [0, 0]] });
+    const path = buildSketchPath(box);
+    expect(buildSketchPath(structuredClone(box))).toBe(path);
+    expect(buildSketchPath({ ...box, seed: 43 })).not.toBe(path);
+    expect(path.match(/M /g)).toHaveLength(2);
+    expect(path.match(/C /g)).toHaveLength(16);
+    expect(path.match(/Z/g)).toHaveLength(2);
+    const passes = path.split('M ').slice(1);
+    expect(passes[0].trim()).not.toBe(passes[1].trim());
+    const joins = [[25, 0], [135, 0], [160, 25], [160, 75], [135, 100], [25, 100], [0, 75], [0, 25]];
+    for (const pass of passes) {
+      const parts = pass.trim().split(' C ');
+      expect(parts).toHaveLength(9);
+      expect(parts.at(-1)?.endsWith(' ' + parts[0] + ' Z')).toBe(true);
+      for (const [i, [x, y]] of joins.entries()) {
+        const [px, py] = parts[i].split(' ').slice(-2).map(Number);
+        expect(Math.abs(px - x)).toBeLessThan(2);
+        expect(Math.abs(py - y)).toBeLessThan(2);
+      }
+    }
+  });
+
+  it('keeps every control point and endpoint close to a 2×2 rectangle', () => {
+    for (const seed of [1, 42, 2147483646]) {
+      const path = buildSketchPath({ id: 'tiny', seed, points: [[2, 2], [0, 0]], kind: 'rect' });
+      const coordinates = path.split(' ').filter(token => !['M', 'C', 'Z'].includes(token)).map(Number);
+      expect(coordinates).toHaveLength(2 * (2 + 8 * 6));
+      expect(Math.min(...coordinates)).toBeGreaterThanOrEqual(-0.4);
+      expect(Math.max(...coordinates)).toBeLessThanOrEqual(2.4);
+    }
+  });
+
+  it('keeps extreme rectangle coordinates out of invalid SVG commands', () => {
+    const max = Number.MAX_VALUE;
+    const cases: RedlineStroke['points'][] = [
+      [[-max, 0], [max, 10]], [[0, 0], [1e307, 1e307]], [[0, 0], [NaN, 80]], [[0, -Infinity], [40, 80]],
+    ];
+    for (const points of cases) {
+      expect(buildSketchPath({ id: 'extreme', kind: 'rect', points })).not.toMatch(/NaN|Infinity/);
     }
   });
 
@@ -220,8 +423,22 @@ describe('swept eraser', () => {
     expect(hit(shape, [-200, 60], [400, 60])).toBe(true);
     expect(hit(shape, [100, 200], [100, -200])).toBe(true);
     for (const p of [[100, 0], [200, 60], [100, 120], [0, 60]] as const) expect(hit(shape, p, p)).toBe(true);
-    expect(hit(shape, [0, 0], [0, 0])).toBe(kind === 'rect');
+    expect(hit(shape, [0, 0], [0, 0])).toBe(false);
     expect(hit(shape, [171, 102], [171, 102])).toBe(kind === 'ellipse');
+  });
+
+  it('hits each rounded arc but leaves the empty square corners alone outside the eraser tolerance', () => {
+    const shape = stroke('rounded', { kind: 'rect', points: [[0, 0], [200, 120]] });
+    // The 45° point is more than 6.3px from both sides of a sharp box at 2× zoom.
+    const inset = 30 * (1 - Math.SQRT1_2);
+    for (const x of [0, 200]) {
+      for (const y of [0, 120]) {
+        const arc = [x === 0 ? inset : x - inset, y === 0 ? inset : y - inset] as const;
+        expect(hit(shape, arc, arc, 2)).toBe(true);
+        expect(hit(shape, [x, y], [x, y], 1)).toBe(false);
+        expect(hit(shape, [x, y], [x, y], 0.5)).toBe(true);
+      }
+    }
   });
 
   it('detects both wings outside the shaft bounds and misses the mirrored positions at the tail', () => {
