@@ -408,12 +408,13 @@ export function createLocalApiHandler(repo: ContentRepository, options: FetchOpt
         await repo.deleteBoard(board[1]);
         return send(res, 204);
       }
-      if (method === 'POST' && path === '/__local/inbox/capture-url') {
+      if (method === 'POST' && (path === '/__local/inbox/capture-url' || path === '/__local/refetch-url')) {
         const data = await jsonBody(req);
         const url = typeof data.url === 'string' ? data.url.trim() : data.url;
         if (!isHttpUrl(url)) throw new ApiError(400, 'Invalid HTTP URL');
         await repo.initialize();
         const item = await fetchUrlToInboxItem(url, repo.assetsDir, options);
+        if (path === '/__local/refetch-url') return send(res, 200, item);
         return send(res, 201, await repo.addInboxItem(item));
       }
       if (method === 'POST' && path === '/__local/inbox/paste-image') {

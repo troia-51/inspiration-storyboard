@@ -82,6 +82,7 @@ import { useBoardPersistence } from './components/useBoardPersistence';
 import { useBoardTabDrag } from './components/useBoardTabDrag';
 import { useBoardUndoRedo, type BoardDeleteFlight } from './components/useBoardUndoRedo';
 import { fileToDataUrl, useCanvasPaste } from './components/useCanvasPaste';
+import { useSilentCardRefresh } from './components/useSilentCardRefresh';
 import { isEditingTarget, isEventOwnedByShell, registerWorkspaceShell } from './components/workspaceEvents';
 import { EvidenceDrawer } from './components/EvidenceDrawer';
 import type { CopiedAINote } from './components/NoteContextMenu';
@@ -138,6 +139,8 @@ export const App: React.FC<AppProps> = ({
   const tabsLabelId = useId();
   const appShellRef = useRef<HTMLDivElement | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(() => adapter.peekCachedWorkspace?.() ?? null);
+  // A replacement adapter can render before its workspace replaces the previous selection.
+  const [workspaceAdapter, setWorkspaceAdapter] = useState<WorkspaceAdapter | null>(workspace ? adapter : null);
   const initialRef = useRef<{ adapter: WorkspaceAdapter; workspace: WorkspaceState | null; initialLoad?: Promise<WorkspaceState> } | null>(
     { adapter, workspace, initialLoad },
   );
@@ -310,6 +313,7 @@ export const App: React.FC<AppProps> = ({
       confirmedBoardOrderRef.current = next.boards.map(b => b.slug);
       workspaceRef.current = next;
       setWorkspace(next);
+      setWorkspaceAdapter(adapter);
       const { id, linkedId } = openingBoard(next.boards, resolveInitialBoardIdRef.current(), disableHashSync);
       activeBoardIdRef.current = id;
       setActiveBoardId(id);
@@ -349,6 +353,7 @@ export const App: React.FC<AppProps> = ({
     } else {
       activeBoardIdRef.current = null;
       setWorkspace(null);
+      setWorkspaceAdapter(null);
       const loader = initial?.initialLoad ?? adapter.loadWorkspace();
       void loader.then(applyWorkspace).catch(err => {
         if (!alive) return;
@@ -579,6 +584,11 @@ export const App: React.FC<AppProps> = ({
   } = useBoardPersistence({
     adapter, adapterRef, activeBoardId, workspaceRef, setWorkspace, setStatusMsg, overlayKindRef,
     undoStackRef, redoStackRef, setUndoVersion, onRegisterFlush,
+  });
+
+  useSilentCardRefresh({
+    editable, adapter, adapterRef, targetBoardId: selectedContext.board?.id ?? null,
+    targetItem: workspaceAdapter === adapter ? selectedContext.item : null, mutateBoardById,
   });
 
   const { recordStroke, demoteCard, handleUndoStroke, handleRedoBoard } = useBoardUndoRedo({

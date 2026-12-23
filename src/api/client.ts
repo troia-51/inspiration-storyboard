@@ -77,6 +77,15 @@ export async function captureUrlRemote(url: string): Promise<InboxItem> {
   return parseJson<InboxItem>(res);
 }
 
+export async function refetchUrlRemote(url: string): Promise<InboxItem> {
+  const res = await fetch('/__local/refetch-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  return parseJson<InboxItem>(res);
+}
+
 export async function pasteImageRemote(input: {
   dataUrl: string;
   caption?: string;

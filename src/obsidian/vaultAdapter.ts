@@ -140,6 +140,7 @@ export function createObsidianVaultAdapter(
       | 'getLayoutCache'
       | 'onSaveSuperseded'
       | 'getLastDeletedBoard'
+      | 'refetchUrl'
       | 'demoteToInbox'
       | 'resolveAssetUrl'
       | 'openAsMarkdown'
@@ -863,6 +864,9 @@ export function createObsidianVaultAdapter(
     },
     async captureUrl(url) {
       return prepend(await captureUrlInObsidian(url, deps));
+    },
+    async refetchUrl(url) {
+      return captureUrlInObsidian(url, deps);
     },
     async pasteImage(input) {
       return prepend(await captureImageInObsidian(input, deps));

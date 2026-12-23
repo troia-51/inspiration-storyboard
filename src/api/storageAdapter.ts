@@ -40,6 +40,7 @@ export interface WorkspaceAdapter {
   restoreBoard(board: BoardDocument): Promise<BoardDocument>;
   saveSite(patch: SitePatch): Promise<SiteConfig>;
   captureUrl(url: string): Promise<InboxItem>;
+  refetchUrl?(url: string): Promise<InboxItem>;
   pasteImage(input: PasteImageInput): Promise<InboxItem>;
   deleteInboxItem(id: string): Promise<void>;
   promoteInbox(id: string, boardId: string, x: number, y: number, restore?: {
@@ -80,6 +81,7 @@ export const defaultWebAdapter: WorkspaceAdapter = {
   restoreBoard: (...args) => client.restoreBoardRemote(...args),
   saveSite: (...args) => client.saveSiteRemote(...args),
   captureUrl: (...args) => client.captureUrlRemote(...args),
+  refetchUrl: (...args) => client.refetchUrlRemote(...args),
   pasteImage: (...args) => client.pasteImageRemote(...args),
   deleteInboxItem: (...args) => client.deleteInboxItemRemote(...args),
   async promoteInbox(id, boardId, x, y, restore) {
